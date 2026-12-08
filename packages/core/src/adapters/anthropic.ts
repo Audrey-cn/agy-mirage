@@ -85,7 +85,9 @@ export function buildAnthropicRequest(
   const thinking = config?.thinkingConfig;
   const { effort, budgetTokens } = resolveThinkingEffort(opts.effort, body);
   const explicitBudget = opts.budgetTokens ?? budgetTokens;
-  if (effort || thinking || explicitBudget) {
+  if (opts.disableThinking) {
+    request.thinking = { type: "disabled" };
+  } else if (effort || thinking || explicitBudget) {
     const requested = mapEffortToAnthropicBudget(effort ?? "medium", explicitBudget);
     const budget = Math.min(Math.max(1024, Math.floor(requested)), cap === undefined ? Infinity : cap - 1);
     if (budget < 1024) throw new UpstreamError(400, "Anthropic thinking requires a token cap above 1024");

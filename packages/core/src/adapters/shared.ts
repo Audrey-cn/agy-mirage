@@ -8,6 +8,7 @@ import type {
 export interface AdapterOptions {
   effort?: ThinkingEffort;
   budgetTokens?: number;
+  disableThinking?: boolean;
   maxOutputTokensCap?: number;
   includeStreamOptions?: boolean;
 }

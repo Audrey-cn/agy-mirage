@@ -1,5 +1,11 @@
 import { executeAdapter, UpstreamError, type AdapterContext, type AdapterResult } from "../adapters/index.js";
-import { parseModelEffort, resolveThinkingEffort } from "../sanitizer/index.js";
+import {
+  buildThoughtContinuationBody,
+  extractThoughtOnlyOverflow,
+  parseModelEffort,
+  resolveThinkingEffort,
+  ThinkingRunawayGuard,
+} from "../sanitizer/index.js";
 import type {
   AuxiliaryRole, GenAIContent, GenAIPart, GenAIRequestBody, GenAIStreamFrame, InspectorRecord,
   ResolvedExecutionPlan, RouteTarget, SlotSynergyConfig, TopologyContext, TopologyPipeline, UpstreamProfile,
@@ -349,14 +355,34 @@ export async function executeWithFailover(
         let committed = false;
         const controller = new AbortController();
         const timeoutError = new UpstreamError(504, "Upstream first-chunk timeout");
-        const timeout = setTimeout(() => controller.abort(timeoutError), activeTarget.upstream.ttfbTimeoutMs ?? 30_000);
+        const idleTimeoutError = new UpstreamError(504, "Upstream stream stalled (idle watchdog)");
+        let abortReason: UpstreamError | undefined;
+        let idleTimer: ReturnType<typeof setTimeout> | undefined;
+        const idleMs = activeTarget.upstream.streamIdleTimeoutMs ?? 60_000;
+        const resetIdleTimer = () => {
+          if (!ctx.isStream || idleMs <= 0) return;
+          if (idleTimer) clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => {
+            abortReason = idleTimeoutError;
+            controller.abort(idleTimeoutError);
+          }, idleMs);
+        };
+        const timeout = setTimeout(() => {
+          abortReason = timeoutError;
+          controller.abort(timeoutError);
+        }, activeTarget.upstream.ttfbTimeoutMs ?? 30_000);
         const signal = AbortSignal.any([ctx.signal, controller.signal]);
+        const maxThoughtChars = activeTarget.upstream.maxThoughtChars ?? 28_000;
+        const thoughtGuard = (!options.countTokens && maxThoughtChars > 0)
+          ? new ThinkingRunawayGuard({ maxThoughtChars })
+          : undefined;
+        let runawayAborted = false;
+        const maxImgs = activeTarget.upstream.sanitizer.maxHistoryImages ?? 4;
+        const prunedBody = retry === 0 && kIdx === 0
+          ? pruneHistoryImages(plan.transformedBody, maxImgs, ctx.audits)
+          : plan.transformedBody;
         try {
-          const maxImgs = activeTarget.upstream.sanitizer.maxHistoryImages ?? 4;
-          const prunedBody = retry === 0 && kIdx === 0
-            ? pruneHistoryImages(plan.transformedBody, maxImgs, ctx.audits)
-            : plan.transformedBody;
-          const result = await executeAdapter({
+          let result = await executeAdapter({
             ...activeTarget,
             body: prunedBody,
             options: {
@@ -371,16 +397,86 @@ export async function executeWithFailover(
             onFirstChunk() {
               clearTimeout(timeout);
               committed = true;
+              resetIdleTimer();
               options.onFirstChunk();
             },
-            writeSse: options.writeSse,
+            async writeSse(chunk) {
+              resetIdleTimer();
+              if (thoughtGuard) {
+                const reason = thoughtGuard.observeSseChunk(chunk);
+                if (reason) {
+                  runawayAborted = true;
+                  controller.abort(new UpstreamError(502, `Thinking runaway: ${reason}`));
+                  return;
+                }
+              }
+              await options.writeSse(chunk);
+            },
           });
+          clearTimeout(timeout);
+          if (idleTimer) clearTimeout(idleTimer);
+
+          // Non-streaming post-check: if upstream exhausted max_tokens purely on thinking with zero answer, converge!
+          if (!ctx.isStream && !options.countTokens && maxThoughtChars > 0) {
+            const overflowThought = extractThoughtOnlyOverflow(result.response as GenAIStreamFrame | undefined);
+            if (overflowThought) {
+              const rescueBody = buildThoughtContinuationBody(prunedBody, overflowThought);
+              ctx.audits.push({
+                rule: "thinking_runaway_rescued",
+                detail: `Thinking exhausted max_tokens (${overflowThought.length} chars) with empty answer; converged via Thought-to-Answer Continuation`,
+              });
+              result = await executeAdapter({
+                ...activeTarget,
+                body: rescueBody,
+                options: { disableThinking: true, maxOutputTokensCap: activeTarget.maxOutputTokensCap },
+                signal: ctx.signal,
+                isStream: false,
+                incomingHeaders: options.incomingHeaders,
+                audits: ctx.audits,
+                onFirstChunk() {},
+                async writeSse() {},
+              });
+            }
+          }
+
           options.keyPool?.recordSuccess(target.upstream.id, keyEntry.index);
           options.circuitBreaker?.recordSuccess(target.upstream.id);
           return result;
         } catch (error) {
+          clearTimeout(timeout);
+          if (idleTimer) clearTimeout(idleTimer);
           ctx.signal.throwIfAborted();
-          lastError = controller.signal.aborted ? timeoutError
+
+          // Mid-stream runaway thinking intercepted -> Thought-to-Answer Continuation rescue!
+          if (runawayAborted && thoughtGuard) {
+            const reason = thoughtGuard.runawayReason ?? "thought_limit";
+            const rescueBody = buildThoughtContinuationBody(prunedBody, thoughtGuard.thoughtText);
+            ctx.audits.push({
+              rule: "thinking_runaway_rescued",
+              detail: `Intercepted runaway thinking (${reason}, ${thoughtGuard.thoughtChars} chars, zero answer); converged via Thought-to-Answer Continuation`,
+            });
+            const rescueResult = await executeAdapter({
+              ...activeTarget,
+              body: rescueBody,
+              options: { disableThinking: true, maxOutputTokensCap: activeTarget.maxOutputTokensCap },
+              signal: ctx.signal,
+              isStream: ctx.isStream,
+              incomingHeaders: options.incomingHeaders,
+              audits: ctx.audits,
+              onFirstChunk() {
+                if (!committed) {
+                  committed = true;
+                  options.onFirstChunk();
+                }
+              },
+              writeSse: options.writeSse,
+            });
+            options.keyPool?.recordSuccess(target.upstream.id, keyEntry.index);
+            options.circuitBreaker?.recordSuccess(target.upstream.id);
+            return rescueResult;
+          }
+
+          lastError = controller.signal.aborted ? (abortReason ?? timeoutError)
             : error instanceof UpstreamError ? error : new UpstreamError(500, "Adapter request failed");
 
           const isHardKeyError = !committed && (lastError.statusCode === 401 || lastError.statusCode === 402 || lastError.statusCode === 403);

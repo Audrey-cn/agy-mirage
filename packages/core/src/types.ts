@@ -67,6 +67,10 @@ export interface UpstreamProfile {
   anthropicVersion?: string;
   /** First-byte timeout in ms before triggering failover (default: 30000) */
   ttfbTimeoutMs?: number;
+  /** Stream idle watchdog timeout in ms (0 to disable). Default: 60000. */
+  streamIdleTimeoutMs?: number;
+  /** Max pure-thinking chars before triggering Thought-to-Answer Continuation rescue (0 to disable). Default: 28000. */
+  maxThoughtChars?: number;
   /** Outbound transport mode: auto (default), direct (bypass proxy), or system-proxy (use OS/env proxy without TUN) */
   networkMode?: NetworkMode;
   sanitizer: SanitizerFlags;
@@ -279,7 +283,8 @@ export interface SanitizerAuditEvent {
     | "vision_relayed"
     | "key_rotated"
     | "history_images_pruned"
-    | "context_overflow_failover";
+    | "context_overflow_failover"
+    | "thinking_runaway_rescued";
   detail: string;
   count?: number;
 }

@@ -90,7 +90,7 @@ export class ErrorLogStore {
 
   recordIfNotable(record: InspectorRecord): void {
     const hasNotableAudit = record.sanitizations.some(
-      a => a.rule === "failover_triggered" || a.rule === "context_overflow_failover" || a.rule === "prompt_cache_downgraded",
+      a => a.rule === "failover_triggered" || a.rule === "context_overflow_failover" || a.rule === "prompt_cache_downgraded" || a.rule === "thinking_runaway_rescued",
     );
     if (record.statusCode < 400 && !hasNotableAudit) return;
     this.entries.push(toRedactedErrorEntry(record));

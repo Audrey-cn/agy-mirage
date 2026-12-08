@@ -12,3 +12,9 @@ export type { ThinkSegment } from "./think-stream.js";
 export { salvageToolArguments, ToolCallIdTracker } from "./tool-json.js";
 export { ResilientSseParser } from "./sse-parser.js";
 export type { SseEvent } from "./sse-parser.js";
+export {
+  ThinkingRunawayGuard,
+  extractThoughtOnlyOverflow,
+  buildThoughtContinuationBody,
+} from "./thought-guard.js";
+export type { RunawayReason, ThoughtGuardOptions } from "./thought-guard.js";
