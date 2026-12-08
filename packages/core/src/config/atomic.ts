@@ -18,17 +18,24 @@ export function atomicWrite(path: string, content: string, exclusive = false): v
     if (exclusive) {
       linkSync(tmp, path);
     } else {
-      try {
-        renameSync(tmp, path);
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException | undefined)?.code;
-        if (process.platform === "win32" && (code === "EPERM" || code === "EACCES" || code === "EBUSY")) {
-          rmSync(path, { force: true });
+      let lastError: unknown;
+      const attempts = process.platform === "win32" ? 4 : 1;
+      for (let i = 0; i < attempts; i++) {
+        try {
           renameSync(tmp, path);
-        } else {
-          throw error;
+          lastError = undefined;
+          break;
+        } catch (error) {
+          lastError = error;
+          const code = (error as NodeJS.ErrnoException | undefined)?.code;
+          if (process.platform === "win32" && i < attempts - 1 && (code === "EPERM" || code === "EACCES" || code === "EBUSY")) {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (i + 1));
+            continue;
+          }
+          break;
         }
       }
+      if (lastError) throw lastError;
     }
   } finally {
     rmSync(tmp, { force: true });

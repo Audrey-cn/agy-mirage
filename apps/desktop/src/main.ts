@@ -8,7 +8,7 @@ import { createMirageServer } from "@agy-mirage/core";
 type MirageServer = ReturnType<typeof createMirageServer>;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const UI_DIST_INDEX = join(__dirname, "../../packages/ui/dist/index.html");
+const UI_DIST_INDEX = join(__dirname, "../../../packages/ui/dist/index.html");
 const UI_DEV_URL = process.env.MIRAGE_UI_DEV_URL;
 const PORT = Number(process.env.MIRAGE_PORT || 18765);
 
@@ -69,7 +69,7 @@ function createDeckWindow(): BrowserWindow {
     backgroundColor: "#0d1017",
     show: false,
     webPreferences: {
-      preload: join(__dirname, "preload.js"),
+      preload: join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -109,7 +109,7 @@ function toggleTrayPopover(): void {
       skipTaskbar: true,
       show: false,
       webPreferences: {
-        preload: join(__dirname, "preload.js"),
+        preload: join(__dirname, "preload.cjs"),
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
@@ -143,8 +143,14 @@ async function requestQuit(): Promise<void> {
       if (choice.response === 0) {
         try {
           mirage.takeover.restore("baseline");
-        } catch {
-          // Best-effort restore
+        } catch (error) {
+          await dialog.showMessageBox({
+            type: "error",
+            title: "还原配置失败",
+            message: "无法还原 Antigravity 原始配置，Mirage 网关已保持在线以免中断连接。",
+            detail: error instanceof Error ? error.message : String(error),
+          });
+          return;
         }
       }
     }

@@ -232,7 +232,11 @@ export function createMirageServer(options: MirageServerOptions = {}) {
     const slot = routes.slots.find(candidate => candidate.slotId === slotId);
     const isStream = operation === "streamGenerateContent";
     const start = performance.now();
-    const ctx: TopologyContext = { requestId: randomUUID(), slotId, effort, isStream, body, slot, signal, audits: [] };
+    const ctx: TopologyContext = {
+      requestId: randomUUID(), slotId, effort, isStream,
+      countTokens: operation === "countTokens",
+      body, slot, signal, audits: [],
+    };
     const stateless = statelessProfile(req);
     const plan: ResolvedExecutionPlan = stateless
       ? {

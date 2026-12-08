@@ -172,13 +172,15 @@ class ChoiceState {
     return parts;
   }
 
-  flush(): GenAIPart[] {
+  flush(includeTools = true): GenAIPart[] {
     const parts: GenAIPart[] = this.splitter?.flush() ?? [];
     if (this.splitter?.hasExtracted) {
       this.ctx.audits.push({ rule: "think_tag_extracted", detail: "Extracted inline thinking tags" });
     }
-    for (const [, tool] of [...this.tools].sort(([a], [b]) => a - b)) {
-      if (tool.name) parts.push({ functionCall: { id: tool.id, name: tool.name, args: parseArguments(tool.args, this.ctx) } });
+    if (includeTools) {
+      for (const [, tool] of [...this.tools].sort(([a], [b]) => a - b)) {
+        if (tool.name) parts.push({ functionCall: { id: tool.id, name: tool.name, args: parseArguments(tool.args, this.ctx) } });
+      }
     }
     this.tools.clear();
     return parts;
@@ -246,7 +248,8 @@ export async function executeOpenAI(ctx: AdapterContext): Promise<AdapterResult>
     }
   }
   for (const [index, state] of states) {
-    const parts = state.flush();
+    // Premature EOF without a terminal finish_reason: flush buffered text only, never emit truncated tool calls.
+    const parts = state.flush(false);
     if (!parts.length) continue;
     await write(frame(parts, undefined, undefined, index));
     emitted = true;

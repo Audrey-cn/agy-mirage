@@ -337,81 +337,110 @@ export function genAIFrameToAnthropicMessage(frame: GenAIStreamFrame, model: str
   };
 }
 
-function parseGenAISseFrames(chunk: string | Uint8Array): GenAIStreamFrame[] {
-  const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
-  const out: GenAIStreamFrame[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.startsWith("data:")) continue;
-    const payload = line.slice(5).trim();
-    if (!payload || payload === "[DONE]") continue;
-    try {
-      out.push(JSON.parse(payload) as GenAIStreamFrame);
-    } catch {
-      // Ignore partial/non-JSON frame.
+function createGenAISseFrameParser() {
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+
+  const parseLines = (lines: string[]): GenAIStreamFrame[] => {
+    const out: GenAIStreamFrame[] = [];
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        out.push(JSON.parse(payload) as GenAIStreamFrame);
+      } catch {
+        // Ignore malformed non-JSON SSE line.
+      }
     }
-  }
-  return out;
+    return out;
+  };
+
+  return {
+    push(chunk: string | Uint8Array): GenAIStreamFrame[] {
+      const text = typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+      buffer += text;
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      return parseLines(lines);
+    },
+    flush(): GenAIStreamFrame[] {
+      buffer += decoder.decode();
+      if (!buffer.trim()) {
+        buffer = "";
+        return [];
+      }
+      const lines = buffer.split(/\r?\n/);
+      buffer = "";
+      return parseLines(lines);
+    },
+  };
 }
 
 export function createOpenAISseTranslator(model: string) {
   const id = `chatcmpl-${randomUUID()}`;
   const created = Math.floor(Date.now() / 1000);
+  const parser = createGenAISseFrameParser();
   let sentRole = false;
   let toolIndex = 0;
   let hasTools = false;
 
+  const translateFrames = (frames: GenAIStreamFrame[]): string[] => {
+    const out: string[] = [];
+    for (const frame of frames) {
+      const cand = frame.candidates?.[0];
+      const parts = cand?.content?.parts ?? [];
+      for (const p of parts) {
+        const delta: Record<string, unknown> = sentRole ? {} : { role: "assistant" };
+        sentRole = true;
+        if (p.thought && p.text) delta.reasoning_content = p.text;
+        else if (p.text) delta.content = p.text;
+        else if (p.functionCall) {
+          hasTools = true;
+          delta.tool_calls = [{
+            index: toolIndex++,
+            id: p.functionCall.id || `call_${toolIndex}_${randomUUID().slice(0, 8)}`,
+            type: "function",
+            function: { name: p.functionCall.name, arguments: JSON.stringify(p.functionCall.args ?? {}) },
+          }];
+        } else continue;
+        out.push("data: " + JSON.stringify({
+          id, object: "chat.completion.chunk", created, model,
+          choices: [{ index: 0, delta, finish_reason: null }],
+        }) + "\n\n");
+      }
+      if (cand?.finishReason || frame.usageMetadata) {
+        const usage = frame.usageMetadata;
+        out.push("data: " + JSON.stringify({
+          id, object: "chat.completion.chunk", created, model,
+          choices: cand?.finishReason ? [{ index: 0, delta: {}, finish_reason: mapFinishToOpenAI(cand.finishReason, hasTools) }] : [],
+          ...(usage ? {
+            usage: {
+              prompt_tokens: usage.promptTokenCount,
+              completion_tokens: usage.candidatesTokenCount,
+              total_tokens: usage.totalTokenCount,
+              ...(usage.cachedContentTokenCount ? { prompt_tokens_details: { cached_tokens: usage.cachedContentTokenCount } } : {}),
+            },
+          } : {}),
+        }) + "\n\n");
+      }
+    }
+    return out;
+  };
+
   return {
     transform(chunk: string | Uint8Array): string[] {
-      const frames = parseGenAISseFrames(chunk);
-      const out: string[] = [];
-      for (const frame of frames) {
-        const cand = frame.candidates?.[0];
-        const parts = cand?.content?.parts ?? [];
-        for (const p of parts) {
-          const delta: Record<string, unknown> = sentRole ? {} : { role: "assistant" };
-          sentRole = true;
-          if (p.thought && p.text) delta.reasoning_content = p.text;
-          else if (p.text) delta.content = p.text;
-          else if (p.functionCall) {
-            hasTools = true;
-            delta.tool_calls = [{
-              index: toolIndex++,
-              id: p.functionCall.id || `call_${toolIndex}_${randomUUID().slice(0, 8)}`,
-              type: "function",
-              function: { name: p.functionCall.name, arguments: JSON.stringify(p.functionCall.args ?? {}) },
-            }];
-          } else continue;
-          out.push("data: " + JSON.stringify({
-            id, object: "chat.completion.chunk", created, model,
-            choices: [{ index: 0, delta, finish_reason: null }],
-          }) + "\n\n");
-        }
-        if (cand?.finishReason || frame.usageMetadata) {
-          const usage = frame.usageMetadata;
-          out.push("data: " + JSON.stringify({
-            id, object: "chat.completion.chunk", created, model,
-            choices: cand?.finishReason ? [{ index: 0, delta: {}, finish_reason: mapFinishToOpenAI(cand.finishReason, hasTools) }] : [],
-            ...(usage ? {
-              usage: {
-                prompt_tokens: usage.promptTokenCount,
-                completion_tokens: usage.candidatesTokenCount,
-                total_tokens: usage.totalTokenCount,
-                ...(usage.cachedContentTokenCount ? { prompt_tokens_details: { cached_tokens: usage.cachedContentTokenCount } } : {}),
-              },
-            } : {}),
-          }) + "\n\n");
-        }
-      }
-      return out;
+      return translateFrames(parser.push(chunk));
     },
     finish(): string[] {
-      return ["data: [DONE]\n\n"];
+      return [...translateFrames(parser.flush()), "data: [DONE]\n\n"];
     },
   };
 }
 
 export function createAnthropicSseTranslator(model: string) {
   const id = `msg_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+  const parser = createGenAISseFrameParser();
   let started = false;
   let blockIndex = -1;
   let activeType: "text" | "thinking" | null = null;
@@ -435,47 +464,50 @@ export function createAnthropicSseTranslator(model: string) {
     }));
   };
 
-  return {
-    transform(chunk: string | Uint8Array): string[] {
-      const frames = parseGenAISseFrames(chunk);
-      const out: string[] = [];
-      for (const frame of frames) {
-        const cand = frame.candidates?.[0];
-        if (frame.usageMetadata) lastUsage = frame.usageMetadata;
-        if (cand?.finishReason) stopReason = mapFinishToAnthropic(cand.finishReason, hasTools);
-        for (const p of cand?.content?.parts ?? []) {
-          ensureStart(out);
-          if (p.thought && p.text) {
-            if (activeType !== "thinking") {
-              closeActive(out);
-              blockIndex++;
-              activeType = "thinking";
-              out.push(emit("content_block_start", { type: "content_block_start", index: blockIndex, content_block: { type: "thinking", thinking: "" } }));
-            }
-            out.push(emit("content_block_delta", { type: "content_block_delta", index: blockIndex, delta: { type: "thinking_delta", thinking: p.text } }));
-          } else if (p.text) {
-            if (activeType !== "text") {
-              closeActive(out);
-              blockIndex++;
-              activeType = "text";
-              out.push(emit("content_block_start", { type: "content_block_start", index: blockIndex, content_block: { type: "text", text: "" } }));
-            }
-            out.push(emit("content_block_delta", { type: "content_block_delta", index: blockIndex, delta: { type: "text_delta", text: p.text } }));
-          } else if (p.functionCall) {
+  const translateFrames = (frames: GenAIStreamFrame[]): string[] => {
+    const out: string[] = [];
+    for (const frame of frames) {
+      const cand = frame.candidates?.[0];
+      if (frame.usageMetadata) lastUsage = frame.usageMetadata;
+      if (cand?.finishReason) stopReason = mapFinishToAnthropic(cand.finishReason, hasTools);
+      for (const p of cand?.content?.parts ?? []) {
+        ensureStart(out);
+        if (p.thought && p.text) {
+          if (activeType !== "thinking") {
             closeActive(out);
-            hasTools = true;
             blockIndex++;
-            const toolId = p.functionCall.id || `toolu_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
-            out.push(emit("content_block_start", { type: "content_block_start", index: blockIndex, content_block: { type: "tool_use", id: toolId, name: p.functionCall.name, input: {} } }));
-            out.push(emit("content_block_delta", { type: "content_block_delta", index: blockIndex, delta: { type: "input_json_delta", partial_json: JSON.stringify(p.functionCall.args ?? {}) } }));
-            out.push(emit("content_block_stop", { type: "content_block_stop", index: blockIndex }));
+            activeType = "thinking";
+            out.push(emit("content_block_start", { type: "content_block_start", index: blockIndex, content_block: { type: "thinking", thinking: "" } }));
           }
+          out.push(emit("content_block_delta", { type: "content_block_delta", index: blockIndex, delta: { type: "thinking_delta", thinking: p.text } }));
+        } else if (p.text) {
+          if (activeType !== "text") {
+            closeActive(out);
+            blockIndex++;
+            activeType = "text";
+            out.push(emit("content_block_start", { type: "content_block_start", index: blockIndex, content_block: { type: "text", text: "" } }));
+          }
+          out.push(emit("content_block_delta", { type: "content_block_delta", index: blockIndex, delta: { type: "text_delta", text: p.text } }));
+        } else if (p.functionCall) {
+          closeActive(out);
+          hasTools = true;
+          blockIndex++;
+          const toolId = p.functionCall.id || `toolu_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+          out.push(emit("content_block_start", { type: "content_block_start", index: blockIndex, content_block: { type: "tool_use", id: toolId, name: p.functionCall.name, input: {} } }));
+          out.push(emit("content_block_delta", { type: "content_block_delta", index: blockIndex, delta: { type: "input_json_delta", partial_json: JSON.stringify(p.functionCall.args ?? {}) } }));
+          out.push(emit("content_block_stop", { type: "content_block_stop", index: blockIndex }));
         }
       }
-      return out;
+    }
+    return out;
+  };
+
+  return {
+    transform(chunk: string | Uint8Array): string[] {
+      return translateFrames(parser.push(chunk));
     },
     finish(): string[] {
-      const out: string[] = [];
+      const out = translateFrames(parser.flush());
       ensureStart(out);
       closeActive(out);
       out.push(emit("message_delta", {

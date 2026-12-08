@@ -122,6 +122,12 @@ function validateUpstreams(value: unknown, previous?: UpstreamsConfig): Upstream
         typeof profile.enabled !== "boolean") throw new Error("Invalid upstream profile");
     ids.add(profile.id);
     const old = previous?.upstreams.find(upstream => upstream.id === profile.id);
+    const baseUrl = old && profile.baseUrl === maskedUrl(old.baseUrl) ? old.baseUrl : profile.baseUrl;
+    const parsedNewUrl = validateUpstreamUrl(baseUrl);
+    let sameOrigin = false;
+    if (old) {
+      try { sameOrigin = new URL(old.baseUrl).origin === parsedNewUrl.origin; } catch { sameOrigin = false; }
+    }
     let apiKeys: string[] | undefined;
     if (profile.apiKeys !== undefined) {
       if (!Array.isArray(profile.apiKeys) || !profile.apiKeys.every(k => typeof k === "string")) {
@@ -129,16 +135,14 @@ function validateUpstreams(value: unknown, previous?: UpstreamsConfig): Upstream
       }
       const cleaned = [...new Set(profile.apiKeys.map(k => k.trim()).filter(Boolean))];
       apiKeys = cleaned.length ? cleaned : undefined;
-    } else if (profile.apiKey === undefined && old?.apiKeys?.length) {
+    } else if (profile.apiKey === undefined && sameOrigin && old?.apiKeys?.length) {
       apiKeys = old.apiKeys;
     }
     const apiKey = profile.apiKey === undefined
-      ? (apiKeys?.[0] ?? old?.apiKey)
+      ? (apiKeys?.[0] ?? (sameOrigin ? old?.apiKey : ""))
       : (typeof profile.apiKey === "string" ? profile.apiKey : undefined);
     if (typeof apiKey !== "string") throw new Error("Invalid upstream API key");
-    const baseUrl = old && profile.baseUrl === maskedUrl(old.baseUrl) ? old.baseUrl : profile.baseUrl;
-    validateUpstreamUrl(baseUrl);
-    const customHeaders = validateCustomHeaders(profile.customHeaders, old?.customHeaders);
+    const customHeaders = validateCustomHeaders(profile.customHeaders, sameOrigin ? old?.customHeaders : undefined);
     if (profile.ttfbTimeoutMs !== undefined && (!positiveNumber(profile.ttfbTimeoutMs) || profile.ttfbTimeoutMs > 2_147_483_647)) {
       throw new Error("Invalid upstream timeout");
     }

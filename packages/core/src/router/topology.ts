@@ -232,6 +232,9 @@ export class DirectSlotPipeline implements TopologyPipeline {
       const auxiliary = resolveTarget(role.target);
       if (!auxiliary) continue;
       if (role.kind === "vision" && role.visionMode === "relay" && targets.length > 0) {
+        if (ctx.countTokens) {
+          return { targets, transformedBody: ctx.body };
+        }
         const relayedBody = await runVisionRelay(ctx, auxiliary, role.visionScope ?? "any", text);
         if (relayedBody) {
           return { targets, transformedBody: relayedBody };

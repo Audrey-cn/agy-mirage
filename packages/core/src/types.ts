@@ -323,6 +323,8 @@ export interface TopologyContext {
   /** Parsed virtual effort suffix from modelId (e.g. "deepseek-flash@effort-high" -> "high"). */
   effort?: ThinkingEffort;
   isStream: boolean;
+  /** True for countTokens preflight requests; side-effecting sidecars (like vision relay) must be skipped. */
+  countTokens?: boolean;
   body: GenAIRequestBody;
   slot?: ModelSlot;
   signal: AbortSignal;

@@ -528,9 +528,13 @@ export function parseSmartImportText(
     const firstLine = chunk.split("\n")[0]?.trim() ?? "";
     const nameHint = !URL_RE.test(firstLine) && !API_KEY_PATTERNS.some(re => re.test(firstLine)) ? firstLine : undefined;
 
-    if (urls.length > 0) {
-      for (const u of urls) {
-        pushCandidate(nameHint, u, key, models, chunk);
+    if (urls.length === 1) {
+      pushCandidate(nameHint, urls[0]!, key, models, chunk);
+    } else if (urls.length > 1) {
+      // Never broadcast a single secret across multiple URLs in the same paragraph.
+      const uniqueUrls = [...new Set(urls.map(cleanEndpointUrl))].filter(Boolean);
+      for (const u of uniqueUrls) {
+        pushCandidate(nameHint, u, uniqueUrls.length === 1 ? key : "", models, chunk);
       }
     } else if (key) {
       // Bare key without URL — infer official endpoint from key prefix!
