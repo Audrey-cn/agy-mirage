@@ -227,8 +227,10 @@ function scanLocalDirectTools(): InternalLocalCandidate[] {
     } catch { /* ignore invalid */ }
   }
 
-  // 4. OpenCode (~/.config/opencode/opencode.json)
-  const opencodeConfig = readJsonSafe(join(home, ".config", "opencode", "opencode.json"));
+  // 4. OpenCode (~/.config/opencode/opencode.json or %APPDATA%/opencode/opencode.json on Windows)
+  const opencodeConfig =
+    readJsonSafe(join(home, ".config", "opencode", "opencode.json")) ||
+    (process.env.APPDATA ? readJsonSafe(join(process.env.APPDATA, "opencode", "opencode.json")) : undefined);
   if (opencodeConfig && opencodeConfig.provider && typeof opencodeConfig.provider === "object") {
     const providers = opencodeConfig.provider as Record<string, Record<string, unknown>>;
     for (const [key, cfg] of Object.entries(providers)) {

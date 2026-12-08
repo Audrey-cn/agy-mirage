@@ -28,6 +28,10 @@ export function detectSystemProxy(forceRefresh = false): string | undefined {
     process.env.HTTP_PROXY?.trim() ||
     process.env.http_proxy?.trim() ||
     undefined;
+  if (!detected) {
+    const allProxy = process.env.ALL_PROXY?.trim() || process.env.all_proxy?.trim();
+    if (allProxy && /^https?:\/\//i.test(allProxy)) detected = allProxy;
+  }
 
   if (!detected && process.platform === "darwin") {
     try {
@@ -49,6 +53,27 @@ export function detectSystemProxy(forceRefresh = false): string | undefined {
       }
     } catch {
       // Best-effort read-only macOS system proxy detection.
+    }
+  } else if (!detected && process.platform === "win32") {
+    try {
+      const out = execFileSync(
+        "reg",
+        ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
+        { encoding: "utf8", timeout: 1500 },
+      );
+      if (/ProxyEnable\s+REG_DWORD\s+0x1\b/i.test(out)) {
+        const rawServer = /ProxyServer\s+REG_SZ\s+([^\r\n]+)/i.exec(out)?.[1]?.trim();
+        if (rawServer) {
+          const httpsEntry = /(?:^|;)https=([^;]+)/i.exec(rawServer)?.[1]?.trim();
+          const httpEntry = /(?:^|;)http=([^;]+)/i.exec(rawServer)?.[1]?.trim();
+          const chosen = httpsEntry || httpEntry || (!rawServer.includes("=") ? rawServer : undefined);
+          if (chosen) {
+            detected = /^https?:\/\//i.test(chosen) ? chosen : `http://${chosen}`;
+          }
+        }
+      }
+    } catch {
+      // Best-effort read-only Windows system proxy detection.
     }
   }
 

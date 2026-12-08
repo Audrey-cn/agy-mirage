@@ -9,14 +9,27 @@ export function atomicWrite(path: string, content: string, exclusive = false): v
   const fd = openSync(tmp, "wx", 0o600);
   try {
     try {
-      fchmodSync(fd, 0o600);
+      if (process.platform !== "win32") fchmodSync(fd, 0o600);
       writeFileSync(fd, content, "utf8");
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
-    if (exclusive) linkSync(tmp, path);
-    else renameSync(tmp, path);
+    if (exclusive) {
+      linkSync(tmp, path);
+    } else {
+      try {
+        renameSync(tmp, path);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (process.platform === "win32" && (code === "EPERM" || code === "EACCES" || code === "EBUSY")) {
+          rmSync(path, { force: true });
+          renameSync(tmp, path);
+        } else {
+          throw error;
+        }
+      }
+    }
   } finally {
     rmSync(tmp, { force: true });
   }
