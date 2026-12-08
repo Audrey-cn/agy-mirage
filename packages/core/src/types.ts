@@ -4,6 +4,7 @@
  */
 
 export type UpstreamProtocol = "openai" | "openai-responses" | "anthropic" | "google-native";
+export type NetworkMode = "auto" | "direct" | "system-proxy";
 
 export interface SanitizerFlags {
   /** Strip nullable / propertyOrdering / $schema, lowercase JSON Schema types, fix missing properties/items */
@@ -22,6 +23,8 @@ export interface SanitizerFlags {
   salvageMalformedToolJson: boolean;
   /** Automatically inject Anthropic prompt cache breakpoints (auto-downgrades on 400) */
   autoPromptCaching: boolean;
+  /** Max recent images to keep in multi-turn history (older images pruned to text placeholder; 0 = unlimited). Default: 4 */
+  maxHistoryImages?: number;
   /**
    * How to handle historical thought: true parts on OpenAI-compatible upstreams:
    * - "auto" (default): pass back aggregated `reasoning_content` when thought parts exist (and "" when tool_calls exist in thinking mode) — required by DeepSeek/Kimi/MiniMax multi-turn tool calling
@@ -41,6 +44,7 @@ export const DEFAULT_SANITIZER_FLAGS: SanitizerFlags = {
   downgradeImagesToText: false,
   salvageMalformedToolJson: true,
   autoPromptCaching: true,
+  maxHistoryImages: 4,
   preserveReasoningContent: "auto",
 };
 
@@ -51,6 +55,8 @@ export interface UpstreamProfile {
   baseUrl: string;
   /** Stored securely in local vault; NEVER serialized unmasked to inspector/admin responses */
   apiKey: string;
+  /** Optional multi-key quota pool (same provider). Rotates on 429/401/402/403. */
+  apiKeys?: string[];
   /** Optional default upstream model ID if not overridden by route target */
   defaultModel?: string;
   /** Optional custom headers to inject on outbound requests */
@@ -59,13 +65,16 @@ export interface UpstreamProfile {
   anthropicVersion?: string;
   /** First-byte timeout in ms before triggering failover (default: 30000) */
   ttfbTimeoutMs?: number;
+  /** Outbound transport mode: auto (default), direct (bypass proxy), or system-proxy (use OS/env proxy without TUN) */
+  networkMode?: NetworkMode;
   sanitizer: SanitizerFlags;
   enabled: boolean;
 }
 
-export type MaskedUpstreamProfile = Omit<UpstreamProfile, "apiKey"> & {
+export type MaskedUpstreamProfile = Omit<UpstreamProfile, "apiKey" | "apiKeys"> & {
   apiKeyMasked: string;
   hasApiKey: boolean;
+  apiKeyCount: number;
 };
 
 export interface RouteTarget {
@@ -265,7 +274,10 @@ export interface SanitizerAuditEvent {
     | "circuit_breaker_skipped"
     | "prompt_cache_injected"
     | "prompt_cache_downgraded"
-    | "vision_relayed";
+    | "vision_relayed"
+    | "key_rotated"
+    | "history_images_pruned"
+    | "context_overflow_failover";
   detail: string;
   count?: number;
 }

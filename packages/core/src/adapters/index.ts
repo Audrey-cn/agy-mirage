@@ -24,5 +24,6 @@ export { buildOpenAIRequest, executeOpenAI } from "./openai.js";
 export { buildOpenAIResponsesRequest, executeOpenAIResponses } from "./openai-responses.js";
 export { buildAnthropicRequest, executeAnthropic } from "./anthropic.js";
 export { executeGoogleNative } from "./google-native.js";
+export { detectSystemProxy, mirageFetch, probeNetworkAdvice, type NetworkAdvice } from "./transport.js";
 export { UpstreamError } from "./shared.js";
 export type { AdapterContext, AdapterOptions, AdapterResult } from "./shared.js";

@@ -2,6 +2,10 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { UpstreamError } from "./adapters/index.js";
+import {
+  anthropicToGenAI, createAnthropicSseTranslator, createOpenAISseTranslator,
+  genAIFrameToAnthropicMessage, genAIFrameToOpenAIChat, openaiToGenAI,
+} from "./adapters/inbound.js";
 import { ConfigTakeoverManager } from "./config/takeover.js";
 import { object } from "./config/atomic.js";
 import { InspectorRingBuffer, summarizeGenAIRequest } from "./inspector/ring-buffer.js";
@@ -13,6 +17,7 @@ import {
   auxiliaryKeywords, DirectSlotPipeline, executeWithFailover, getAuxiliaryRoles, resolveRouteTarget, type FailoverOptions,
 } from "./router/topology.js";
 import { UpstreamCircuitBreaker, type CircuitBreakerOptions } from "./router/circuit-breaker.js";
+import { UpstreamKeyPool } from "./router/key-pool.js";
 import { expandSlotToAntigravityModels, parseModelEffort } from "./sanitizer/index.js";
 import {
   DEFAULT_SANITIZER_FLAGS, type AuxiliaryRole, type GenAIPart, type GenAIRequestBody, type GenAIStreamFrame,
@@ -206,6 +211,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
   });
   const pipeline = new DirectSlotPipeline();
   const circuitBreaker = new UpstreamCircuitBreaker(options.circuitBreaker);
+  const keyPool = new UpstreamKeyPool({ dataDir: store.dataDir });
   const active = new Set<AbortController>();
 
   function listeningPort(): number {
@@ -215,7 +221,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
 
   async function runModel(
     req: IncomingMessage, res: ServerResponse, signal: AbortSignal, model: string, operation: string,
-    body: GenAIRequestBody,
+    body: GenAIRequestBody, inboundFormat: "genai" | "openai" | "anthropic" = "genai",
   ): Promise<void> {
     const { slotId: rawSlot, effort } = parseModelEffort(model);
     const routes = store.getRoutes();
@@ -246,9 +252,17 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       const incomingHeaders = new Headers();
       const authorization = header(req, "authorization");
       if (authorization) incomingHeaders.set("authorization", authorization);
+      const sseTranslator = isStream
+        ? (inboundFormat === "openai"
+            ? createOpenAISseTranslator(model || slotId)
+            : inboundFormat === "anthropic"
+              ? createAnthropicSseTranslator(model || slotId)
+              : undefined)
+        : undefined;
       const failoverOptions: FailoverOptions = {
         countTokens: operation === "countTokens", incomingHeaders, attempts,
         circuitBreaker,
+        keyPool,
         retryBaseMs: options.retryBaseMs,
         maxTransientRetries: options.maxTransientRetries,
         onAttempt(target) { selected = target; },
@@ -256,15 +270,30 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         async writeSse(chunk) {
           signal.throwIfAborted();
           if (!res.headersSent) sse(res);
-          if (!res.write(chunk)) await once(res, "drain", { signal });
+          const payloads = sseTranslator ? sseTranslator.transform(chunk) : [chunk];
+          for (const item of payloads) {
+            if (!res.write(item)) await once(res, "drain", { signal });
+          }
         },
       };
       const result = await executeWithFailover(ctx, plan, failoverOptions);
       usage = result.usage;
-      if (isStream) res.end();
-      else {
+      if (isStream) {
+        if (sseTranslator) {
+          if (!res.headersSent) sse(res);
+          for (const item of sseTranslator.finish()) {
+            if (!res.write(item)) await once(res, "drain", { signal });
+          }
+        }
+        res.end();
+      } else {
         ttfbMs = performance.now() - start;
-        json(res, 200, result.response);
+        const out = inboundFormat === "openai"
+          ? genAIFrameToOpenAIChat(result.response as GenAIStreamFrame, model || slotId)
+          : inboundFormat === "anthropic"
+            ? genAIFrameToAnthropicMessage(result.response as GenAIStreamFrame, model || slotId)
+            : result.response;
+        json(res, 200, out);
       }
     } catch (error) {
       statusCode = signal.aborted ? 499 : error instanceof UpstreamError ? error.statusCode : 500;
@@ -296,6 +325,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           status: "ok", host: HOST, port: listeningPort(),
           defaultSlotId: store.getRoutes().defaultSlotId,
           openCircuits: circuitBreaker.snapshot(),
+          keyAlerts: keyPool.getStickyAlerts(),
         });
       case "GET /admin/routes": return json(res, 200, store.getRoutes());
       case "PUT /admin/routes": {
@@ -307,10 +337,15 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         const body = object(await readBody(req));
         const upstreamId = typeof body.upstreamId === "string" && body.upstreamId.trim() ? body.upstreamId.trim() : undefined;
         circuitBreaker.reset(upstreamId);
-        return json(res, 200, { openCircuits: circuitBreaker.snapshot() });
+        keyPool.clearUpstream(upstreamId);
+        return json(res, 200, { openCircuits: circuitBreaker.snapshot(), keyAlerts: keyPool.getStickyAlerts() });
       }
       case "GET /admin/upstreams": return json(res, 200, store.getMaskedUpstreams());
-      case "PUT /admin/upstreams": return json(res, 200, store.setUpstreams(await readBody(req)));
+      case "PUT /admin/upstreams": {
+        const saved = store.setUpstreams(await readBody(req));
+        keyPool.clearUpstream();
+        return json(res, 200, saved);
+      }
       case "GET /admin/import/cc-switch/preview":
         return json(res, 200, await previewCcSwitchProviders(store.getUpstreams().upstreams, options.ccSwitchDbPath));
       case "POST /admin/import/cc-switch/apply": {
@@ -358,7 +393,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         });
       }
       case "POST /admin/upstreams/fetch-models": {
-        const { upstreamId, protocol, baseUrl, apiKey, customHeaders, anthropicVersion } = object(await readBody(req));
+        const { upstreamId, protocol, baseUrl, apiKey, customHeaders, anthropicVersion, networkMode } = object(await readBody(req));
         if (upstreamId !== undefined) {
           if (typeof upstreamId !== "string" || !upstreamId.trim()) throw new Error("Invalid upstream ID");
           const upstream = store.getUpstream(upstreamId);
@@ -366,12 +401,13 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           return json(res, 200, await fetchUpstreamModels(upstream, signal));
         }
         if (!isUpstreamProtocol(protocol) || typeof baseUrl !== "string" || typeof apiKey !== "string" ||
-            (anthropicVersion !== undefined && typeof anthropicVersion !== "string")) {
+            (anthropicVersion !== undefined && typeof anthropicVersion !== "string") ||
+            (networkMode !== undefined && networkMode !== "auto" && networkMode !== "direct" && networkMode !== "system-proxy")) {
           throw new Error("Invalid upstream discovery input");
         }
         validateUpstreamUrl(baseUrl);
         const headers = validateCustomHeaders(customHeaders);
-        return json(res, 200, await fetchUpstreamModels({ protocol, baseUrl, apiKey, customHeaders: headers, anthropicVersion }, signal));
+        return json(res, 200, await fetchUpstreamModels({ protocol, baseUrl, apiKey, customHeaders: headers, anthropicVersion, networkMode }, signal));
       }
       case "GET /admin/inspector": return json(res, 200, inspector.list());
       case "GET /admin/stats": {
@@ -536,6 +572,20 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           supportedGenerationMethods: ["generateContent", "streamGenerateContent", "countTokens"],
         }));
         return json(res, 200, { models });
+      }
+      if (req.method === "GET" && path === "/v1/models") {
+        const data = store.getRoutes().slots.flatMap(expandSlotToAntigravityModels).map(entry => ({
+          id: entry.modelId, object: "model", created: 0, owned_by: "mirage",
+        }));
+        return json(res, 200, { object: "list", data });
+      }
+      if (req.method === "POST" && path === "/v1/chat/completions") {
+        const { model, isStream, body } = openaiToGenAI(await readBody(req));
+        return await runModel(req, res, signal, model, isStream ? "streamGenerateContent" : "generateContent", body, "openai");
+      }
+      if (req.method === "POST" && path === "/v1/messages") {
+        const { model, isStream, body } = anthropicToGenAI(await readBody(req));
+        return await runModel(req, res, signal, model, isStream ? "streamGenerateContent" : "generateContent", body, "anthropic");
       }
       const match = /^\/v1beta\/models\/(.+):(streamGenerateContent|generateContent|countTokens)$/.exec(path);
       if (match && req.method === "POST") {

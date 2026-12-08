@@ -3,6 +3,7 @@ export * from "./sanitizer/index.js";
 export * from "./adapters/index.js";
 export * from "./router/topology.js";
 export * from "./router/circuit-breaker.js";
+export * from "./router/key-pool.js";
 export * from "./router/store.js";
 export * from "./router/models-discovery.js";
 export * from "./router/cc-switch-import.js";

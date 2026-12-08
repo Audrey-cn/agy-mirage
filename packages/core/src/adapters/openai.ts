@@ -2,7 +2,7 @@ import { InlineThinkSplitter, mapEffortToOpenAI, resolveThinkingEffort, sanitize
 import type { GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
 import {
   type AdapterContext, type AdapterOptions, type AdapterResult, UpstreamError,
-  createSseWriter, endpoint, events, finishReason, frame, historyToolIds, imagePlaceholder,
+  createSseWriter, endpoint, events, finishReason, frame, historyToolIds, imagePlaceholder, isContextOverflowText,
   maxTokens, parseArguments, post, readJson, requireOk, systemText, tokenUsage,
 } from "./shared.js";
 
@@ -198,7 +198,9 @@ export async function executeOpenAI(ctx: AdapterContext): Promise<AdapterResult>
   let response = await post(ctx, url, headers, request);
   if (response.status === 400 && request.stream_options && ctx.upstream.sanitizer.adaptiveStreamOptions) {
     const error = await response.text();
-    if (!/stream_options|include_usage/i.test(error)) throw new UpstreamError(400, "Upstream returned HTTP 400");
+    if (!/stream_options|include_usage/i.test(error)) {
+      throw new UpstreamError(400, "Upstream returned HTTP 400", undefined, isContextOverflowText(error));
+    }
     delete request.stream_options;
     ctx.audits.push({ rule: "stream_options_downgraded", detail: "Retried without stream_options" });
     response = await post(ctx, url, headers, request);

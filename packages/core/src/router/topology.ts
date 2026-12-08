@@ -5,6 +5,7 @@ import type {
   ResolvedExecutionPlan, RouteTarget, SlotSynergyConfig, TopologyContext, TopologyPipeline, UpstreamProfile,
 } from "../types.js";
 import type { UpstreamCircuitBreaker } from "./circuit-breaker.js";
+import type { UpstreamKeyPool } from "./key-pool.js";
 
 const FRONTEND_KEYWORDS = /\b(?:tsx|jsx|css|tailwind|html|svg|ui|ux)\b|界面|样式|布局|动画|前端|按钮|弹窗|组件|配色|主题/i;
 
@@ -37,6 +38,49 @@ function collectImages(part: GenAIPart, out: GenAIPart[]): void {
   if (part.functionResponse?.parts) {
     for (const child of part.functionResponse.parts) collectImages(child, out);
   }
+}
+
+export function pruneHistoryImages(
+  body: GenAIRequestBody,
+  maxImages: number,
+  audits: TopologyContext["audits"],
+): GenAIRequestBody {
+  if (maxImages <= 0 || !body.contents?.length) return body;
+  const all: GenAIPart[] = [];
+  for (const turn of body.contents) {
+    for (const part of turn.parts) collectImages(part, all);
+  }
+  if (all.length <= maxImages) return body;
+  const toPrune = all.length - maxImages;
+  let seen = 0;
+  function mapPart(part: GenAIPart): GenAIPart {
+    if (part.inlineData?.mimeType.toLowerCase().startsWith("image/")) {
+      seen++;
+      if (seen <= toPrune) {
+        return { text: `[Earlier image #${seen} omitted by Mirage to save context]` };
+      }
+      return part;
+    }
+    if (part.functionResponse?.parts?.some(hasImage)) {
+      return {
+        ...part,
+        functionResponse: {
+          ...part.functionResponse,
+          parts: part.functionResponse.parts.map(mapPart),
+        },
+      };
+    }
+    return part;
+  }
+  audits.push({
+    rule: "history_images_pruned",
+    detail: `Pruned ${toPrune} earlier image(s) while keeping latest ${maxImages} intact`,
+    count: toPrune,
+  });
+  return {
+    ...body,
+    contents: body.contents.map(turn => ({ ...turn, parts: turn.parts.map(mapPart) })),
+  };
 }
 
 function stripImagesWithRelay(turns: GenAIContent[], relayText: string): GenAIContent[] {
@@ -209,6 +253,7 @@ export interface FailoverOptions extends Pick<AdapterContext, "incomingHeaders" 
   onAttempt?(target: Target): void;
   attempts: InspectorRecord["failoverAttempts"];
   circuitBreaker?: UpstreamCircuitBreaker;
+  keyPool?: UpstreamKeyPool;
   /** Max transient retries on the final/only target before failing. Default: 2 */
   maxTransientRetries?: number;
   /** Base backoff delay in ms for transient retries. Default: 600 */
@@ -282,73 +327,141 @@ export async function executeWithFailover(
   let lastError = new UpstreamError(404, "No enabled upstream for this model");
   for (const [index, target] of candidates.entries()) {
     const hasNextTarget = index + 1 < candidates.length;
-    const retriesAllowed = hasNextTarget ? 0 : maxRetries;
+    const keyEntries = options.keyPool
+      ? options.keyPool.pickOrder(target.upstream)
+      : [{ index: 0, key: target.upstream.apiKey, masked: "" }];
 
-    for (let retry = 0; retry <= retriesAllowed; retry++) {
-      ctx.signal.throwIfAborted();
-      options.onAttempt?.(target);
-      let committed = false;
-      const controller = new AbortController();
-      const timeoutError = new UpstreamError(504, "Upstream first-chunk timeout");
-      const timeout = setTimeout(() => controller.abort(timeoutError), target.upstream.ttfbTimeoutMs ?? 30_000);
-      const signal = AbortSignal.any([ctx.signal, controller.signal]);
-      try {
-        const result = await executeAdapter({
-          ...target,
-          body: plan.transformedBody,
-          options: {
-            ...resolveThinkingEffort(ctx.effort, plan.transformedBody),
-            maxOutputTokensCap: target.maxOutputTokensCap,
-          },
-          signal,
-          isStream: ctx.isStream,
-          countTokens: options.countTokens,
-          incomingHeaders: options.incomingHeaders,
-          audits: ctx.audits,
-          onFirstChunk() {
-            clearTimeout(timeout);
-            committed = true;
-            options.onFirstChunk();
-          },
-          writeSse: options.writeSse,
-        });
-        options.circuitBreaker?.recordSuccess(target.upstream.id);
-        return result;
-      } catch (error) {
+    let keyRotatedOut = false;
+    for (let kIdx = 0; kIdx < keyEntries.length; kIdx++) {
+      const keyEntry = keyEntries[kIdx]!;
+      const hasNextKey = kIdx + 1 < keyEntries.length;
+      const activeTarget: Target = keyEntry.key === target.upstream.apiKey
+        ? target
+        : { ...target, upstream: { ...target.upstream, apiKey: keyEntry.key } };
+      const retriesAllowed = (hasNextTarget || hasNextKey) ? 0 : maxRetries;
+
+      for (let retry = 0; retry <= retriesAllowed; retry++) {
         ctx.signal.throwIfAborted();
-        lastError = controller.signal.aborted ? timeoutError
-          : error instanceof UpstreamError ? error : new UpstreamError(500, "Adapter request failed");
-        const retryable = !committed && isRetryableStatus(lastError.statusCode);
-        if (retryable) {
-          options.circuitBreaker?.recordFailure(target.upstream.id);
-        }
-        if (!retryable) throw lastError;
+        options.onAttempt?.(activeTarget);
+        let committed = false;
+        const controller = new AbortController();
+        const timeoutError = new UpstreamError(504, "Upstream first-chunk timeout");
+        const timeout = setTimeout(() => controller.abort(timeoutError), activeTarget.upstream.ttfbTimeoutMs ?? 30_000);
+        const signal = AbortSignal.any([ctx.signal, controller.signal]);
+        try {
+          const maxImgs = activeTarget.upstream.sanitizer.maxHistoryImages ?? 4;
+          const prunedBody = retry === 0 && kIdx === 0
+            ? pruneHistoryImages(plan.transformedBody, maxImgs, ctx.audits)
+            : plan.transformedBody;
+          const result = await executeAdapter({
+            ...activeTarget,
+            body: prunedBody,
+            options: {
+              ...resolveThinkingEffort(ctx.effort, plan.transformedBody),
+              maxOutputTokensCap: activeTarget.maxOutputTokensCap,
+            },
+            signal,
+            isStream: ctx.isStream,
+            countTokens: options.countTokens,
+            incomingHeaders: options.incomingHeaders,
+            audits: ctx.audits,
+            onFirstChunk() {
+              clearTimeout(timeout);
+              committed = true;
+              options.onFirstChunk();
+            },
+            writeSse: options.writeSse,
+          });
+          options.keyPool?.recordSuccess(target.upstream.id, keyEntry.index);
+          options.circuitBreaker?.recordSuccess(target.upstream.id);
+          return result;
+        } catch (error) {
+          ctx.signal.throwIfAborted();
+          lastError = controller.signal.aborted ? timeoutError
+            : error instanceof UpstreamError ? error : new UpstreamError(500, "Adapter request failed");
 
-        if (retry < retriesAllowed) {
-          const jitter = retryBaseMs > 0 ? Math.floor(Math.random() * Math.min(300, retryBaseMs)) : 0;
-          const delayMs = lastError.retryAfterMs ?? Math.min(8_000, retryBaseMs * (2 ** retry) + jitter);
+          const isHardKeyError = !committed && (lastError.statusCode === 401 || lastError.statusCode === 402 || lastError.statusCode === 403);
+          const isRateLimit = !committed && lastError.statusCode === 429;
+          if (isHardKeyError) {
+            options.keyPool?.recordHardFailure(target.upstream.id, keyEntry.index, keyEntry.key, lastError.statusCode);
+            if (hasNextKey) {
+              options.attempts.push({
+                upstreamId: target.upstream.id, model: target.model,
+                statusCode: lastError.statusCode, error: lastError.message,
+              });
+              ctx.audits.push({
+                rule: "key_rotated",
+                detail: `Key #${keyEntry.index + 1} failed with HTTP ${lastError.statusCode}; rotated to Key #${keyEntries[kIdx + 1]!.index + 1}`,
+              });
+              keyRotatedOut = true;
+              break;
+            }
+            throw lastError;
+          }
+
+          if (isRateLimit) {
+            options.keyPool?.recordRateLimit(target.upstream.id, keyEntry.index, lastError.retryAfterMs ?? 30_000);
+            if (hasNextKey) {
+              options.attempts.push({
+                upstreamId: target.upstream.id, model: target.model,
+                statusCode: lastError.statusCode, error: lastError.message,
+              });
+              ctx.audits.push({
+                rule: "key_rotated",
+                detail: `Key #${keyEntry.index + 1} hit HTTP 429; rotated to Key #${keyEntries[kIdx + 1]!.index + 1}`,
+              });
+              keyRotatedOut = true;
+              break;
+            }
+          }
+
+          if (!committed && lastError.isContextOverflow && hasNextTarget) {
+            options.attempts.push({
+              upstreamId: target.upstream.id, model: target.model,
+              statusCode: lastError.statusCode, error: lastError.message,
+            });
+            ctx.audits.push({
+              rule: "context_overflow_failover",
+              detail: `Context overflow on ${target.upstream.name} (HTTP ${lastError.statusCode}); escalated to backup node`,
+            });
+            keyRotatedOut = false;
+            break;
+          }
+
+          const retryable = !committed && isRetryableStatus(lastError.statusCode);
+          if (retryable) {
+            options.circuitBreaker?.recordFailure(target.upstream.id);
+          }
+          if (!retryable) throw lastError;
+
+          if (retry < retriesAllowed) {
+            const jitter = retryBaseMs > 0 ? Math.floor(Math.random() * Math.min(300, retryBaseMs)) : 0;
+            const delayMs = lastError.retryAfterMs ?? Math.min(8_000, retryBaseMs * (2 ** retry) + jitter);
+            options.attempts.push({
+              upstreamId: target.upstream.id, model: target.model,
+              statusCode: lastError.statusCode, error: lastError.message,
+            });
+            ctx.audits.push({
+              rule: "transient_retry",
+              detail: `Retried ${target.upstream.name} after HTTP ${lastError.statusCode} (attempt ${retry + 1}/${retriesAllowed}, ${delayMs}ms)`,
+            });
+            await wait(delayMs, ctx.signal);
+            continue;
+          }
+
+          if (!hasNextTarget) throw lastError;
           options.attempts.push({
             upstreamId: target.upstream.id, model: target.model,
             statusCode: lastError.statusCode, error: lastError.message,
           });
-          ctx.audits.push({
-            rule: "transient_retry",
-            detail: `Retried ${target.upstream.name} after HTTP ${lastError.statusCode} (attempt ${retry + 1}/${retriesAllowed}, ${delayMs}ms)`,
-          });
-          await wait(delayMs, ctx.signal);
-          continue;
+          ctx.audits.push({ rule: "failover_triggered", detail: "Trying the next upstream after HTTP " + lastError.statusCode });
+          keyRotatedOut = false;
+          break;
+        } finally {
+          clearTimeout(timeout);
         }
-
-        if (!hasNextTarget) throw lastError;
-        options.attempts.push({
-          upstreamId: target.upstream.id, model: target.model,
-          statusCode: lastError.statusCode, error: lastError.message,
-        });
-        ctx.audits.push({ rule: "failover_triggered", detail: "Trying the next upstream after HTTP " + lastError.statusCode });
-        break;
-      } finally {
-        clearTimeout(timeout);
       }
+      if (!keyRotatedOut) break;
     }
   }
   throw lastError;

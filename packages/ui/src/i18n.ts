@@ -117,7 +117,8 @@ const zh={
    image_downgraded:'图像降级为文本',google_bearer_stripped:'Google 凭据剥离',synergy_routed:'双模型协同路由',failover_triggered:'触发故障转移',
    transient_retry:'瞬时故障静默重试',circuit_breaker_skipped:'熔断跳过异常节点',
    prompt_cache_injected:'注入 Prompt 缓存断点',prompt_cache_downgraded:'缓存断点 400 自动降级',
-   vision_relayed:'视觉接力图转文回灌主脑'
+   vision_relayed:'视觉接力图转文回灌主脑',key_rotated:'多 Key 池自动轮转',
+   history_images_pruned:'历史旧图自动瘦身',context_overflow_failover:'爆窗自动切换大窗口备援'
   },
   stats:{requests:'今日请求',tokens:'Token 消耗',ttft:'平均首字延迟',fixes:'协议自动修复'},
   successRate:'成功率 {n}%',failovers:'{n} 次故障转移',inOut:'入 {i} · 出 {o}',none:'—',
@@ -279,7 +280,8 @@ const en:Dict={
    image_downgraded:'Images downgraded to text',google_bearer_stripped:'Google credential stripped',synergy_routed:'Synergy routed',failover_triggered:'Failover triggered',
    transient_retry:'Transient error retried',circuit_breaker_skipped:'Circuit breaker skipped',
    prompt_cache_injected:'Prompt cache breakpoints injected',prompt_cache_downgraded:'Prompt cache downgraded on 400',
-   vision_relayed:'Vision sidecar relayed images to primary'
+   vision_relayed:'Vision sidecar relayed images to primary',key_rotated:'Rotated API key in pool',
+   history_images_pruned:'Pruned earlier history images',context_overflow_failover:'Escalated on context overflow'
   },
   stats:{requests:'Requests today',tokens:'Token usage',ttft:'Avg first-token latency',fixes:'Protocol auto-fixes'},
   successRate:'{n}% success',failovers:'{n} failover attempts',inOut:'in {i} · out {o}',none:'—',

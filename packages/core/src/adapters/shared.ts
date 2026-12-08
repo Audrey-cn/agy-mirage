@@ -1,3 +1,4 @@
+import { mirageFetch } from "./transport.js";
 import { ResilientSseParser, salvageToolArguments, ToolCallIdTracker } from "../sanitizer/index.js";
 import type {
   GenAIPart, GenAIRequestBody, GenAIStreamFrame, GenAIUsageMetadata,
@@ -35,6 +36,7 @@ export class UpstreamError extends Error {
     readonly statusCode: number,
     message = "Upstream request failed",
     readonly retryAfterMs?: number,
+    readonly isContextOverflow = false,
   ) {
     super(message);
   }
@@ -75,20 +77,36 @@ export function endpoint(base: string, suffix: string, version: string, appendVe
 export async function post(ctx: AdapterContext, url: URL, headers: Headers, body: unknown): Promise<Response> {
   headers.set("content-type", "application/json");
   try {
-    return await fetch(url, {
+    return await mirageFetch(url, {
       method: "POST", headers, body: JSON.stringify(body), signal: ctx.signal, redirect: "manual",
-    });
+    }, ctx.upstream.networkMode);
   } catch {
     ctx.signal.throwIfAborted();
     throw new UpstreamError(502, "Upstream connection failed");
   }
 }
 
+const CONTEXT_OVERFLOW_RE = /context_length_exceeded|maximum context length|prompt is too long|input is too long|token limit|too many tokens|exceeds the maximum|request too large|context window/i;
+
+export function isContextOverflowText(text: string): boolean {
+  return CONTEXT_OVERFLOW_RE.test(text);
+}
+
 export async function requireOk(response: Response): Promise<void> {
   if (response.ok) return;
   const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
-  await response.body?.cancel();
-  throw new UpstreamError(response.status, "Upstream returned HTTP " + response.status, retryAfterMs);
+  let isContextOverflow = response.status === 413;
+  if (response.status === 400) {
+    try {
+      const text = (await response.text()).slice(0, 2048);
+      if (isContextOverflowText(text)) isContextOverflow = true;
+    } catch {
+      // Ignore body read failure.
+    }
+  } else {
+    await response.body?.cancel();
+  }
+  throw new UpstreamError(response.status, "Upstream returned HTTP " + response.status, retryAfterMs, isContextOverflow);
 }
 
 export async function* chunks(response: Response): AsyncGenerator<Uint8Array> {

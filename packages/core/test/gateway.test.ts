@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildAnthropicRequest, buildOpenAIRequest, buildOpenAIResponsesRequest, classifyModelNoise, createMirageServer,
-  DEFAULT_SANITIZER_FLAGS, executeAdapter, executeWithFailover,
+  DEFAULT_SANITIZER_FLAGS, executeAdapter, executeWithFailover, mirageFetch,
   type AdapterContext, type GenAIRequestBody, type GenAIStreamFrame, type RoutesConfig, type TopologyContext, type UpstreamProfile,
 } from "../src/index.js";
 
@@ -1345,5 +1345,207 @@ describe("CC Switch read-only importer & redacted config migration (M6)", () => 
     expect(st1.openCircuits).toHaveLength(1);
     const resetRes = await (await reqAdmin("circuits/reset", "POST", { upstreamId: "primary" })).json();
     expect(resetRes.openCircuits).toEqual([]);
+  });
+
+  it("supports direct and system-proxy outbound networkMode via native Node transport (V2-1)", async () => {
+    const directUrl = await mock((_req, res) => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ mode: "direct-ok" }));
+    });
+    // Direct transport returns standard Response cleanly
+    const directRes = await mirageFetch(directUrl + "/v1/models", { method: "GET" }, "direct");
+    expect(directRes.status).toBe(200);
+    expect(await directRes.json()).toEqual({ mode: "direct-ok" });
+
+    // Local mock HTTP forward proxy receives absolute URI when networkMode === "system-proxy"
+    let proxiedUrl = "";
+    const proxyServer = createServer((req, res) => {
+      proxiedUrl = req.url ?? "";
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ mode: "proxy-ok" }));
+    });
+    await new Promise<void>(resolve => proxyServer.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => new Promise<void>(resolve => proxyServer.close(() => resolve())));
+    const proxyPort = (proxyServer.address() as { port: number }).port;
+    const proxyRes = await mirageFetch(
+      "http://example.invalid/v1/models",
+      { method: "GET" },
+      "system-proxy",
+      `http://127.0.0.1:${proxyPort}`,
+    );
+    expect(proxyRes.status).toBe(200);
+    expect(await proxyRes.json()).toEqual({ mode: "proxy-ok" });
+    expect(proxiedUrl).toBe("http://example.invalid/v1/models");
+  });
+
+  it("rotates multi-key pool on 429 (ephemeral) and 401 (persistent redacted keyAlerts) (V2-2)", async () => {
+    const seenAuth: string[] = [];
+    const upstreamUrl = await mock((req, res) => {
+      const auth = String(req.headers.authorization || "");
+      seenAuth.push(auth);
+      if (auth === "Bearer key-rate-limited") {
+        res.writeHead(429, { "retry-after": "30" }).end("rpm limit");
+        return;
+      }
+      if (auth === "Bearer key-dead-401") {
+        res.writeHead(401).end("invalid api key");
+        return;
+      }
+      emit(res, [openAIAnswer("pool-ok")]);
+    });
+    const pooled = {
+      ...profile("pooled", "openai", upstreamUrl),
+      apiKey: "key-rate-limited",
+      apiKeys: ["key-rate-limited", "key-dead-401", "key-healthy-3"],
+    };
+    const { generate, admin, gateway } = await setup([pooled]);
+
+    // 1st request: key-1 (429 ephemeral) -> key-2 (401 sticky!) -> key-3 (200 OK!)
+    const out1 = await frames(await generate(multimodal));
+    expect(parts(out1)).toMatchObject([{ text: "pool-ok" }]);
+    expect(seenAuth).toEqual(["Bearer key-rate-limited", "Bearer key-dead-401", "Bearer key-healthy-3"]);
+    expect(gateway.inspector.list()[0]?.sanitizations.filter(s => s.rule === "key_rotated")).toHaveLength(2);
+
+    // Status exposes ONLY the sticky 401 dead-key alert (NOT the ephemeral 429!), and never leaks raw key
+    const stText = await (await admin("status")).text();
+    expect(stText).not.toContain("key-dead-401");
+    expect(stText).not.toContain("key-healthy-3");
+    const st = JSON.parse(stText) as { keyAlerts: Array<{ upstreamId: string; keyIndex: number; status: string; statusCode: number }> };
+    expect(st.keyAlerts).toEqual([
+      expect.objectContaining({ upstreamId: "pooled", keyIndex: 1, status: "invalid", statusCode: 401 }),
+    ]);
+
+    // Masked upstreams reports apiKeyCount: 3 and zero raw keys
+    const upText = await (await admin("upstreams")).text();
+    expect(upText).not.toContain("key-healthy-3");
+    expect(JSON.parse(upText).upstreams[0].apiKeyCount).toBe(3);
+
+    // 2nd request goes straight to healthy key-3 without hitting dead key-2 or cooling key-1
+    seenAuth.length = 0;
+    const out2 = await frames(await generate(multimodal));
+    expect(parts(out2)).toMatchObject([{ text: "pool-ok" }]);
+    expect(seenAuth).toEqual(["Bearer key-healthy-3"]);
+
+    // Updating upstreams clears sticky alerts
+    expect((await admin("circuits/reset", "POST", { upstreamId: "pooled" })).status).toBe(200);
+    const stCleared = await (await admin("status")).json();
+    expect(stCleared.keyAlerts).toEqual([]);
+  });
+
+  it("prunes older history images while keeping latest N intact and preserving all text (V2-3)", async () => {
+    let seenPayload: Record<string, unknown> | undefined;
+    const upstreamUrl = await mock((_req, res, body) => {
+      seenPayload = body;
+      emit(res, [openAIAnswer("pruned-ok")]);
+    });
+    const p = profile("vis", "openai", upstreamUrl);
+    p.sanitizer.maxHistoryImages = 2;
+    const { generate, gateway } = await setup([p]);
+    const img = { inlineData: { mimeType: "image/png", data: banner } };
+    const body: GenAIRequestBody = {
+      contents: [
+        { role: "user", parts: [{ text: "Turn 1" }, img, img] },
+        { role: "model", parts: [{ text: "Ack 1" }] },
+        { role: "user", parts: [{ text: "Turn 2" }, img, img] },
+        { role: "model", parts: [{ text: "Ack 2" }] },
+        { role: "user", parts: [{ text: "Turn 3" }, img, img] },
+      ],
+    };
+    expect(parts(await frames(await generate(body)))).toMatchObject([{ text: "pruned-ok" }]);
+    const raw = JSON.stringify(seenPayload);
+    // Only the latest 2 images remain as type:"image_url"; the 4 older ones became lightweight placeholders
+    expect(raw.match(/"type":"image_url"/g)?.length).toBe(2);
+    expect(raw).toContain("Turn 1");
+    expect(raw).toContain("Earlier image #1 omitted");
+    expect(gateway.inspector.list()[0]?.sanitizations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rule: "history_images_pruned", count: 4 }),
+    ]));
+  });
+
+  it("silently escalates to backup node when primary returns HTTP 400 context_length_exceeded (V2-5)", async () => {
+    const small = await mock((_req, res) => {
+      res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({
+        error: { message: "This model's maximum context length is 65536 tokens (context_length_exceeded)" },
+      }));
+    });
+    const large = await mock((_req, res) => emit(res, [openAIAnswer("large-window-rescued")]));
+    const { generate, gateway } = await setup([
+      profile("small", "openai", small),
+      profile("large", "openai", large),
+    ], routes("small", "large"));
+    expect(parts(await frames(await generate(multimodal)))).toMatchObject([{ text: "large-window-rescued" }]);
+    expect(gateway.inspector.list()[0]).toMatchObject({
+      upstreamId: "large",
+      sanitizations: expect.arrayContaining([expect.objectContaining({ rule: "context_overflow_failover" })]),
+    });
+  });
+
+  it("exposes reverse /v1/models, /v1/chat/completions, and /v1/messages endpoints sharing Mirage core pipeline (V2-6)", async () => {
+    const upstreamUrl = await mock((_req, res, body) => {
+      if (body.stream) {
+        emit(res, [openAIAnswer("stream-via-mirage")]);
+      } else {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({
+          choices: [{ index: 0, message: { content: "sync-via-mirage" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
+        }));
+      }
+    });
+    const { url, gateway } = await setup([profile("oai", "openai", upstreamUrl)]);
+
+    // 1. GET /v1/models
+    const listRes = await fetch(url + "/v1/models");
+    expect(listRes.status).toBe(200);
+    expect(await listRes.json()).toMatchObject({
+      object: "list",
+      data: expect.arrayContaining([expect.objectContaining({ id: "mirage", owned_by: "mirage" })]),
+    });
+
+    // 2. POST /v1/chat/completions (non-streaming + streaming)
+    const oaiSync = await fetch(url + "/v1/chat/completions", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mirage", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(oaiSync.status).toBe(200);
+    expect(await oaiSync.json()).toMatchObject({
+      object: "chat.completion",
+      choices: [{ message: { role: "assistant", content: "sync-via-mirage" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
+    });
+
+    const oaiStream = await fetch(url + "/v1/chat/completions", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "mirage", stream: true, messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(oaiStream.status).toBe(200);
+    const oaiStreamText = await oaiStream.text();
+    expect(oaiStreamText).toContain("stream-via-mirage");
+    expect(oaiStreamText).toContain("data: [DONE]");
+
+    // 3. POST /v1/messages (Anthropic client -> Mirage -> OpenAI upstream, non-streaming + streaming)
+    const anthSync = await fetch(url + "/v1/messages", {
+      method: "POST", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({ model: "mirage", max_tokens: 64, messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(anthSync.status).toBe(200);
+    expect(await anthSync.json()).toMatchObject({
+      type: "message", role: "assistant",
+      content: [{ type: "text", text: "sync-via-mirage" }],
+      stop_reason: "end_turn",
+    });
+
+    const anthStream = await fetch(url + "/v1/messages", {
+      method: "POST", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({ model: "mirage", stream: true, max_tokens: 64, messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(anthStream.status).toBe(200);
+    const anthStreamText = await anthStream.text();
+    expect(anthStreamText).toContain("event: message_start");
+    expect(anthStreamText).toContain("stream-via-mirage");
+    expect(anthStreamText).toContain("event: message_stop");
+
+    // All 4 reverse requests recorded in Live Inspector!
+    expect(gateway.inspector.list()).toHaveLength(4);
   });
 });

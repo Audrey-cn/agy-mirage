@@ -1,4 +1,5 @@
 import { endpoint, readJson, requireOk, UpstreamError } from "../adapters/shared.js";
+import { mirageFetch, probeNetworkAdvice, type NetworkAdvice } from "../adapters/transport.js";
 import { object } from "../config/atomic.js";
 import type { UpstreamProfile } from "../types.js";
 
@@ -17,7 +18,7 @@ export function classifyModelNoise(modelId: string): { isNoise: boolean; categor
   return match ? { isNoise: true, category: match[0] } : { isNoise: false, category: "chat" };
 }
 
-type DiscoveryInput = Pick<UpstreamProfile, "protocol" | "baseUrl" | "apiKey" | "customHeaders" | "anthropicVersion">;
+type DiscoveryInput = Pick<UpstreamProfile, "protocol" | "baseUrl" | "apiKey" | "customHeaders" | "anthropicVersion" | "networkMode">;
 interface DiscoveryResult {
   ok: boolean;
   latencyMs: number;
@@ -25,6 +26,7 @@ interface DiscoveryResult {
   totalCount: number;
   filteredNoiseCount: number;
   unsupportedListing?: boolean;
+  networkAdvice?: NetworkAdvice;
   error?: string;
 }
 
@@ -33,6 +35,7 @@ export async function fetchUpstreamModels(input: DiscoveryInput, signal?: AbortS
   const elapsed = () => performance.now() - started;
   const timeout = AbortSignal.timeout(30_000);
   const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const advicePromise = probeNetworkAdvice(input.baseUrl, requestSignal).catch(() => undefined);
 
   try {
     const google = input.protocol === "google-native";
@@ -50,7 +53,7 @@ export async function fetchUpstreamModels(input: DiscoveryInput, signal?: AbortS
     const models: DiscoveryResult["models"] = [];
     const cursors = new Set<string>();
     for (;;) {
-      const response = await fetch(url, { method: "GET", headers, signal: requestSignal, redirect: "manual" });
+      const response = await mirageFetch(url, { method: "GET", headers, signal: requestSignal, redirect: "manual" }, input.networkMode);
       await requireOk(response);
       const page = await readJson<Record<string, unknown>>(response);
       const entries = google ? page.models : page.data;
@@ -73,9 +76,11 @@ export async function fetchUpstreamModels(input: DiscoveryInput, signal?: AbortS
       url.searchParams.set(google ? "pageToken" : "after_id", nextCursor);
     }
 
+    const networkAdvice = await advicePromise;
     return {
       ok: true, latencyMs: elapsed(), models, totalCount: models.length,
       filteredNoiseCount: models.filter(model => model.isNoise).length,
+      ...(networkAdvice ? { networkAdvice } : {}),
     };
   } catch (error) {
     let message = "Upstream model discovery failed";
@@ -85,9 +90,11 @@ export async function fetchUpstreamModels(input: DiscoveryInput, signal?: AbortS
       message = error.message;
       if (error.statusCode === 404 || error.statusCode === 405 || error.statusCode === 501) unsupportedListing = true;
     }
+    const networkAdvice = await advicePromise;
     return {
       ok: false, latencyMs: elapsed(), models: [], totalCount: 0, filteredNoiseCount: 0,
       ...(unsupportedListing ? { unsupportedListing: true } : {}),
+      ...(networkAdvice ? { networkAdvice } : {}),
       error: message,
     };
   }
