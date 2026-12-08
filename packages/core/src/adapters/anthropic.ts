@@ -66,6 +66,12 @@ export function buildAnthropicRequest(
         }
       }
     }
+    if (thought && role === "assistant" && flags.preserveReasoningContent !== "strip") {
+      const hasToolUse = content.some(block => block.type === "tool_use");
+      if (hasToolUse || flags.preserveReasoningContent === "always") {
+        content.unshift({ type: "thinking", thinking: thought });
+      }
+    }
     if (!content.length && !results.length) continue;
     const previous = messages.at(-1);
     if (previous?.role === role) {
@@ -129,7 +135,7 @@ export function buildAnthropicRequest(
   if (useCache && messages.length >= 2) {
     const prevTurn = messages[messages.length - 2];
     const lastBlock = prevTurn?.content.at(-1);
-    if (lastBlock && lastBlock.type !== "thinking") {
+    if (lastBlock && (lastBlock.type === "text" || lastBlock.type === "tool_result")) {
       lastBlock.cache_control = { type: "ephemeral" };
       breakpoints++;
     }
@@ -195,12 +201,36 @@ export async function executeAnthropic(ctx: AdapterContext): Promise<AdapterResu
   let response = await post(ctx, url, headers, request);
   if (response.status === 400 && injectedCache) {
     const errorText = await response.text();
-    if (!/cache_control|ephemeral|system/i.test(errorText)) {
-      throw new UpstreamError(400, "Upstream returned HTTP 400", undefined, isContextOverflowText(errorText));
+    if (isContextOverflowText(errorText)) {
+      throw new UpstreamError(400, "Upstream returned HTTP 400", undefined, true);
     }
     request = buildAnthropicRequest(ctx.model, ctx.body, ctx.isStream, ctx.upstream, ctx.options, [], false);
     ctx.audits.push({ rule: "prompt_cache_downgraded", detail: "Retried Anthropic request without cache_control after HTTP 400" });
     response = await post(ctx, url, headers, request);
+  }
+  // Auto-heal DeepSeek/MiMo/Ark Anthropic endpoints that reject assistant tool_use turns missing a leading thinking block.
+  if (response.status === 400 && Array.isArray(request.messages)) {
+    const msgs = request.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    const needsThinkingPatch = msgs.some(
+      m => m.role === "assistant" && Array.isArray(m.content) &&
+        m.content.some(b => b.type === "tool_use") &&
+        !m.content.some(b => b.type === "thinking"),
+    );
+    if (needsThinkingPatch) {
+      const errorText = await response.text();
+      if (isContextOverflowText(errorText)) {
+        throw new UpstreamError(400, "Upstream returned HTTP 400", undefined, true);
+      }
+      for (const m of msgs) {
+        if (m.role === "assistant" && Array.isArray(m.content) &&
+            m.content.some(b => b.type === "tool_use") &&
+            !m.content.some(b => b.type === "thinking")) {
+          m.content.unshift({ type: "thinking", thinking: "" });
+        }
+      }
+      ctx.audits.push({ rule: "role_normalized", detail: "Injected empty thinking block on assistant tool_use turn after HTTP 400" });
+      response = await post(ctx, url, headers, request);
+    }
   }
   await requireOk(response);
   if (!ctx.isStream) {

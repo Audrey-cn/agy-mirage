@@ -531,9 +531,11 @@ export async function executeWithFailover(
           if (retryable) {
             options.circuitBreaker?.recordFailure(target.upstream.id);
           }
-          if (!retryable) throw lastError;
+          const targetFailoverable = !committed && hasNextTarget &&
+            (lastError.statusCode === 400 || lastError.statusCode === 404 || lastError.statusCode === 422);
+          if (!retryable && !targetFailoverable) throw lastError;
 
-          if (retry < retriesAllowed) {
+          if (retryable && retry < retriesAllowed) {
             const jitter = retryBaseMs > 0 ? Math.floor(Math.random() * Math.min(300, retryBaseMs)) : 0;
             const delayMs = lastError.retryAfterMs ?? Math.min(8_000, retryBaseMs * (2 ** retry) + jitter);
             options.attempts.push({
