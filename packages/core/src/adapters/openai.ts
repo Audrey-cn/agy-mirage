@@ -29,6 +29,7 @@ export function buildOpenAIRequest(
   model: string, body: GenAIRequestBody, isStream: boolean, upstream: UpstreamProfile,
   opts: AdapterOptions, audits: SanitizerAuditEvent[],
 ): Record<string, unknown> {
+  model = model.replace(/\[\d+[kKmM]\]$/, "").trim();
   const flags = upstream.sanitizer;
   const messages: Message[] = [];
   const ids = historyToolIds(audits);

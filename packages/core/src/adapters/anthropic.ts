@@ -20,6 +20,7 @@ export function buildAnthropicRequest(
   model: string, body: GenAIRequestBody, isStream: boolean, upstream: UpstreamProfile,
   opts: AdapterOptions, audits: SanitizerAuditEvent[], allowPromptCache = true,
 ): Record<string, unknown> {
+  model = model.replace(/\[\d+[kKmM]\]$/, "").trim();
   const messages: Array<{ role: "user" | "assistant"; content: Record<string, unknown>[] }> = [];
   const ids = historyToolIds(audits);
   const flags = upstream.sanitizer;

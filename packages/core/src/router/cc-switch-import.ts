@@ -109,6 +109,8 @@ function parseRow(row: Record<string, unknown>): ParsedCandidate | undefined {
     return undefined;
   }
 
+  if (defaultModel) defaultModel = defaultModel.replace(/\[\d+[kKmM]\]$/, "").trim();
+
   if (!baseUrl) return undefined;
   let parsedUrl: URL;
   try {
