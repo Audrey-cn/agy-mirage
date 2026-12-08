@@ -130,6 +130,7 @@ mirage.store.setUpstreams({
       baseUrl: `http://127.0.0.1:${MOCK_UPSTREAM_PORT}/v1`,
       apiKey: "sandbox-dummy-key-mimo",
       defaultModel: "mimo-v2.6-pro",
+      enabledModels: ["mimo-v2.6-pro", "mimo-v2.6-flash"],
       enabled: true,
       sanitizer: {
         sanitizeSchema: true,
@@ -149,6 +150,7 @@ mirage.store.setUpstreams({
       baseUrl: `http://127.0.0.1:${MOCK_UPSTREAM_PORT}/v1`,
       apiKey: "sandbox-dummy-key-ds",
       defaultModel: "deepseek-flash",
+      enabledModels: ["deepseek-flash", "deepseek-v4-pro"],
       enabled: true,
       sanitizer: {
         sanitizeSchema: true,
@@ -168,6 +170,7 @@ mirage.store.setUpstreams({
       baseUrl: `http://127.0.0.1:${MOCK_UPSTREAM_PORT}`,
       apiKey: "sandbox-dummy-key-mm4",
       defaultModel: "MiniMax-M4",
+      enabledModels: ["MiniMax-M4"],
       enabled: true,
       sanitizer: {
         sanitizeSchema: true,

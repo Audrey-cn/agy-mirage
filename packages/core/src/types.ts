@@ -59,6 +59,8 @@ export interface UpstreamProfile {
   apiKeys?: string[];
   /** Optional default upstream model ID if not overridden by route target */
   defaultModel?: string;
+  /** Models enrolled/enabled by the user under this provider (feeds slot & orchestrator dropdowns) */
+  enabledModels?: string[];
   /** Optional custom headers to inject on outbound requests */
   customHeaders?: Record<string, string>;
   /** Anthropic version header override (default: 2023-06-01) */
@@ -361,6 +363,11 @@ export interface ConfigBackupEntry {
   createdAt: string;
   sha256: string;
   isBaseline: boolean;
+  summary?: {
+    mode: "official" | "bridged" | "external";
+    modelCount: number;
+    gatewayUrl?: string;
+  };
 }
 
 export interface TakeoverStateReport {

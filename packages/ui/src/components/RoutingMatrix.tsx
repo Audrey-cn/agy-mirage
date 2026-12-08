@@ -38,8 +38,8 @@ export default function RoutingMatrix({routes,upstreams,save,probe,onProbe}:Prop
  const setModel=(model:string)=>{const d=lookupModelDefaults(model);setDraft({...draft!,displayName:model,maxTokens:d.maxTokens,maxOutputTokens:d.maxOutputTokens,targets:[{upstreamId:draft!.targets[0]?.upstreamId||'',model},...draft!.targets.slice(1)]})};
  const move=(s:Slot,i:number,d:number)=>{const a=[...s.targets];[a[i],a[i+d]]=[a[i+d]!,a[i]!];return {...s,targets:a}};
  const upstreamOptions=(current:string)=><>{!upstreams.some(u=>u.id===current)&&<option value={current}>{current||t.routing.chooseUpstream}</option>}{upstreams.map(u=><option key={u.id} value={u.id}>{u.name}{u.enabled?'':t.routing.disabled}</option>)}</>;
- // Upstreams carry no model list, so "known" = its default model + every model already routed to it + the preset behind its baseUrl.
- const knownModels=(upstreamId:string)=>{const u=upstreams.find(x=>x.id===upstreamId);const preset=PROVIDER_PRESETS.find(p=>p.baseUrl&&u?.baseUrl.startsWith(p.baseUrl));return [...new Set([u?.defaultModel,...routes.slots.flatMap(s=>s.targets.filter(x=>x.upstreamId===upstreamId).map(x=>x.model)),...(preset?.suggestedModels||[])].filter((m):m is string=>!!m))]};
+ // Enrolled models under this provider come first, followed by defaultModel, routed models, and preset suggestions.
+ const knownModels=(upstreamId:string)=>{const u=upstreams.find(x=>x.id===upstreamId);const preset=PROVIDER_PRESETS.find(p=>p.baseUrl&&u?.baseUrl.startsWith(p.baseUrl));return [...new Set([...(u?.enabledModels||[]),u?.defaultModel,...routes.slots.flatMap(s=>s.targets.filter(x=>x.upstreamId===upstreamId).map(x=>x.model)),...(preset?.suggestedModels||[])].filter((m):m is string=>!!m))]};
  const slots=routes.slots.filter(s=>s.kind!=='orchestrator'&&!s.synergy?.enabled);
  const model=draft?.targets[0]?.model||'';
  const known=knownModels(draft?.targets[0]?.upstreamId||'');
@@ -61,8 +61,7 @@ export default function RoutingMatrix({routes,upstreams,save,probe,onProbe}:Prop
     <button className="icon-button" data-tooltip={lang==='zh'?'配置槽位':'Configure slot'} aria-label={lang==='zh'?'配置槽位':'Configure slot'} onClick={()=>open(s)}><SlidersHorizontal size={14}/></button>
     <button className="icon-button danger" data-tooltip={lang==='zh'?'删除槽位':'Delete slot'} aria-label={lang==='zh'?'删除槽位':'Delete slot'} onClick={()=>remove(s)}><Trash2 size={14}/></button>
    </div>
-  </div>})}{Array.from({length:Math.max(0,MIN_POSITIONS-slots.length)},(_,i)=><button key={i} className="dashed-slot-card" onClick={()=>open()}><Plus size={14}/> {fill(t.routing.emptySlot,{n:slots.length+i+1})}</button>)}</div>
-  <button className="add-extra-slot" onClick={()=>open()}><Plus size={13}/> {t.routing.addExtraSlot}</button>
+  </div>})}{Array.from({length:Math.max(1,MIN_POSITIONS-slots.length)},(_,i)=><button key={i} className="dashed-slot-card" onClick={()=>open()}><Plus size={14}/> {fill(t.routing.emptySlot,{n:slots.length+i+1})}</button>)}</div>
 
   {draft&&<div className="modal-backdrop" onClick={()=>setDraft(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
    <div className="modal-header"><h3>{draft.displayName||t.routing.newSlot}</h3><button className="icon-button" title={t.modal.close} aria-label={t.modal.close} onClick={()=>setDraft(null)}><X size={16}/></button></div>

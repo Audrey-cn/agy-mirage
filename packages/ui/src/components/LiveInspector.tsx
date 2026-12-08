@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
-import {ChevronDown, Radio, Trash2, X} from 'lucide-react';
+import {ChevronDown, Radio, RotateCcw, Trash2, X} from 'lucide-react';
 import type {RecordEntry,StatsPeriod,UsageStats} from '../api/client';
 import {fill, protocolLabel, useI18n} from '../i18n.js';
 const compact=(n:number):string=>n>=1e6?`${+(n/1e6).toFixed(1)}M`:n>=1024?`${Math.round(n/1024)}K`:String(n);
@@ -14,7 +14,7 @@ const ALL_MAIN=new Set(MAIN.flat());
 const COLUMNS_ZH=['协同编排','整数修复','定义清洗','长度钳位','思考映射','防断流','鉴权净化'];
 const COLUMNS_EN=['Synergy','Int64 Fix','Schema','Clamp','Thinking','Anti-Drop','Auth/Other'];
 const guarded=(x:RecordEntry,i:number):number=>x.sanitizations.reduce((n,s)=>{const hit=i<MAIN.length?MAIN[i]!.includes(s.rule):!ALL_MAIN.has(s.rule);return n+(hit?s.count||1:0)},0);
-export default function LiveInspector({records,clear,streaming,fetchStats}:{records:RecordEntry[];clear:()=>void;streaming:boolean;fetchStats:(period:StatsPeriod)=>Promise<UsageStats>}){const {t,lang}=useI18n();const L=(zh:string,en:string)=>lang==='zh'?zh:en;const PERIODS=lang==='zh'?PERIODS_ZH:PERIODS_EN;const COLUMNS=lang==='zh'?COLUMNS_ZH:COLUMNS_EN;const fixText=(rule:string)=>(lang==='zh'?FIX_TEXT_ZH:FIX_TEXT_EN)[rule]??rule;const [id,setId]=useState('');const [period,setPeriod]=useState<StatsPeriod>('day');const [stats,setStats]=useState<UsageStats|null>(null);const [model,setModel]=useState('');const [status,setStatus]=useState('');const [open,setOpen]=useState<Set<string>>(new Set());const [dailyCap,setDailyCap]=useState<number>(()=>Number(localStorage.getItem('mirage-daily-token-cap')||0));const r=records.find(x=>x.id===id);useEffect(()=>{if(!id)return;const h=(e:KeyboardEvent)=>{if(e.key==='Escape')setId('')};window.addEventListener('keydown',h);return()=>window.removeEventListener('keydown',h)},[id]);
+export default function LiveInspector({records,clear,streaming,fetchStats}:{records:RecordEntry[];clear:(resetStats?:boolean)=>void;streaming:boolean;fetchStats:(period:StatsPeriod)=>Promise<UsageStats>}){const {t,lang}=useI18n();const L=(zh:string,en:string)=>lang==='zh'?zh:en;const PERIODS=lang==='zh'?PERIODS_ZH:PERIODS_EN;const COLUMNS=lang==='zh'?COLUMNS_ZH:COLUMNS_EN;const fixText=(rule:string)=>(lang==='zh'?FIX_TEXT_ZH:FIX_TEXT_EN)[rule]??rule;const [id,setId]=useState('');const [period,setPeriod]=useState<StatsPeriod>('day');const [stats,setStats]=useState<UsageStats|null>(null);const [model,setModel]=useState('');const [status,setStatus]=useState('');const [open,setOpen]=useState<Set<string>>(new Set());const [dailyCap,setDailyCap]=useState<number>(()=>Number(localStorage.getItem('mirage-daily-token-cap')||0));const r=records.find(x=>x.id===id);useEffect(()=>{if(!id)return;const h=(e:KeyboardEvent)=>{if(e.key==='Escape')setId('')};window.addEventListener('keydown',h);return()=>window.removeEventListener('keydown',h)},[id]);
  // fetchStats 每次渲染都是新函数，用 ref 固定，只在周期切换或新记录到达时重查
  const fetchRef=useRef(fetchStats);fetchRef.current=fetchStats;
  useEffect(()=>{let live=true;fetchRef.current(period).then(s=>{if(live)setStats(s)}).catch(()=>{if(live)setStats(null)});return()=>{live=false}},[period,records.length]);
@@ -42,7 +42,8 @@ export default function LiveInspector({records,clear,streaming,fetchStats}:{reco
     <select aria-label={L('模型筛选','Filter by model')} value={model} onChange={e=>setModel(e.target.value)} style={{padding:'6px 8px',fontSize:11}}><option value="">{L('全部模型','All models')}</option>{modelOptions.map(m=><option key={m} value={m}>{m}</option>)}</select>
     <select aria-label={L('状态筛选','Filter by status')} value={status} onChange={e=>setStatus(e.target.value)} style={{padding:'6px 8px',fontSize:11}}><option value="">{L('全部','All')}</option><option value="error">{L('仅异常','Errors only')}</option><option value="fixed">{L('仅触发修复','Guarded only')}</option></select>
     <select aria-label={L('日 Token 警戒线','Daily token alert')} value={String(dailyCap)} onChange={e=>{const v=Number(e.target.value);setDailyCap(v);localStorage.setItem('mirage-daily-token-cap',String(v))}} style={{padding:'6px 8px',fontSize:11}}><option value="0">{L('警戒线: 不限','Alert: Off')}</option><option value="1000000">{L('警戒线: 1M/日','Alert: 1M/day')}</option><option value="3000000">{L('警戒线: 3M/日','Alert: 3M/day')}</option><option value="5000000">{L('警戒线: 5M/日','Alert: 5M/day')}</option><option value="10000000">{L('警戒线: 10M/日','Alert: 10M/day')}</option></select>
-    <button className="secondary-button" onClick={clear}><Trash2 size={14}/> {t.inspector.clear}</button>
+    <button className="secondary-button" onClick={()=>clear(false)}><Trash2 size={14}/> {t.inspector.clear}</button>
+    <button className="icon-button" data-tooltip={L('清空请求流并重置周/月累计统计','Clear feed & reset cumulative stats')} aria-label={L('重置累计统计','Reset cumulative stats')} onClick={()=>{clear(true);setTimeout(()=>void fetchStats(period).then(setStats).catch(()=>{}),250)}}><RotateCcw size={14}/></button>
    </div>
   </div></div>
   <div className="stat-grid">

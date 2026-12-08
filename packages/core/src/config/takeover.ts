@@ -96,19 +96,39 @@ export class ConfigTakeoverManager {
 
   getStatus(): TakeoverStateReport { return this.status(); }
 
-  previewTakeoverDiff(routes: RoutesConfig, bridgeToken = "") {
+  previewTakeoverDiff(routes: RoutesConfig, bridgeToken = "", source?: string) {
     const current = this.parseConfig(this.readConfig());
-    const next = this.bridgedConfig(current, routes, bridgeToken);
     const previousModels = child(current.models);
     const list = Array.isArray(previousModels.list) ? previousModels.list : [];
-    return {
-      before: {
-        gateway: gatewayView(child(current.gateway)),
-        models: {
-          defaultModelId: previousModels.defaultModelId,
-          modelIds: list.map(entry => child(entry).modelId).filter(id => typeof id === "string"),
-        },
+    const before = {
+      gateway: gatewayView(child(current.gateway)),
+      models: {
+        defaultModelId: previousModels.defaultModelId,
+        modelIds: list.map(entry => child(entry).modelId).filter(id => typeof id === "string"),
       },
+    };
+    if (source) {
+      const filename = source === "baseline" ? BASELINE : source;
+      if (filename !== BASELINE && !BACKUP_PATTERN.exec(filename)) throw new Error("Invalid backup filename");
+      const backupPath = join(this.backupDir, filename);
+      if (!lstatSync(backupPath).isFile()) throw new Error("Invalid backup file");
+      const snap = this.parseConfig(readFileSync(backupPath, "utf8"));
+      const snapModels = child(snap.models);
+      const snapList = Array.isArray(snapModels.list) ? snapModels.list : [];
+      return {
+        before,
+        after: {
+          gateway: gatewayView(child(snap.gateway)),
+          models: {
+            defaultModelId: snapModels.defaultModelId,
+            modelIds: snapList.map(entry => child(entry).modelId).filter(id => typeof id === "string"),
+          },
+        },
+      };
+    }
+    const next = this.bridgedConfig(current, routes, bridgeToken);
+    return {
+      before,
       after: { gateway: gatewayView(next.gateway), models: next.models },
     };
   }
@@ -239,6 +259,23 @@ export class ConfigTakeoverManager {
     atomicWrite(join(this.backupDir, filename), raw, true);
   }
 
+  private summarizeConfig(raw: string): ConfigBackupEntry["summary"] {
+    try {
+      const parsed = this.parseConfig(raw);
+      const gw = gatewayView(child(parsed.gateway));
+      const models = child(parsed.models);
+      const modelCount = Array.isArray(models.list) ? models.list.length : 0;
+      const mode: "official" | "bridged" | "external" = !gw.enabled
+        ? "official"
+        : gw.url === this.bridgeUrl && gw.wireProtocol === "genai"
+          ? "bridged"
+          : "external";
+      return { mode, modelCount, ...(gw.url ? { gatewayUrl: gw.url } : {}) };
+    } catch {
+      return undefined;
+    }
+  }
+
   private backups(): ConfigBackupEntry[] {
     try {
       return readdirSync(this.backupDir, { withFileTypes: true }).flatMap(entry => {
@@ -246,10 +283,12 @@ export class ConfigTakeoverManager {
         const match = BACKUP_PATTERN.exec(entry.name);
         if (!entry.isFile() || (!isBaseline && !match)) return [];
         const path = join(this.backupDir, entry.name);
+        const raw = readFileSync(path, "utf8");
         return [{
           filename: entry.name, path, isBaseline,
           createdAt: statSync(path).mtime.toISOString(),
-          sha256: match?.[1] ?? sha256(readFileSync(path, "utf8")),
+          sha256: match?.[1] ?? sha256(raw),
+          summary: this.summarizeConfig(raw),
         }];
       }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     } catch (error) {

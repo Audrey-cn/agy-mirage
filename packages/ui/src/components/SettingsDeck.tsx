@@ -1,0 +1,276 @@
+import {useState} from 'react';
+import {Download, Eye, ShieldCheck, Upload} from 'lucide-react';
+import type {RecordEntry, Takeover} from '../api/client';
+import {useI18n} from '../i18n.js';
+
+export interface SettingsDeckProps {
+  status: {host: string; port: number} | null;
+  takeover: Takeover | null;
+  preview: {before: unknown; after: unknown} | null;
+  records: RecordEntry[];
+  onPreviewSource: (source?: string) => Promise<void>;
+  onRestore: (source: string) => Promise<void>;
+  onExportBundle: () => Promise<void>;
+  onImportBundle: (file: File) => Promise<void>;
+  connectionBar: React.ReactNode;
+}
+
+type SettingsTab = 'engine' | 'backups' | 'about';
+
+export default function SettingsDeck({
+  status,
+  takeover,
+  preview,
+  records,
+  onPreviewSource,
+  onRestore,
+  onExportBundle,
+  onImportBundle,
+  connectionBar,
+}: SettingsDeckProps) {
+  const {t, lang} = useI18n();
+  const L = (zh: string, en: string) => (lang === 'zh' ? zh : en);
+  const [tab, setTab] = useState<SettingsTab>('engine');
+  const [diffSource, setDiffSource] = useState<string>('');
+  const [diffLabel, setDiffLabel] = useState<string>('');
+
+  const ruleCount = (rules: string[]) =>
+    records.reduce(
+      (sum, r) => sum + r.sanitizations.reduce((a, s) => a + (rules.includes(s.rule) ? s.count || 1 : 0), 0),
+      0,
+    );
+
+  const engineCards = [
+    {
+      title: L('防断流指数退避重试', 'Anti-Drop Exponential Retry'),
+      desc: L('单节点遇 429/502/503/529 首包前静默重试，防止长任务中断', 'Silently retries transient 429/5xx before first byte so long agent runs never break'),
+      hits: ruleCount(['transient_retry', 'failover_triggered']),
+    },
+    {
+      title: L('上游三态熔断器', 'Upstream Circuit Breaker'),
+      desc: L('连续故障自动冷却 30s 并 0ms 跳过坏节点，到期半开自动恢复', 'Trips after 3 consecutive errors, skips at 0ms, and auto-recovers via half-open probe'),
+      hits: ruleCount(['circuit_breaker_skipped']),
+    },
+    {
+      title: L('全协议 Prompt Caching 省流', 'Auto Prompt Caching'),
+      desc: L('自动为 Anthropic/MiniMax 注入 3 断点缓存，400 自动降级重试', 'Injects 3 ephemeral cache breakpoints for Anthropic/MiniMax with automatic 400 fallback'),
+      hits: ruleCount(['prompt_cache_injected']),
+    },
+    {
+      title: L('历史旧图自动瘦身', 'History Image Pruning'),
+      desc: L('只保留最近 N 张高清原图、折叠历史旧图 base64，不伤文本缓存', 'Keeps the latest N images and folds older base64 turns without breaking text prefix cache'),
+      hits: ruleCount(['history_images_pruned']),
+    },
+    {
+      title: L('上下文爆窗无感抢救', 'Context Overflow Rescue'),
+      desc: L('主节点报 context_length_exceeded 时自动静默切大窗口备援', 'Automatically escalates to a larger-window backup node on HTTP 400/413 overflow'),
+      hits: ruleCount(['context_overflow_failover']),
+    },
+    {
+      title: L('同厂商多 Key 配额池', 'Multi-Key Quota Pool'),
+      desc: L('429 临时冷却无感轮转，401/402/403 持久标红提示替换失效 Key', 'Rotates on 429 with ephemeral cooldown and persists redacted alerts for dead 401/402/403 keys'),
+      hits: ruleCount(['key_rotated']),
+    },
+  ];
+
+  const modeBadge = (mode?: 'official' | 'bridged' | 'external') => {
+    if (mode === 'bridged') return <span className="mini-tag green">{L('Mirage 接管', 'Mirage Bridged')}</span>;
+    if (mode === 'external') return <span className="mini-tag amber">{L('外部网关', 'External Gateway')}</span>;
+    return <span className="mini-tag">{L('官方直连', 'Official Direct')}</span>;
+  };
+
+  return (
+    <div>
+      <div className="view-heading">
+        <h2>{L('设置与关于', 'Settings & About')}</h2>
+        <div className="eco-tabs" role="tablist">
+          {([
+            ['engine', L('守护引擎', 'Guard Engine')],
+            ['backups', L('配置与备份', 'Config & Backups')],
+            ['about', L('关于与声明', 'About')],
+          ] as [SettingsTab, string][]).map(([k, label]) => (
+            <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {tab === 'engine' && (
+        <div style={{display: 'grid', gap: 12}}>
+          <div className="info-banner" style={{marginBottom: 0}}>
+            {L(
+              '以下 6 项内核守护默认在后台静默运行，无需繁琐配置即可保护你的每次长会话；单厂商微调可在「供应商 → 编辑 → 高级兼容」中调整。',
+              'These 6 core guards run silently in the background with zero setup. Fine-tune per provider in Providers → Edit → Compatibility.',
+            )}
+          </div>
+          <div className="engine-grid">
+            {engineCards.map(c => (
+              <div className="panel" key={c.title} style={{display: 'grid', gap: 6}}>
+                <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8}}>
+                  <strong style={{fontSize: 13}}>{c.title}</strong>
+                  <span className="mini-tag green tabular-nums">
+                    <i className="dot" style={{width: 5, height: 5, marginRight: 2}} />
+                    {c.hits > 0 ? L(`已守护 ${c.hits} 次`, `${c.hits} hits`) : L('已启用', 'Active')}
+                  </span>
+                </div>
+                <p style={{margin: 0, fontSize: 11.5}}>{c.desc}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === 'backups' && (
+        <div style={{display: 'grid', gap: 12}}>
+          <div className="panel" style={{display: 'grid', gap: 10}}>
+            <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8}}>
+              <div>
+                <strong style={{fontSize: 13}}>{L('脱敏配置迁移', 'Redacted Config Migration')}</strong>
+                <small className="muted">{L('跨设备导出/导入供应商骨架与槽位拓扑（绝不含明文密钥，本机已有密钥自动保留）', 'Export/import provider & slot topology across Macs (zero raw keys; local keys preserved)')}</small>
+              </div>
+              <div className="actions">
+                <button type="button" className="secondary-button" onClick={() => void onExportBundle()}>
+                  <Download size={14} /> {L('导出脱敏 JSON', 'Export Redacted JSON')}
+                </button>
+                <label className="secondary-button" style={{cursor: 'pointer'}}>
+                  <Upload size={14} /> {L('导入配置 JSON', 'Import JSON')}
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    style={{display: 'none'}}
+                    onChange={e => {
+                      const f = e.target.files?.[0];
+                      if (f) void onImportBundle(f);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div className="panel" style={{display: 'grid', gap: 10}}>
+            <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8}}>
+              <div>
+                <strong style={{fontSize: 13}}>{L('Antigravity 配置快照时间轴', 'Antigravity Config Backup Timeline')}</strong>
+                <small className="muted">{takeover?.configPath || t.takeover.noPath}</small>
+              </div>
+              <div className="actions">
+                <button type="button" className="secondary-button" onClick={() => void onRestore('baseline')}>
+                  {t.takeover.restoreBaseline}
+                </button>
+                <button type="button" className="secondary-button" onClick={() => void onRestore('official')}>
+                  {t.takeover.restoreOfficial}
+                </button>
+              </div>
+            </div>
+
+            {takeover?.backups.length ? (
+              <div className="backup-list">
+                {takeover.backups.map(b => {
+                  const title = b.isBaseline ? t.takeover.baseline : t.takeover.snapshot;
+                  const time = new Date(b.createdAt).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US');
+                  return (
+                    <div className="backup-row" key={b.filename}>
+                      <div style={{minWidth: 0, flex: 1}}>
+                        <div style={{display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap'}}>
+                          <strong style={{fontSize: 12}}>{title}</strong>
+                          {modeBadge(b.summary?.mode)}
+                          {b.summary && (
+                            <span className="count tabular-nums">
+                              {L(`${b.summary.modelCount} 个模型槽位`, `${b.summary.modelCount} model slot(s)`)}
+                            </span>
+                          )}
+                        </div>
+                        <small className="muted" style={{marginTop: 3}}>
+                          {time}
+                          {b.summary?.gatewayUrl ? ` · ${b.summary.gatewayUrl}` : ''}
+                        </small>
+                      </div>
+                      <div className="actions">
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          style={{padding: '5px 9px'}}
+                          onClick={() => {
+                            setDiffSource(b.filename);
+                            setDiffLabel(`${title} (${time})`);
+                            void onPreviewSource(b.filename);
+                          }}
+                        >
+                          <Eye size={13} /> {L('对比差异', 'Diff')}
+                        </button>
+                        <button type="button" className="text-button" onClick={() => void onRestore(b.filename)}>
+                          {t.takeover.restore}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="muted" style={{margin: 0}}>{t.takeover.noBackups}</p>
+            )}
+          </div>
+
+          <div className="panel" style={{display: 'grid', gap: 8}}>
+            <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between'}}>
+              <strong style={{fontSize: 13}}>
+                {diffSource ? L(`差异对比：当前配置 → ${diffLabel}`, `Diff: Current → ${diffLabel}`) : L('当前接管预览（脱敏）', 'Takeover Preview (Redacted)')}
+              </strong>
+              {diffSource && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => {
+                    setDiffSource('');
+                    setDiffLabel('');
+                    void onPreviewSource(undefined);
+                  }}
+                >
+                  {L('切回接管预览', 'Back to takeover preview')}
+                </button>
+              )}
+            </div>
+            <div className="diff" style={{marginTop: 4}}>
+              <div>
+                <span>{L('当前磁盘配置', 'Current on disk')}</span>
+                <pre>{JSON.stringify(preview?.before ?? {}, null, 2)}</pre>
+              </div>
+              <div>
+                <span>{diffSource ? L('目标快照内容', 'Selected snapshot') : L('接管后配置', 'After takeover')}</span>
+                <pre>{JSON.stringify(preview?.after ?? {}, null, 2)}</pre>
+              </div>
+            </div>
+          </div>
+
+          <details className="disclosure">
+            <summary>
+              {L('高级：切换连接的网关地址', 'Advanced: Override Gateway Connection')}
+              <small>{status ? `${status.host}:${status.port}` : t.shell.gatewayOffline}</small>
+            </summary>
+            <div className="disclosure-body">{connectionBar}</div>
+          </details>
+        </div>
+      )}
+
+      {tab === 'about' && (
+        <div className="panel" style={{display: 'grid', gap: 12}}>
+          <div style={{display: 'flex', alignItems: 'center', gap: 10}}>
+            <ShieldCheck size={20} style={{color: '#12a77a'}} />
+            <div>
+              <strong style={{fontSize: 14}}>Mirage (agy-mirage) · v0.2.0</strong>
+              <small className="muted">{L('Antigravity 专属全协议 GenAI 网关与热切换控制台', 'Universal GenAI Gateway & Hot-Switch Control Deck for Antigravity')}</small>
+            </div>
+          </div>
+          <div style={{display: 'grid', gap: 6, fontSize: 12, color: 'var(--muted)', lineHeight: 1.7}}>
+            <div>• {L('隐私与安全声明：所有 API 密钥与配置文件仅保存在本机 0600 权限目录（~/.agy-mirage），绝不上传任何第三方服务器；实时观测与统计仅保存结构化数值，不持久化对话原文。', 'Privacy & Security: All API keys and configs stay strictly on your machine (0600 permissions in ~/.agy-mirage). Zero cloud telemetry; stats store numeric counters only, never prompt text.')}</div>
+            <div>• {L('配置安全承诺：首次接管前自动保存不可变初始基线快照（baseline-original.json），随时可一键无损还原官方直连或任意历史配置。', 'Config Safety: Immutable baseline snapshot is saved before first takeover; one-click lossless restore anytime.')}</div>
+            <div>• {L('网关监听：严格绑定 127.0.0.1 回环地址，不对外网暴露端口。', 'Network Scope: Strictly bound to 127.0.0.1 loopback; never exposed to LAN or WAN.')}</div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

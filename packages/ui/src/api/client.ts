@@ -3,7 +3,7 @@ export type NetworkMode = 'auto' | 'direct' | 'system-proxy';
 export interface NetworkAdvice { recommended:'direct'|'system-proxy'; directOk:boolean; directMs?:number; proxyOk:boolean; proxyMs?:number; reason:'direct_unreachable'|'proxy_unreachable'|'direct_faster'|'proxy_faster' }
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export interface Sanitizer { sanitizeSchema:boolean; extractInlineThinkTags:boolean; normalizeRoleSequence:boolean; maxOutputTokensCap?:number; adaptiveStreamOptions:boolean; downgradeImagesToText:boolean; salvageMalformedToolJson:boolean; autoPromptCaching?:boolean; maxHistoryImages?:number; preserveReasoningContent:'auto'|'always'|'strip'; omitParams?:('temperature'|'top_p'|'stop')[] }
-export interface Upstream { id:string; name:string; protocol:Protocol; baseUrl:string; apiKeyMasked:string; hasApiKey:boolean; apiKeyCount?:number; defaultModel?:string; customHeaders?:Record<string,string>; anthropicVersion?:string; ttfbTimeoutMs?:number; networkMode?:NetworkMode; sanitizer:Sanitizer; enabled:boolean; apiKey?:string; apiKeys?:string[] }
+export interface Upstream { id:string; name:string; protocol:Protocol; baseUrl:string; apiKeyMasked:string; hasApiKey:boolean; apiKeyCount?:number; defaultModel?:string; enabledModels?:string[]; customHeaders?:Record<string,string>; anthropicVersion?:string; ttfbTimeoutMs?:number; networkMode?:NetworkMode; sanitizer:Sanitizer; enabled:boolean; apiKey?:string; apiKeys?:string[] }
 export interface Target { upstreamId:string; model:string; maxOutputTokensCap?:number }
 export type AuxiliaryRoleKind = 'executor' | 'vision' | 'frontend' | 'custom';
 export interface AuxiliaryRole { id:string; kind:AuxiliaryRoleKind; label?:string; target:Target; matchKeywords?:string[]; visionScope?:'latest'|'any'; visionMode?:'route'|'relay' }
@@ -16,13 +16,16 @@ export interface DiscoveredModel {id:string; displayName:string; category:string
 export interface FetchModelsResult {ok:boolean; latencyMs:number; models:DiscoveredModel[]; totalCount:number; filteredNoiseCount:number; error?:string; unsupportedListing?:boolean; networkAdvice?:NetworkAdvice}
 export interface CcSwitchCandidate {sourceId:string; appType:string; name:string; protocol:Protocol; baseUrl:string; defaultModel?:string; hasApiKey:boolean; apiKeyMasked:string; alreadyExists:boolean}
 export interface CcSwitchPreview {dbExists:boolean; dbPath:string; candidates:CcSwitchCandidate[]}
+export interface LocalImportCandidate {sourceId:string; source:'cc-switch'|'claude-code'|'codex'|'gemini-cli'|'opencode'|'smart-paste'; sourceLabel:string; appType:string; name:string; protocol:Protocol; baseUrl:string; defaultModel?:string; enabledModels?:string[]; hasApiKey:boolean; apiKeyMasked:string; alreadyExists:boolean; planHint?:string}
+export interface LocalAppsPreview {sources:{id:string;label:string;count:number}[]; candidates:LocalImportCandidate[]}
+export interface ParsedPasteCandidate extends LocalImportCandidate {apiKey:string; confidence:'high'|'medium'}
 export interface ConfigBundle {version:1; exportedAt:string; upstreams:Upstream[]; routes:Routes}
 export interface OpenCircuit {upstreamId:string; state:'open'|'half-open'; remainingCooldownMs:number; consecutiveFailures:number}
 export interface StickyKeyAlert {upstreamId:string; keyIndex:number; keyMasked:string; status:'invalid'|'exhausted'; statusCode:number; markedAt:string}
 export interface RecordEntry {id:string; timestamp:string; slotId:string; upstreamId:string; upstreamName:string; protocol:Protocol; targetModel:string; isStream:boolean; statusCode:number; ttfbMs?:number; totalMs:number; hasImages:boolean; imageCount:number; toolCount:number; usage?:{promptTokenCount:number;candidatesTokenCount:number;totalTokenCount:number;cachedContentTokenCount?:number}; sanitizations:SanitizerAuditEvent[]; failoverAttempts:{upstreamId:string;model:string;statusCode?:number;error:string}[]; errorMessage?:string; inboundSummary?:Record<string,unknown>; outboundSummary?:Record<string,unknown>}
 export type StatsPeriod = 'day' | 'week' | 'month' | 'year';
 export interface UsageStats {period:StatsPeriod; requests:number; success:number; errors:number; failovers:number; promptTokens:number; cachedTokens:number; cacheHitRate:number; completionTokens:number; totalTokens:number; avgLatencyMs:number; totalFixes:number; fixes:Record<string,number>; models:{model:string; requests:number; tokens:number; errors:number; avgLatencyMs:number}[]; daily:{date:string; requests:number; tokens:number; fixes:number}[]}
-export interface Takeover {status:'unmanaged'|'bridged'|'external_drift'|'missing';configPath:string;configExists:boolean;currentGatewayUrl?:string;currentWireProtocol?:string;bridgeUrl:string;ccSwitchDetected:boolean;ccSwitchAgyMode?:string;backups:{filename:string;path:string;createdAt:string;sha256:string;isBaseline:boolean}[]}
+export interface Takeover {status:'unmanaged'|'bridged'|'external_drift'|'missing';configPath:string;configExists:boolean;currentGatewayUrl?:string;currentWireProtocol?:string;bridgeUrl:string;ccSwitchDetected:boolean;ccSwitchAgyMode?:string;backups:{filename:string;path:string;createdAt:string;sha256:string;isBaseline:boolean;summary?:{mode:'official'|'bridged'|'external';modelCount:number;gatewayUrl?:string}}[]}
 export interface Connection {baseUrl:string;adminToken:string;port?:number;mode?:'deck'|'tray'}
 declare global { interface Window { mirageDesktop?: {getConnection():Promise<Connection>;openDeck():Promise<void>} } }
 export class MirageAdminClient {
@@ -35,12 +38,16 @@ export class MirageAdminClient {
  fetchModels(payload:{upstreamId?:string; protocol?:Protocol; baseUrl?:string; apiKey?:string; customHeaders?:Record<string,string>; anthropicVersion?:string; networkMode?:NetworkMode}){return this.request<FetchModelsResult>('/admin/upstreams/fetch-models','POST',payload)}
  previewCcSwitch(){return this.request<CcSwitchPreview>('/admin/import/cc-switch/preview')}
  applyCcSwitch(items:{sourceId:string;appType:string}[]){return this.request<{imported:number;skipped:number;upstreams:Upstream[]}>('/admin/import/cc-switch/apply','POST',{items})}
+ previewLocalApps(){return this.request<LocalAppsPreview>('/admin/import/local-apps/preview')}
+ applyLocalApps(sourceIds:string[]){return this.request<{imported:number;skipped:number;upstreams:Upstream[]}>('/admin/import/local-apps/apply','POST',{sourceIds})}
+ parseImportText(text:string){return this.request<{candidates:ParsedPasteCandidate[]}>('/admin/import/parse-text','POST',{text})}
+ applyParsedImport(items:{name:string;protocol:Protocol;baseUrl:string;apiKey:string;defaultModel?:string;enabledModels?:string[]}[]){return this.request<{imported:number;skipped:number;upstreams:Upstream[]}>('/admin/import/apply-parsed','POST',{items})}
  exportConfig(){return this.request<ConfigBundle>('/admin/config/export')}
  importConfig(bundle:unknown){return this.request<{upstreams:Upstream[];routes:Routes}>('/admin/config/import','POST',bundle)}
  stats(period:StatsPeriod='day'){return this.request<UsageStats>(`/admin/stats?period=${period}`)}
- inspector(){return this.request<RecordEntry[]>('/admin/inspector')} clearInspector(){return this.request<void>('/admin/inspector','DELETE')}
+ inspector(){return this.request<RecordEntry[]>('/admin/inspector')} clearInspector(resetStats=false){return this.request<void>(resetStats?'/admin/inspector?resetStats=1':'/admin/inspector','DELETE')}
  stream(onRecord:(r:RecordEntry)=>void,onError?:()=>void){const u=new URL('/admin/inspector/stream',this.connection.baseUrl);u.searchParams.set('token',this.connection.adminToken);const s=new EventSource(u);s.onmessage=e=>{try{onRecord(JSON.parse(e.data) as RecordEntry)}catch{}};if(onError)s.onerror=onError;return s}
- takeover(){return this.request<Takeover>('/admin/takeover/status')} preview(){return this.request<{before:unknown;after:unknown}>('/admin/takeover/preview')} apply(){return this.request<Takeover>('/admin/takeover/apply','POST')} restore(source:string){return this.request<Takeover>('/admin/takeover/restore','POST',{source})}
+ takeover(){return this.request<Takeover>('/admin/takeover/status')} preview(source?:string){return this.request<{before:unknown;after:unknown}>(source?`/admin/takeover/preview?source=${encodeURIComponent(source)}`:'/admin/takeover/preview')} apply(){return this.request<Takeover>('/admin/takeover/apply','POST')} restore(source:string){return this.request<Takeover>('/admin/takeover/restore','POST',{source})}
  probe(slotId:string){return this.request<ProbeResult>('/admin/probe','POST',{slotId,multimodal:true})}
  probeSynergy(slotId:string,live=true){return this.request<SynergyProbeResult>('/admin/synergy/probe','POST',{slotId,live})}
 }

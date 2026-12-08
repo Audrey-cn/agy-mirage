@@ -12,6 +12,9 @@ import { InspectorRingBuffer, summarizeGenAIRequest } from "./inspector/ring-buf
 import { UsageStatsStore, type StatsPeriod } from "./inspector/usage-stats.js";
 import { fetchUpstreamModels } from "./router/models-discovery.js";
 import { applyCcSwitchImport, previewCcSwitchProviders } from "./router/cc-switch-import.js";
+import {
+  applyLocalAppsImport, applyParsedImportCandidates, parseSmartImportText, previewLocalAppsImport,
+} from "./router/smart-import.js";
 import { BridgeStore, isUpstreamProtocol, validateCustomHeaders, validateUpstreamUrl } from "./router/store.js";
 import {
   auxiliaryKeywords, DirectSlotPipeline, executeWithFailover, getAuxiliaryRoles, resolveRouteTarget, type FailoverOptions,
@@ -360,6 +363,38 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         });
         return json(res, 200, await applyCcSwitchImport(store, items, options.ccSwitchDbPath));
       }
+      case "GET /admin/import/local-apps/preview":
+        return json(res, 200, await previewLocalAppsImport(store.getUpstreams().upstreams, options.ccSwitchDbPath));
+      case "POST /admin/import/local-apps/apply": {
+        const body = object(await readBody(req));
+        if (!Array.isArray(body.sourceIds)) throw new Error("Invalid sourceIds");
+        const sourceIds = body.sourceIds.filter((s): s is string => typeof s === "string" && s.length > 0);
+        return json(res, 200, await applyLocalAppsImport(store, sourceIds, options.ccSwitchDbPath));
+      }
+      case "POST /admin/import/parse-text": {
+        const body = object(await readBody(req));
+        if (typeof body.text !== "string") throw new Error("Invalid text");
+        return json(res, 200, { candidates: parseSmartImportText(body.text, store.getUpstreams().upstreams) });
+      }
+      case "POST /admin/import/apply-parsed": {
+        const body = object(await readBody(req));
+        if (!Array.isArray(body.items)) throw new Error("Invalid items");
+        const items = body.items.map(entry => {
+          const item = object(entry);
+          if (typeof item.name !== "string" || typeof item.baseUrl !== "string" || !isUpstreamProtocol(item.protocol)) {
+            throw new Error("Invalid parsed import item");
+          }
+          return {
+            name: item.name,
+            protocol: item.protocol,
+            baseUrl: item.baseUrl,
+            apiKey: typeof item.apiKey === "string" ? item.apiKey : "",
+            defaultModel: typeof item.defaultModel === "string" ? item.defaultModel : undefined,
+            enabledModels: Array.isArray(item.enabledModels) ? item.enabledModels.filter((m): m is string => typeof m === "string") : undefined,
+          };
+        });
+        return json(res, 200, applyParsedImportCandidates(store, items));
+      }
       case "GET /admin/config/export":
         return json(res, 200, {
           version: 1,
@@ -434,7 +469,10 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       }
       case "GET /admin/takeover/status": return json(res, 200, takeover.status());
       case "GET /admin/takeover/preview":
-      case "POST /admin/takeover/preview": return json(res, 200, takeover.previewTakeoverDiff(store.getRoutes()));
+      case "POST /admin/takeover/preview": {
+        const source = url.searchParams.get("source") ?? undefined;
+        return json(res, 200, takeover.previewTakeoverDiff(store.getRoutes(), "", source));
+      }
       case "POST /admin/takeover/apply": return json(res, 200, takeover.takeover(store.getRoutes(), bridgeToken));
       case "POST /admin/takeover/restore": {
         const { source = "baseline" } = object(await readBody(req));

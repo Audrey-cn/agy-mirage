@@ -32,8 +32,8 @@ export default function OrchestratorDeck({routes,upstreams,save,probeSynergy,onP
  const delAux=(s:Slot,id:string)=>({...s,synergy:{enabled:true,auxiliaryRoles:auxOf(s).filter(r=>r.id!==id)}});
  const addAux=(s:Slot,kind:AuxiliaryRoleKind)=>({...s,synergy:{enabled:true,auxiliaryRoles:[...auxOf(s),{id:`${kind}-${Date.now().toString(36)}`,kind,target:{upstreamId:'',model:''}}]}});
  const upstreamOptions=(current:string)=><>{!upstreams.some(u=>u.id===current)&&<option value={current}>{current||t.routing.chooseUpstream}</option>}{upstreams.map(u=><option key={u.id} value={u.id}>{u.name}{u.enabled?'':t.routing.disabled}</option>)}</>;
- // Model dropdown: preset suggestions + the upstream default + models already routed to it; still free text.
- const modelOptions=(upstreamId:string)=>{const u=upstreams.find(x=>x.id===upstreamId);const preset=PROVIDER_PRESETS.find(p=>!!p.baseUrl&&u?.baseUrl.replace(/\/$/,'')===p.baseUrl);return [...new Set([...(preset?.suggestedModels??[]),u?.defaultModel,...routes.slots.flatMap(s=>s.targets).filter(x=>x.upstreamId===upstreamId).map(x=>x.model)])].filter((m):m is string=>!!m)};
+ // Model dropdown: enrolled provider models first + preset suggestions + defaultModel + routed models; still free text.
+ const modelOptions=(upstreamId:string)=>{const u=upstreams.find(x=>x.id===upstreamId);const preset=PROVIDER_PRESETS.find(p=>!!p.baseUrl&&u?.baseUrl.replace(/\/$/,'')===p.baseUrl);return [...new Set([...(u?.enabledModels??[]),...(preset?.suggestedModels??[]),u?.defaultModel,...routes.slots.flatMap(s=>s.targets).filter(x=>x.upstreamId===upstreamId).map(x=>x.model)])].filter((m):m is string=>!!m)};
  const modelInput=(listId:string,upstreamId:string,value:string,onChange:(v:string)=>void)=><><input list={listId} aria-label={t.routing.targetModel} placeholder={t.routing.modelPlaceholder} value={value} onChange={e=>onChange(e.target.value)}/><datalist id={listId}>{modelOptions(upstreamId).map(m=><option key={m} value={m}/>)}</datalist></>;
  const nameOf=(x?:Target)=>x?(x.model||upstreams.find(u=>u.id===x.upstreamId)?.name||x.upstreamId||'—'):'—';
  const providerOf=(x?:Target)=>upstreams.find(u=>u.id===x?.upstreamId)?.name;
@@ -58,8 +58,7 @@ export default function OrchestratorDeck({routes,upstreams,save,probeSynergy,onP
     <button className="icon-button" data-tooltip={L('配置协同编排','Configure orchestration')} aria-label={L('配置协同编排','Configure orchestration')} onClick={e=>{e.stopPropagation();open(s)}}><SlidersHorizontal size={14}/></button>
     <button className="icon-button danger" data-tooltip={t.orchestrator.delete} aria-label={t.orchestrator.delete} onClick={e=>{e.stopPropagation();remove(s)}}><Trash2 size={14}/></button>
    </div>
-  </div>})}{!slots.length&&<button className="dashed-slot-card" onClick={()=>open()}><Plus size={14}/> {t.orchestrator.createFirst}</button>}</div>
-  <button className="add-extra-slot" onClick={()=>open()}><Plus size={13}/> {t.orchestrator.addMore}</button>
+  </div>})}<button className="dashed-slot-card" onClick={()=>open()}><Plus size={14}/> {slots.length?t.orchestrator.addMore:t.orchestrator.createFirst}</button></div>
 
   {draft&&<div className="modal-backdrop" onClick={()=>setDraft(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
    <div className="modal-header"><h3>{draft.displayName||t.orchestrator.newTitle}</h3><button className="icon-button" title={t.modal.close} aria-label={t.modal.close} onClick={()=>setDraft(null)}><X size={16}/></button></div>

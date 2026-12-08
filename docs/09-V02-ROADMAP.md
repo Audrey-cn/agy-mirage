@@ -12,3 +12,4 @@
 | **V2-4** | 单日 Token 警戒线提醒（Token Guard） | 坚持真实 Token / 缓存命中率 / 省流 Token 为唯一事实指标（不硬编包月价格）；新增可选「单日 Token 警戒线」轻量提醒 | ✅ 已完成 |
 | **V2-5** | 爆窗无感抢救（Context Overflow Failover） | 零配置无感兜底：主节点返回 `context_length_exceeded`（400）时自动静默转给备援大窗口节点抢救，实时观测记入审计 | ✅ 已完成（99 tests 绿） |
 | **V2-6** | 反向多协议数据平面出口（Reverse Export） | 开放薄入站口 `/v1/chat/completions` 与 `/v1/messages`，让 CC Switch / Claude Code / Codex / Cursor / Cline 直接接入 Mirage，全终端共享防断流、多 Key 池、视觉接力与 Prompt Caching | ✅ 已完成（100 tests 绿） |
+| **V2-7** | 厂商预设与模型元数据库深度对齐（独立专项） | 深挖 CC Switch 完整厂商模板（区分普通 API / Token Plan / Coding Plan、上下文与输出默认值、多模态/思考能力矩阵、各厂商生态服务清单），全面升级 `presets.ts` 与 `model-defaults.ts` | ⏳ 独立排期 |

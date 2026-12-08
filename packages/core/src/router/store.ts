@@ -146,6 +146,14 @@ function validateUpstreams(value: unknown, previous?: UpstreamsConfig): Upstream
         (profile.anthropicVersion !== undefined && typeof profile.anthropicVersion !== "string")) {
       throw new Error("Invalid upstream model or version");
     }
+    let enabledModels: string[] | undefined;
+    if (profile.enabledModels !== undefined) {
+      if (!Array.isArray(profile.enabledModels) || !profile.enabledModels.every(m => typeof m === "string")) {
+        throw new Error("Invalid upstream enabledModels");
+      }
+      const cleaned = [...new Set(profile.enabledModels.map(m => m.trim()).filter(Boolean))];
+      enabledModels = cleaned.length ? cleaned : undefined;
+    }
     const sanitizer = { ...DEFAULT_SANITIZER_FLAGS, ...(profile.sanitizer === undefined ? {} : object(profile.sanitizer)) };
     for (const [key, defaultValue] of Object.entries(DEFAULT_SANITIZER_FLAGS)) {
       if (typeof defaultValue === "boolean" && typeof sanitizer[key as keyof typeof sanitizer] !== "boolean") {
@@ -168,7 +176,9 @@ function validateUpstreams(value: unknown, previous?: UpstreamsConfig): Upstream
     return {
       id: profile.id, name: profile.name, protocol: profile.protocol, baseUrl, apiKey,
       ...(apiKeys && apiKeys.length > 1 ? { apiKeys } : {}),
-      enabled: profile.enabled, defaultModel: profile.defaultModel, customHeaders,
+      enabled: profile.enabled, defaultModel: profile.defaultModel,
+      ...(enabledModels ? { enabledModels } : {}),
+      customHeaders,
       anthropicVersion: profile.anthropicVersion, ttfbTimeoutMs: profile.ttfbTimeoutMs,
       ...(profile.networkMode ? { networkMode: profile.networkMode } : {}),
       sanitizer,

@@ -7,6 +7,7 @@ export * from "./router/key-pool.js";
 export * from "./router/store.js";
 export * from "./router/models-discovery.js";
 export * from "./router/cc-switch-import.js";
+export * from "./router/smart-import.js";
 export * from "./inspector/ring-buffer.js";
 export * from "./inspector/usage-stats.js";
 export * from "./config/takeover.js";
