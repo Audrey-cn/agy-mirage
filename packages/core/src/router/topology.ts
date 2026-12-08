@@ -1,0 +1,355 @@
+import { executeAdapter, UpstreamError, type AdapterContext, type AdapterResult } from "../adapters/index.js";
+import { parseModelEffort, resolveThinkingEffort } from "../sanitizer/index.js";
+import type {
+  AuxiliaryRole, GenAIContent, GenAIPart, GenAIRequestBody, GenAIStreamFrame, InspectorRecord,
+  ResolvedExecutionPlan, RouteTarget, SlotSynergyConfig, TopologyContext, TopologyPipeline, UpstreamProfile,
+} from "../types.js";
+import type { UpstreamCircuitBreaker } from "./circuit-breaker.js";
+
+const FRONTEND_KEYWORDS = /\b(?:tsx|jsx|css|tailwind|html|svg|ui|ux)\b|界面|样式|布局|动画|前端|按钮|弹窗|组件|配色|主题/i;
+
+export function getAuxiliaryRoles(synergy?: SlotSynergyConfig): AuxiliaryRole[] {
+  if (!synergy) return [];
+  if (synergy.auxiliaryRoles) return synergy.auxiliaryRoles;
+  const roles: AuxiliaryRole[] = [];
+  if (synergy.visionTarget) {
+    roles.push({ id: "vision", kind: "vision", target: synergy.visionTarget, visionScope: synergy.visionScope ?? "any" });
+  }
+  if (synergy.executorTarget) {
+    roles.push({ id: "executor", kind: "executor", target: synergy.executorTarget });
+  }
+  return roles;
+}
+
+export function auxiliaryKeywords(role: AuxiliaryRole): string[] {
+  return role.matchKeywords?.flatMap(value => value.split(",").map(keyword => keyword.trim()).filter(Boolean)) ?? [];
+}
+
+function hasImage(part: GenAIPart): boolean {
+  return part.inlineData?.mimeType.toLowerCase().startsWith("image/") === true ||
+    part.functionResponse?.parts?.some(hasImage) === true;
+}
+
+function collectImages(part: GenAIPart, out: GenAIPart[]): void {
+  if (part.inlineData?.mimeType.toLowerCase().startsWith("image/")) {
+    out.push({ inlineData: part.inlineData });
+  }
+  if (part.functionResponse?.parts) {
+    for (const child of part.functionResponse.parts) collectImages(child, out);
+  }
+}
+
+function stripImagesWithRelay(turns: GenAIContent[], relayText: string): GenAIContent[] {
+  let injected = false;
+  let imageIdx = 0;
+  function mapPart(part: GenAIPart): GenAIPart {
+    if (part.inlineData?.mimeType.toLowerCase().startsWith("image/")) {
+      imageIdx++;
+      if (!injected) {
+        injected = true;
+        return { text: relayText };
+      }
+      return { text: `[Image #${imageIdx} described in Mirage Vision Relay above]` };
+    }
+    if (part.functionResponse?.parts?.some(hasImage)) {
+      return {
+        ...part,
+        functionResponse: {
+          ...part.functionResponse,
+          parts: part.functionResponse.parts.map(mapPart),
+        },
+      };
+    }
+    return part;
+  }
+  return turns.map(turn => ({ ...turn, parts: turn.parts.map(mapPart) }));
+}
+
+async function runVisionRelay(
+  ctx: TopologyContext,
+  auxiliary: Target,
+  visionScope: "latest" | "any",
+  focusText: string,
+): Promise<GenAIRequestBody | undefined> {
+  const turns = ctx.body.contents ?? [];
+  const sourceTurns = visionScope === "any" ? turns : turns.slice(-1);
+  const images: GenAIPart[] = [];
+  for (const turn of sourceTurns) {
+    for (const part of turn.parts) collectImages(part, images);
+  }
+  if (!images.length) return undefined;
+
+  const relayBody: GenAIRequestBody = {
+    systemInstruction: {
+      parts: [{
+        text: "You are a precision visual perception sidecar for a coding & UI agent. Describe the attached image(s) concisely and accurately: exact visible text, code, error messages, UI layout, alignment, colors, and anomalies. Never invent unseen details.",
+      }],
+    },
+    contents: [{
+      role: "user",
+      parts: [
+        { text: focusText ? `User focus: ${focusText.slice(0, 600)}\n\nAnalyze the attached image(s):` : "Analyze the attached image(s):" },
+        ...images,
+      ],
+    }],
+    generationConfig: { maxOutputTokens: 1024 },
+  };
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(new UpstreamError(504, "Vision relay timeout")), auxiliary.upstream.ttfbTimeoutMs ?? 30_000);
+  const signal = AbortSignal.any([ctx.signal, controller.signal]);
+  try {
+    const result = await executeAdapter({
+      ...auxiliary,
+      body: relayBody,
+      options: { maxOutputTokensCap: auxiliary.maxOutputTokensCap },
+      signal,
+      isStream: false,
+      audits: [],
+      onFirstChunk() {},
+      async writeSse() {},
+    });
+    const frame = result.response as GenAIStreamFrame | undefined;
+    const description = (frame?.candidates ?? [])
+      .flatMap(c => c.content?.parts ?? [])
+      .filter(p => !p.thought && typeof p.text === "string" && p.text.trim())
+      .map(p => p.text!.trim())
+      .join("\n")
+      .trim();
+    if (!description) return undefined;
+    const header = `[Mirage Vision Relay · ${auxiliary.model} · ${images.length} image(s)]\n${description}`;
+    ctx.audits.push({
+      rule: "vision_relayed",
+      detail: `Relayed ${images.length} image(s) via ${auxiliary.model} to primary orchestrator`,
+      count: images.length,
+    });
+    return {
+      ...ctx.body,
+      contents: stripImagesWithRelay(turns, header),
+    };
+  } catch {
+    ctx.signal.throwIfAborted();
+    return undefined;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function isUserTurn(turn: GenAIContent): boolean {
+  return turn.role === "user" || turn.role === undefined;
+}
+
+export function resolveRouteTarget(
+  target: RouteTarget, slotId: string, getUpstream: (id: string) => UpstreamProfile | undefined,
+): Target | undefined {
+  const upstream = getUpstream(target.upstreamId);
+  if (!upstream?.enabled) return undefined;
+  return {
+    upstream,
+    model: parseModelEffort(target.model || upstream.defaultModel || slotId).slotId,
+    maxOutputTokensCap: target.maxOutputTokensCap,
+  };
+}
+
+export class DirectSlotPipeline implements TopologyPipeline {
+  readonly id = "direct";
+  readonly name = "Direct slot";
+
+  async resolve(ctx: TopologyContext, getUpstream: (id: string) => UpstreamProfile | undefined): Promise<ResolvedExecutionPlan> {
+    const resolveTarget = (target: RouteTarget) => resolveRouteTarget(target, ctx.slotId, getUpstream);
+    const targets = (ctx.slot?.targets ?? []).flatMap(target => resolveTarget(target) ?? []);
+    const synergy = ctx.slot?.synergy;
+    if (!synergy?.enabled) return { targets, transformedBody: ctx.body };
+
+    const turns = ctx.body.contents ?? [];
+    const latest = turns.at(-1);
+    const latestUser = turns.findLast(isUserTurn);
+    const text = latestUser?.parts.map(part => part.text ?? "").join("\n").toLowerCase() ?? "";
+    const legacy = synergy.auxiliaryRoles === undefined;
+    const instructions = ctx.body.systemInstruction ?? ctx.body.system_instruction;
+    function matches(role: AuxiliaryRole): boolean {
+      switch (role.kind) {
+        case "vision":
+          return role.visionScope === "any"
+            ? turns.some(turn => turn.parts.some(hasImage)) || (legacy && instructions?.parts?.some(hasImage) === true)
+            : latest?.parts.some(hasImage) === true;
+        case "executor": {
+          const turn = legacy ? latest : latestUser;
+          return turn !== undefined && isUserTurn(turn) && turn.parts.some(part => part.functionResponse !== undefined);
+        }
+        case "frontend":
+        case "custom":
+          if (role.kind === "frontend" && role.matchKeywords === undefined) return FRONTEND_KEYWORDS.test(text);
+          return auxiliaryKeywords(role).some(keyword => text.includes(keyword.toLowerCase()));
+      }
+    }
+    for (const role of getAuxiliaryRoles(synergy)) {
+      if (!matches(role)) continue;
+      const auxiliary = resolveTarget(role.target);
+      if (!auxiliary) continue;
+      if (role.kind === "vision" && role.visionMode === "relay" && targets.length > 0) {
+        const relayedBody = await runVisionRelay(ctx, auxiliary, role.visionScope ?? "any", text);
+        if (relayedBody) {
+          return { targets, transformedBody: relayedBody };
+        }
+      }
+      const primary = targets.filter(candidate => candidate.upstream.id !== auxiliary.upstream.id || candidate.model !== auxiliary.model);
+      const detail = legacy
+        ? (role.kind === "vision" ? "Routed multimodal turn to vision auxiliary target" : "Routed tool-loop turn to executor auxiliary target")
+        : `Routed turn to ${role.id} (${role.kind}) auxiliary target`;
+      ctx.audits.push({ rule: "synergy_routed", detail });
+      return { targets: [auxiliary, ...primary], transformedBody: ctx.body };
+    }
+    return { targets, transformedBody: ctx.body };
+  }
+}
+
+type Target = ResolvedExecutionPlan["targets"][number];
+export interface FailoverOptions extends Pick<AdapterContext, "incomingHeaders" | "countTokens" | "writeSse" | "onFirstChunk"> {
+  onAttempt?(target: Target): void;
+  attempts: InspectorRecord["failoverAttempts"];
+  circuitBreaker?: UpstreamCircuitBreaker;
+  /** Max transient retries on the final/only target before failing. Default: 2 */
+  maxTransientRetries?: number;
+  /** Base backoff delay in ms for transient retries. Default: 600 */
+  retryBaseMs?: number;
+  /** Optional custom sleep for deterministic tests */
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+}
+
+const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504, 529]);
+
+export function isRetryableStatus(statusCode: number): boolean {
+  return RETRYABLE_STATUSES.has(statusCode);
+}
+
+export function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new Error("Aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function selectTargetsWithCircuitBreaker(
+  targets: Target[],
+  circuitBreaker: UpstreamCircuitBreaker | undefined,
+  audits: TopologyContext["audits"],
+): Target[] {
+  if (!circuitBreaker || targets.length <= 1) return targets;
+  const healthy: Target[] = [];
+  const skipped: Target[] = [];
+  for (const target of targets) {
+    if (circuitBreaker.canTry(target.upstream.id)) {
+      healthy.push(target);
+    } else {
+      skipped.push(target);
+    }
+  }
+  if (healthy.length > 0) {
+    for (const target of skipped) {
+      const remainSec = Math.ceil(circuitBreaker.remainingCooldownMs(target.upstream.id) / 1000);
+      audits.push({
+        rule: "circuit_breaker_skipped",
+        detail: `Skipped open-circuit upstream ${target.upstream.name} (${remainSec}s cooldown left)`,
+      });
+    }
+    return healthy;
+  }
+  // Safety fallback: if every target is open, probe the one closest to cooldown expiry.
+  const sorted = [...targets].sort(
+    (a, b) => circuitBreaker.remainingCooldownMs(a.upstream.id) - circuitBreaker.remainingCooldownMs(b.upstream.id),
+  );
+  return [sorted[0]!];
+}
+
+export async function executeWithFailover(
+  ctx: TopologyContext, plan: ResolvedExecutionPlan, options: FailoverOptions,
+): Promise<AdapterResult> {
+  const candidates = selectTargetsWithCircuitBreaker(plan.targets, options.circuitBreaker, ctx.audits);
+  const maxRetries = Math.max(0, options.maxTransientRetries ?? 2);
+  const retryBaseMs = Math.max(0, options.retryBaseMs ?? 600);
+  const wait = options.sleep ?? sleepWithSignal;
+
+  let lastError = new UpstreamError(404, "No enabled upstream for this model");
+  for (const [index, target] of candidates.entries()) {
+    const hasNextTarget = index + 1 < candidates.length;
+    const retriesAllowed = hasNextTarget ? 0 : maxRetries;
+
+    for (let retry = 0; retry <= retriesAllowed; retry++) {
+      ctx.signal.throwIfAborted();
+      options.onAttempt?.(target);
+      let committed = false;
+      const controller = new AbortController();
+      const timeoutError = new UpstreamError(504, "Upstream first-chunk timeout");
+      const timeout = setTimeout(() => controller.abort(timeoutError), target.upstream.ttfbTimeoutMs ?? 30_000);
+      const signal = AbortSignal.any([ctx.signal, controller.signal]);
+      try {
+        const result = await executeAdapter({
+          ...target,
+          body: plan.transformedBody,
+          options: {
+            ...resolveThinkingEffort(ctx.effort, plan.transformedBody),
+            maxOutputTokensCap: target.maxOutputTokensCap,
+          },
+          signal,
+          isStream: ctx.isStream,
+          countTokens: options.countTokens,
+          incomingHeaders: options.incomingHeaders,
+          audits: ctx.audits,
+          onFirstChunk() {
+            clearTimeout(timeout);
+            committed = true;
+            options.onFirstChunk();
+          },
+          writeSse: options.writeSse,
+        });
+        options.circuitBreaker?.recordSuccess(target.upstream.id);
+        return result;
+      } catch (error) {
+        ctx.signal.throwIfAborted();
+        lastError = controller.signal.aborted ? timeoutError
+          : error instanceof UpstreamError ? error : new UpstreamError(500, "Adapter request failed");
+        const retryable = !committed && isRetryableStatus(lastError.statusCode);
+        if (retryable) {
+          options.circuitBreaker?.recordFailure(target.upstream.id);
+        }
+        if (!retryable) throw lastError;
+
+        if (retry < retriesAllowed) {
+          const jitter = retryBaseMs > 0 ? Math.floor(Math.random() * Math.min(300, retryBaseMs)) : 0;
+          const delayMs = lastError.retryAfterMs ?? Math.min(8_000, retryBaseMs * (2 ** retry) + jitter);
+          options.attempts.push({
+            upstreamId: target.upstream.id, model: target.model,
+            statusCode: lastError.statusCode, error: lastError.message,
+          });
+          ctx.audits.push({
+            rule: "transient_retry",
+            detail: `Retried ${target.upstream.name} after HTTP ${lastError.statusCode} (attempt ${retry + 1}/${retriesAllowed}, ${delayMs}ms)`,
+          });
+          await wait(delayMs, ctx.signal);
+          continue;
+        }
+
+        if (!hasNextTarget) throw lastError;
+        options.attempts.push({
+          upstreamId: target.upstream.id, model: target.model,
+          statusCode: lastError.statusCode, error: lastError.message,
+        });
+        ctx.audits.push({ rule: "failover_triggered", detail: "Trying the next upstream after HTTP " + lastError.statusCode });
+        break;
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+  }
+  throw lastError;
+}

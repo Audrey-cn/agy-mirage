@@ -1,0 +1,97 @@
+import {useState} from 'react';
+import {ArrowDown, ArrowUp, Brain, Image, Plus, Shield, SlidersHorizontal, Trash2, X, Zap} from 'lucide-react';
+import type {Effort, ProbeResult, Routes, Slot, Takeover, Upstream} from '../api/client';
+import {fill, useI18n} from '../i18n.js';
+import {lookupModelDefaults} from '../model-defaults';
+import {PROVIDER_PRESETS} from '../presets';
+const efforts:Effort[]=['low','medium','high','max'];
+const MIN_POSITIONS=5;
+const MANUAL='__manual__';
+// Not in the shared dict yet, so kept local until i18n.ts grows these keys.
+const LABELS={
+ zh:{subtitle:'添加到槽位的模型，将直接显示在 Antigravity Desktop 的模型列表中。',basic:'基础配置',provider:'服务提供商',test:'测试',manual:'手动输入',caps:{vision:'视觉支持',tools:'工具调用',thinking:'思考链'}},
+ en:{subtitle:'Models added to a slot show up directly in the Antigravity Desktop model list.',basic:'Basic config',provider:'Provider',test:'Test',manual:'Manual input',caps:{vision:'Vision',tools:'Tool calls',thinking:'Thinking chain'}}
+};
+// takeover* props are unused here (App.tsx owns that UI now) but stay optional so the current App call still type-checks.
+export interface Props {
+ routes:Routes;upstreams:Upstream[];save:(r:Routes)=>Promise<void>;
+ probe?:(id:string)=>Promise<string>;
+ onProbe?:(slotId:string,live:boolean)=>Promise<ProbeResult>;
+ takeover?:Takeover|null;takeoverPreview?:{before:unknown;after:unknown}|null;
+ onApplyTakeover?:()=>void;onRestoreTakeover?:(source:string)=>void;onLoadTakeoverPreview?:()=>void;
+}
+export default function RoutingMatrix({routes,upstreams,save,probe,onProbe}:Props) {
+ const {t,lang}=useI18n();
+ const L=LABELS[lang];
+ const [draft,setDraft]=useState<Slot|null>(null);
+ const [origin,setOrigin]=useState('');
+ const [originModel,setOriginModel]=useState('');
+ const [tab,setTab]=useState<'basic'|'caps'>('basic');
+ const [manual,setManual]=useState(false);
+ const [test,setTest]=useState<{slotId:string;loading?:boolean;result?:ProbeResult;error?:string}|null>(null);
+ const open=(s?:Slot)=>{setOrigin(s?.slotId||'');setOriginModel(s?.targets[0]?.model||'');setManual(false);setDraft(s?{...s}:{slotId:'',displayName:'',maxTokens:65536,maxOutputTokens:8192,supportsImages:false,targets:[]});setTab('basic')};
+ const uniqueId=(model:string)=>{const base=model.trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||`model-${Date.now()}`;const taken=new Set(routes.slots.filter(s=>s.slotId!==origin).map(s=>s.slotId));let id=base,n=2;while(taken.has(id))id=`${base}-${n++}`;return id};
+ const commit=(s:Slot)=>{const model=s.targets[0]?.model||'';const slotId=origin&&originModel===model?origin:uniqueId(model);const slot={...s,slotId};return save({...routes,defaultSlotId:routes.defaultSlotId===origin?slotId:(routes.defaultSlotId||slotId),slots:origin?routes.slots.map(x=>x.slotId===origin?slot:x):[...routes.slots,slot]})};
+ const remove=(s:Slot)=>{const slots=routes.slots.filter(x=>x.slotId!==s.slotId);void save({...routes,slots,defaultSlotId:routes.defaultSlotId===s.slotId?(slots[0]?.slotId||''):routes.defaultSlotId});setDraft(null)};
+ const runTest=async(s:Slot)=>{setTest({slotId:s.slotId,loading:true});try{setTest({slotId:s.slotId,result:onProbe?await onProbe(s.slotId,true):{ok:true,totalMs:0,attempts:[],replyPreview:probe?await probe(s.slotId):''}})}catch(e){setTest({slotId:s.slotId,error:String(e)})}};
+ const setPrimary=(s:Slot,upstreamId:string)=>{if(!upstreamId)return s;const target=s.targets.find(x=>x.upstreamId===upstreamId)||{upstreamId,model:''};return {...s,targets:[target,...s.targets.filter(x=>x.upstreamId!==upstreamId)]}};
+ const setModel=(model:string)=>{const d=lookupModelDefaults(model);setDraft({...draft!,displayName:model,maxTokens:d.maxTokens,maxOutputTokens:d.maxOutputTokens,targets:[{upstreamId:draft!.targets[0]?.upstreamId||'',model},...draft!.targets.slice(1)]})};
+ const move=(s:Slot,i:number,d:number)=>{const a=[...s.targets];[a[i],a[i+d]]=[a[i+d]!,a[i]!];return {...s,targets:a}};
+ const upstreamOptions=(current:string)=><>{!upstreams.some(u=>u.id===current)&&<option value={current}>{current||t.routing.chooseUpstream}</option>}{upstreams.map(u=><option key={u.id} value={u.id}>{u.name}{u.enabled?'':t.routing.disabled}</option>)}</>;
+ // Upstreams carry no model list, so "known" = its default model + every model already routed to it + the preset behind its baseUrl.
+ const knownModels=(upstreamId:string)=>{const u=upstreams.find(x=>x.id===upstreamId);const preset=PROVIDER_PRESETS.find(p=>p.baseUrl&&u?.baseUrl.startsWith(p.baseUrl));return [...new Set([u?.defaultModel,...routes.slots.flatMap(s=>s.targets.filter(x=>x.upstreamId===upstreamId).map(x=>x.model)),...(preset?.suggestedModels||[])].filter((m):m is string=>!!m))]};
+ const slots=routes.slots.filter(s=>s.kind!=='orchestrator'&&!s.synergy?.enabled);
+ const model=draft?.targets[0]?.model||'';
+ const known=knownModels(draft?.targets[0]?.upstreamId||'');
+ const isManual=manual||!known.includes(model);
+ const matched=lookupModelDefaults(model).matched;
+ const r=test?.result;
+ return <div>
+  <p className="muted">{L.subtitle}</p>
+  <div className="slot-list">{slots.map((s,i)=>{const primary=upstreams.find(u=>u.id===s.targets[0]?.upstreamId);return <div className="row-card" key={s.slotId}>
+   <span className="slot-index-badge tabular-nums">{String(i+1).padStart(2,'0')}</span>
+   <div style={{flex:1,minWidth:0}}><strong>{s.displayName}</strong><small>{s.targets[0]?.model||s.slotId} · {primary?primary.name:t.routing.noUpstream}</small></div>
+   <div className="cap-badges">
+    {s.supportsImages&&<span className="icon-badge on" data-tooltip={t.routing.imagesOn}><Image size={12}/></span>}
+    {s.supportsThinking&&<span className="icon-badge on" data-tooltip={fill(t.routing.effortCount,{n:s.effortVariants?.length||0})}><Brain size={12}/></span>}
+    {s.targets.length>1&&<span className="icon-badge on" data-tooltip={fill(t.routing.failoverCount,{n:s.targets.length-1})}><Shield size={12}/></span>}
+   </div>
+   <div className="icon-actions">
+    <button className="icon-button" disabled={test?.loading} data-tooltip={lang==='zh'?'测试连通与能力':'Test capabilities'} aria-label={lang==='zh'?'测试连通与能力':'Test capabilities'} onClick={()=>void runTest(s)}><Zap size={14}/></button>
+    <button className="icon-button" data-tooltip={lang==='zh'?'配置槽位':'Configure slot'} aria-label={lang==='zh'?'配置槽位':'Configure slot'} onClick={()=>open(s)}><SlidersHorizontal size={14}/></button>
+    <button className="icon-button danger" data-tooltip={lang==='zh'?'删除槽位':'Delete slot'} aria-label={lang==='zh'?'删除槽位':'Delete slot'} onClick={()=>remove(s)}><Trash2 size={14}/></button>
+   </div>
+  </div>})}{Array.from({length:Math.max(0,MIN_POSITIONS-slots.length)},(_,i)=><button key={i} className="dashed-slot-card" onClick={()=>open()}><Plus size={14}/> {fill(t.routing.emptySlot,{n:slots.length+i+1})}</button>)}</div>
+  <button className="add-extra-slot" onClick={()=>open()}><Plus size={13}/> {t.routing.addExtraSlot}</button>
+
+  {draft&&<div className="modal-backdrop" onClick={()=>setDraft(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
+   <div className="modal-header"><h3>{draft.displayName||t.routing.newSlot}</h3><button className="icon-button" title={t.modal.close} aria-label={t.modal.close} onClick={()=>setDraft(null)}><X size={16}/></button></div>
+   <div className="modal-tabs" role="tablist"><button role="tab" aria-selected={tab==='basic'} className={tab==='basic'?'on':''} onClick={()=>setTab('basic')}>{L.basic}</button><button role="tab" aria-selected={tab==='caps'} className={tab==='caps'?'on':''} onClick={()=>setTab('caps')}>{t.v23.capsTitle}</button></div>
+   <div className="modal-body">{tab==='basic'?<div className="form-grid">
+     <label>{L.provider}<select value={draft.targets[0]?.upstreamId||''} onChange={e=>setDraft(setPrimary(draft,e.target.value))}>{upstreamOptions(draft.targets[0]?.upstreamId||'')}</select></label>
+     <label>{t.routing.targetModel}<select disabled={!draft.targets[0]?.upstreamId} value={isManual?MANUAL:model} onChange={e=>{if(e.target.value===MANUAL)setManual(true);else{setManual(false);setModel(e.target.value)}}}>{known.map(m=><option key={m} value={m}>{m}</option>)}<option value={MANUAL}>{L.manual}</option></select>{isManual&&<input autoFocus disabled={!draft.targets[0]?.upstreamId} placeholder={t.routing.modelPlaceholder} value={model} onChange={e=>setModel(e.target.value)}/>}</label>
+     <label className="full">{t.routing.displayNameHint}<input value={draft.displayName} onChange={e=>setDraft({...draft,displayName:e.target.value})}/></label>
+    </div>:<>
+    <div className="cap-row">
+     <label className="switch-line"><span><strong>{t.routing.supportsImages}</strong></span><button type="button" role="switch" aria-checked={draft.supportsImages} aria-label={t.routing.supportsImages} className={'pill-switch '+(draft.supportsImages?'on':'')} onClick={()=>setDraft({...draft,supportsImages:!draft.supportsImages})}/></label>
+     <label className="switch-line"><span><strong>{t.routing.supportsThinking}</strong></span><button type="button" role="switch" aria-checked={!!draft.supportsThinking} aria-label={t.routing.supportsThinking} className={'pill-switch '+(draft.supportsThinking?'on':'')} onClick={()=>setDraft({...draft,supportsThinking:!draft.supportsThinking})}/></label>
+    </div>
+    <details className="disclosure" open={!matched}><summary>{t.routing.advanced}</summary><div className="form-grid"><label>{t.routing.contextTokens}<input type="number" value={draft.maxTokens} onChange={e=>setDraft({...draft,maxTokens:Math.max(+e.target.value,2*draft.maxOutputTokens)})}/></label><label>{t.routing.maxOutput}<input type="number" value={draft.maxOutputTokens} onChange={e=>setDraft({...draft,maxOutputTokens:+e.target.value,maxTokens:Math.max(draft.maxTokens,2*+e.target.value)})}/></label></div></details>
+    <div className="efforts"><span>{t.routing.efforts}</span>{efforts.map(e=><button key={e} className={'chip '+(draft.effortVariants?.some(v=>v.effort===e)?'active':'')} onClick={()=>setDraft({...draft,effortVariants:draft.effortVariants?.some(v=>v.effort===e)?draft.effortVariants.filter(v=>v.effort!==e):[...(draft.effortVariants||[]),{effort:e}]})}>@{t.routing.effort[e]}</button>)}</div>
+    <div><h4>{t.routing.failoverTitle}</h4><div className="target-list">{draft.targets.length<2&&<div className="empty compact">{t.routing.noTargets}</div>}{draft.targets.slice(1).map((x,i)=>{const at=i+1;return <div className="target" key={at}><span className="target-number">{at}</span><select aria-label={t.routing.targetUpstream} value={x.upstreamId} onChange={e=>setDraft({...draft,targets:draft.targets.map((y,j)=>j===at?{...y,upstreamId:e.target.value}:y)})}>{upstreamOptions(x.upstreamId)}</select><input aria-label={t.routing.targetModel} placeholder={t.routing.modelPlaceholder} value={x.model} onChange={e=>setDraft({...draft,targets:draft.targets.map((y,j)=>j===at?{...y,model:e.target.value}:y)})}/><button className="bare" aria-label={t.routing.moveUp} disabled={at===1} onClick={()=>setDraft(move(draft,at,-1))}><ArrowUp size={14}/></button><button className="bare" aria-label={t.routing.moveDown} disabled={at===draft.targets.length-1} onClick={()=>setDraft(move(draft,at,1))}><ArrowDown size={14}/></button><button className="bare" aria-label={t.routing.removeTarget} onClick={()=>setDraft({...draft,targets:draft.targets.filter((_,j)=>j!==at)})}><Trash2 size={14}/></button></div>})}</div><button className="text-button" disabled={!upstreams.length} onClick={()=>setDraft({...draft,targets:[...draft.targets,{upstreamId:upstreams[0]?.id||'',model:''}]})}>{t.routing.addTarget}</button></div>
+   </>}</div>
+   <div className="modal-footer"><button className="secondary-button" onClick={()=>setDraft(null)}>{t.modal.cancel}</button><button className="primary-button" disabled={!model||!draft.targets[0]?.upstreamId} onClick={()=>{void commit(draft);setDraft(null)}}>{t.modal.save}</button></div>
+  </div></div>}
+
+  {test&&<div className="modal-backdrop" onClick={()=>setTest(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
+   <div className="modal-header"><h3>{t.v23.test.title}</h3><button className="icon-button" title={t.modal.close} aria-label={t.modal.close} onClick={()=>setTest(null)}><X size={16}/></button></div>
+   <div className="modal-body">{test.loading?<p className="muted">{t.routing.probing}</p>:test.error?<p className="error">{test.error}</p>:r&&<>
+    <div className="picker-toolbar"><span className={'mini-tag '+(r.ok?'green':'error')}>{r.ok?t.v23.test.passed:t.v23.test.failed}</span><span className="tabular-nums">{t.v23.test.latency} · {Math.round(r.totalMs)} {t.inspector.ms}</span></div>
+    {!r.ok&&<p className="error">{r.attempts.map(a=>a.error).filter(Boolean).join(' / ')||t.v23.test.failed}</p>}
+    <div className="test-modal-caps">{([['vision',r.capabilities?.visionAccepted],['tools',r.capabilities?.toolCallSupported],['thinking',r.capabilities?.thinkingDetected]] as const).map(([k,ok])=><span key={k} className={ok?'on':''}>{L.caps[k]} {ok?'✓':'✗'}</span>)}</div>
+    <div><h4>{t.v23.test.reply}</h4><pre>{r.replyPreview||t.v23.test.none}</pre></div>
+   </>}</div>
+   <div className="modal-footer"><button className="secondary-button" onClick={()=>setTest(null)}>{t.modal.close}</button></div>
+  </div></div>}
+ </div>;
+}

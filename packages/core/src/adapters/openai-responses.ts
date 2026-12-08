@@ -1,0 +1,201 @@
+import { mapEffortToOpenAI, resolveThinkingEffort, sanitizeSchema } from "../sanitizer/index.js";
+import type { GenAIInlineData, GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
+import {
+  type AdapterContext, type AdapterOptions, type AdapterResult, UpstreamError,
+  createSseWriter, endpoint, events, finishReason, frame, historyToolIds, imagePlaceholder,
+  maxTokens, parseArguments, post, readJson, requireOk, systemText, tokenUsage,
+} from "./shared.js";
+
+type ContentPart =
+  | { type: "input_text" | "output_text"; text: string }
+  | { type: "input_image"; image_url: string; detail: "auto" };
+
+type InputItem =
+  | { type: "message"; role: "user" | "assistant"; content: ContentPart[] }
+  | { type: "function_call"; call_id: string; name: string; arguments: string }
+  | { type: "function_call_output"; call_id: string; output: string };
+
+export function buildOpenAIResponsesRequest(
+  model: string, body: GenAIRequestBody, isStream: boolean, upstream: UpstreamProfile,
+  opts: AdapterOptions, audits: SanitizerAuditEvent[],
+): Record<string, unknown> {
+  const flags = upstream.sanitizer;
+  const input: InputItem[] = [];
+  const ids = historyToolIds(audits, true);
+
+  function image({ mimeType, data }: GenAIInlineData): ContentPart {
+    return flags.downgradeImagesToText
+      ? { type: "input_text", text: imagePlaceholder(mimeType, audits) }
+      : { type: "input_image", image_url: "data:" + mimeType + ";base64," + data, detail: "auto" };
+  }
+
+  for (const turn of body.contents ?? []) {
+    if (turn.role === "system") continue;
+    const assistant = turn.role === "model";
+    const role = assistant ? "assistant" : "user";
+    let content: ContentPart[] = [];
+    function flushMessage(): void {
+      if (!content.length) return;
+      input.push({ type: "message", role, content });
+      content = [];
+    }
+
+    for (const part of turn.parts) {
+      if (!assistant && part.functionResponse) {
+        const { id, name, response, parts: attachments } = part.functionResponse;
+        const callId = ids.resolve(name, id) ?? id;
+        const output = typeof response === "string" ? response : JSON.stringify(response ?? null);
+        if (callId) input.push({ type: "function_call_output", call_id: callId, output });
+        else input.push({ type: "message", role: "user", content: [{ type: "input_text", text: "Tool result (" + name + "): " + output }] });
+        const images = (attachments ?? []).flatMap(attachment => attachment.inlineData ? [image(attachment.inlineData)] : []);
+        if (images.length) input.push({ type: "message", role: "user", content: images });
+      }
+      if (part.text !== undefined && !part.thought) {
+        content.push({ type: assistant ? "output_text" : "input_text", text: part.text });
+      }
+      if (!assistant && part.inlineData) content.push(image(part.inlineData));
+      if (assistant && part.functionCall) {
+        flushMessage();
+        const { id, name, args } = part.functionCall;
+        input.push({ type: "function_call", call_id: ids.register(name, id), name, arguments: JSON.stringify(args ?? {}) });
+      }
+    }
+    flushMessage();
+  }
+
+  const request: Record<string, unknown> = { model, input, stream: isStream };
+  const instructions = systemText(body);
+  if (instructions) request.instructions = instructions;
+  const tools = (body.tools ?? []).flatMap(tool => tool.functionDeclarations ?? []).map(({ name, description, parameters }) => {
+    const schema = parameters ?? { type: "object", properties: {} };
+    return { type: "function", name, description, parameters: flags.sanitizeSchema ? sanitizeSchema(schema, audits) : schema, strict: false };
+  });
+  if (tools.length) request.tools = tools;
+  const limit = maxTokens(body, upstream, opts, audits);
+  if (limit !== undefined) request.max_output_tokens = limit;
+  const { effort } = resolveThinkingEffort(opts.effort, body);
+  if (effort) {
+    const mapped = mapEffortToOpenAI(effort);
+    request.reasoning = { effort: mapped };
+    audits.push({ rule: "thinking_effort_mapped", detail: "Mapped OpenAI Responses effort to " + mapped });
+  }
+  return request;
+}
+
+interface OutputItem {
+  type: string;
+  id?: string;
+  call_id?: string;
+  name?: string;
+  arguments?: string;
+  content?: Array<{ text?: string }>;
+  summary?: Array<{ text?: string }>;
+}
+
+interface ResponsesResult {
+  output?: OutputItem[];
+  status?: string;
+  incomplete_details?: { reason?: string } | null;
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    total_tokens?: number;
+    input_tokens_details?: { cached_tokens?: number };
+  } | null;
+}
+
+interface ResponsesEvent {
+  type: string;
+  delta?: string;
+  output_index?: number;
+  item_id?: string;
+  item?: OutputItem;
+  response?: ResponsesResult;
+}
+
+function toolPart(item: OutputItem, ctx: AdapterContext): GenAIPart | undefined {
+  if (item.type !== "function_call" || !item.name) return undefined;
+  return { functionCall: {
+    id: item.call_id ?? item.id, name: item.name, args: parseArguments(item.arguments ?? "", ctx),
+  } };
+}
+
+function outputParts(item: OutputItem, ctx: AdapterContext): GenAIPart[] {
+  if (item.type === "message") {
+    return (item.content ?? []).flatMap(({ text }) => typeof text === "string" ? [{ text }] : []);
+  }
+  if (item.type === "reasoning") {
+    return (item.summary ?? []).flatMap(({ text }) => typeof text === "string" ? [{ text, thought: true }] : []);
+  }
+  const part = toolPart(item, ctx);
+  return part ? [part] : [];
+}
+
+function usageOf(value: ResponsesResult["usage"]) {
+  if (!value) return undefined;
+  return tokenUsage(value.input_tokens, value.output_tokens, value.total_tokens, value.input_tokens_details?.cached_tokens);
+}
+
+export async function executeOpenAIResponses(ctx: AdapterContext): Promise<AdapterResult> {
+  const request = buildOpenAIResponsesRequest(ctx.model, ctx.body, ctx.isStream, ctx.upstream, ctx.options, ctx.audits);
+  const headers = new Headers(ctx.upstream.customHeaders);
+  headers.set("authorization", "Bearer " + ctx.upstream.apiKey);
+  const response = await post(ctx, endpoint(ctx.upstream.baseUrl, "/responses", "v1", true), headers, request);
+  await requireOk(response);
+
+  if (!ctx.isStream) {
+    const result = await readJson<ResponsesResult>(response);
+    if (!Array.isArray(result.output) || result.status === "failed") {
+      throw new UpstreamError(502, "Upstream returned an invalid Responses result");
+    }
+    const usage = usageOf(result.usage);
+    const finish = result.status === "incomplete" ? finishReason(result.incomplete_details?.reason ?? "") : "STOP";
+    return { response: frame(result.output.flatMap(item => outputParts(item, ctx)), finish, usage), usage };
+  }
+
+  const write = createSseWriter(ctx);
+  const calls = new Map<number | string, OutputItem>();
+  for await (const event of events<ResponsesEvent>(response)) {
+    const key = event.output_index ?? event.item_id ?? event.item?.id;
+    switch (event.type) {
+      case "response.output_text.delta":
+        if (event.delta) await write(frame([{ text: event.delta }]));
+        break;
+      case "response.reasoning_summary_text.delta":
+      case "response.reasoning_text.delta":
+        if (event.delta) await write(frame([{ text: event.delta, thought: true }]));
+        break;
+      case "response.output_item.added":
+        if (key !== undefined && event.item?.type === "function_call") calls.set(key, event.item);
+        break;
+      case "response.function_call_arguments.delta": {
+        const call = key === undefined ? undefined : calls.get(key);
+        if (call) call.arguments = (call.arguments ?? "") + (event.delta ?? "");
+        break;
+      }
+      case "response.output_item.done": {
+        const pending = key === undefined ? undefined : calls.get(key);
+        const item = event.item ?? pending;
+        if (key !== undefined) calls.delete(key);
+        if (item?.type !== "function_call") break;
+        const part = toolPart({
+          ...pending, ...item,
+          arguments: item.arguments || pending?.arguments,
+        }, ctx);
+        if (part) await write(frame([part]));
+        break;
+      }
+      case "response.completed":
+      case "response.incomplete": {
+        const usage = usageOf(event.response?.usage);
+        const finish = event.type === "response.completed" ? "STOP" : finishReason(event.response?.incomplete_details?.reason ?? "");
+        await write(frame([], finish, usage));
+        return { usage };
+      }
+      case "response.failed":
+      case "error":
+        throw new UpstreamError(502, "Upstream Responses stream failed");
+    }
+  }
+  throw new UpstreamError(502, "Upstream Responses stream ended before completion");
+}

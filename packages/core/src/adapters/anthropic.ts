@@ -1,0 +1,277 @@
+import { mapEffortToAnthropicBudget, resolveThinkingEffort, sanitizeSchema } from "../sanitizer/index.js";
+import type { GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
+import {
+  type AdapterContext, type AdapterOptions, type AdapterResult, UpstreamError,
+  createSseWriter, endpoint, events, finishReason, frame, historyToolIds, imagePlaceholder,
+  maxTokens, parseArguments, post, readJson, requireOk, systemText, tokenUsage,
+} from "./shared.js";
+
+interface AnthropicBlock {
+  type: string;
+  text?: string;
+  thinking?: string;
+  signature?: string;
+  id?: string;
+  name?: string;
+  input?: Record<string, unknown>;
+}
+
+export function buildAnthropicRequest(
+  model: string, body: GenAIRequestBody, isStream: boolean, upstream: UpstreamProfile,
+  opts: AdapterOptions, audits: SanitizerAuditEvent[], allowPromptCache = true,
+): Record<string, unknown> {
+  const messages: Array<{ role: "user" | "assistant"; content: Record<string, unknown>[] }> = [];
+  const ids = historyToolIds(audits);
+  const flags = upstream.sanitizer;
+  function image({ mimeType, data }: NonNullable<GenAIPart["inlineData"]>): Record<string, unknown> {
+    return flags.downgradeImagesToText
+      ? { type: "text", text: imagePlaceholder(mimeType, audits) }
+      : { type: "image", source: { type: "base64", media_type: mimeType, data } };
+  }
+
+  for (const turn of body.contents ?? []) {
+    if (turn.role === "system") continue;
+    const role = turn.role === "model" ? "assistant" : "user";
+    const content: Record<string, unknown>[] = [];
+    const results: Record<string, unknown>[] = [];
+    let thought = "";
+    for (const part of turn.parts) {
+      if (part.thought && role === "assistant") {
+        thought += part.text ?? "";
+        if (part.thoughtSignature) {
+          content.push({ type: "thinking", thinking: thought, signature: part.thoughtSignature });
+          thought = "";
+        }
+      } else if (part.text) {
+        content.push({ type: "text", text: part.text });
+      }
+      if (part.inlineData) content.push(image(part.inlineData));
+      if (part.functionCall && role === "assistant") {
+        const { name, id, args } = part.functionCall;
+        content.push({ type: "tool_use", id: ids.register(name, id), name, input: args ?? {} });
+      }
+      if (part.functionResponse && role === "user") {
+        const { name, id, response, parts: attachments } = part.functionResponse;
+        const idForResult = ids.resolve(name, id);
+        const result = typeof response === "string" ? response : JSON.stringify(response ?? null);
+        const images = (attachments ?? []).flatMap(part => part.inlineData ? [image(part.inlineData)] : []);
+        if (idForResult) {
+          results.push({
+            type: "tool_result", tool_use_id: idForResult,
+            content: images.length ? [{ type: "text", text: result }, ...images] : result,
+          });
+        } else {
+          content.push({ type: "text", text: "Tool result (" + name + "): " + result }, ...images);
+        }
+      }
+    }
+    if (!content.length && !results.length) continue;
+    const previous = messages.at(-1);
+    if (previous?.role === role) {
+      const priorResults = previous.content.filter(block => block.type === "tool_result");
+      const priorContent = previous.content.filter(block => block.type !== "tool_result");
+      previous.content = [...priorResults, ...results, ...priorContent, ...content];
+      audits.push({ rule: "role_normalized", detail: "Merged consecutive " + role + " turns" });
+    } else {
+      messages.push({ role, content: [...results, ...content] });
+    }
+  }
+
+  const config = body.generationConfig;
+  const cap = opts.maxOutputTokensCap ?? flags.maxOutputTokensCap;
+  const request: Record<string, unknown> = { model, messages, stream: isStream };
+  let limit = maxTokens(body, upstream, opts, audits) ?? 4096;
+  const thinking = config?.thinkingConfig;
+  const { effort, budgetTokens } = resolveThinkingEffort(opts.effort, body);
+  const explicitBudget = opts.budgetTokens ?? budgetTokens;
+  if (effort || thinking || explicitBudget) {
+    const requested = mapEffortToAnthropicBudget(effort ?? "medium", explicitBudget);
+    const budget = Math.min(Math.max(1024, Math.floor(requested)), cap === undefined ? Infinity : cap - 1);
+    if (budget < 1024) throw new UpstreamError(400, "Anthropic thinking requires a token cap above 1024");
+    limit = Math.max(limit, budget + 1);
+    request.thinking = { type: "enabled", budget_tokens: budget };
+    audits.push({ rule: "thinking_effort_mapped", detail: "Mapped Anthropic thinking budget to " + budget });
+  } else if (config?.temperature !== undefined && !flags.omitParams?.includes("temperature")) {
+    request.temperature = config.temperature;
+  }
+  request.max_tokens = limit;
+  if (!request.thinking) {
+    if (config?.topP !== undefined && !flags.omitParams?.includes("top_p")) request.top_p = config.topP;
+    if (config?.topK !== undefined) request.top_k = config.topK;
+  }
+  if (config?.stopSequences !== undefined && !flags.omitParams?.includes("stop")) request.stop_sequences = config.stopSequences;
+  const system = systemText(body);
+  const tools: Array<Record<string, unknown>> = (body.tools ?? []).flatMap(tool => tool.functionDeclarations ?? []).map(tool => {
+    const schema = tool.parameters ?? { type: "object", properties: {} };
+    return { name: tool.name, description: tool.description, input_schema: flags.sanitizeSchema ? sanitizeSchema(schema, audits) : schema };
+  });
+  const useCache = allowPromptCache && flags.autoPromptCaching !== false &&
+    (system.length >= 512 || tools.length >= 2 || messages.length >= 2);
+  let breakpoints = 0;
+  if (system) {
+    if (useCache) {
+      request.system = [{ type: "text", text: system, cache_control: { type: "ephemeral" } }];
+      breakpoints++;
+    } else {
+      request.system = system;
+    }
+  }
+  if (tools.length) {
+    if (useCache) {
+      tools[tools.length - 1] = { ...tools[tools.length - 1], cache_control: { type: "ephemeral" } };
+      breakpoints++;
+    }
+    request.tools = tools;
+  }
+  if (useCache && messages.length >= 2) {
+    const prevTurn = messages[messages.length - 2];
+    const lastBlock = prevTurn?.content.at(-1);
+    if (lastBlock && lastBlock.type !== "thinking") {
+      lastBlock.cache_control = { type: "ephemeral" };
+      breakpoints++;
+    }
+  }
+  if (breakpoints > 0) {
+    audits.push({
+      rule: "prompt_cache_injected",
+      detail: `Injected ${breakpoints} Anthropic ephemeral prompt cache breakpoint(s)`,
+      count: breakpoints,
+    });
+  }
+  return request;
+}
+
+function blockPart(block: AnthropicBlock): GenAIPart | undefined {
+  if (block.type === "text" && block.text) return { text: block.text };
+  if (block.type === "thinking" && (block.thinking || block.signature)) {
+    return { text: block.thinking ?? "", thought: true, thoughtSignature: block.signature };
+  }
+  if (block.type === "tool_use" && block.name) {
+    return { functionCall: { id: block.id, name: block.name, args: block.input ?? {} } };
+  }
+  return undefined;
+}
+
+interface MessageUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+}
+
+function anthropicUsage(input?: number, output?: number, cacheRead?: number, cacheCreate?: number) {
+  if (input === undefined && output === undefined && cacheRead === undefined && cacheCreate === undefined) return undefined;
+  const cached = cacheRead ?? 0;
+  const prompt = (input ?? 0) + cached + (cacheCreate ?? 0);
+  const out = output ?? 0;
+  return tokenUsage(prompt, out, prompt + out, cached || undefined);
+}
+interface AnthropicMessage {
+  content?: AnthropicBlock[];
+  usage?: MessageUsage;
+  stop_reason?: string;
+}
+interface AnthropicEvent {
+  type: string;
+  index?: number;
+  content_block?: AnthropicBlock;
+  message?: AnthropicMessage;
+  delta?: { type?: string; text?: string; thinking?: string; signature?: string; partial_json?: string; stop_reason?: string };
+  usage?: MessageUsage;
+}
+
+export async function executeAnthropic(ctx: AdapterContext): Promise<AdapterResult> {
+  const preAuditLen = ctx.audits.length;
+  let request = buildAnthropicRequest(ctx.model, ctx.body, ctx.isStream, ctx.upstream, ctx.options, ctx.audits, true);
+  const injectedCache = ctx.audits.slice(preAuditLen).some(a => a.rule === "prompt_cache_injected");
+  const headers = new Headers(ctx.upstream.customHeaders);
+  headers.delete("authorization");
+  headers.set("x-api-key", ctx.upstream.apiKey);
+  headers.set("anthropic-version", ctx.upstream.anthropicVersion ?? "2023-06-01");
+  const url = endpoint(ctx.upstream.baseUrl, "/messages", "v1", true);
+  let response = await post(ctx, url, headers, request);
+  if (response.status === 400 && injectedCache) {
+    const errorText = await response.text();
+    if (!/cache_control|ephemeral|system/i.test(errorText)) {
+      throw new UpstreamError(400, "Upstream returned HTTP 400");
+    }
+    request = buildAnthropicRequest(ctx.model, ctx.body, ctx.isStream, ctx.upstream, ctx.options, [], false);
+    ctx.audits.push({ rule: "prompt_cache_downgraded", detail: "Retried Anthropic request without cache_control after HTTP 400" });
+    response = await post(ctx, url, headers, request);
+  }
+  await requireOk(response);
+  if (!ctx.isStream) {
+    const result = await readJson<AnthropicMessage>(response);
+    if (!Array.isArray(result.content)) throw new UpstreamError(502, "Upstream response has no content blocks");
+    const u = result.usage;
+    const usage = u ? anthropicUsage(u.input_tokens, u.output_tokens, u.cache_read_input_tokens, u.cache_creation_input_tokens) : undefined;
+    return {
+      response: frame(result.content.flatMap(block => blockPart(block) ?? []), finishReason(result.stop_reason ?? "end_turn"), usage),
+      usage,
+    };
+  }
+
+  const blocks = new Map<number, { block: AnthropicBlock; json: string; signature: string }>();
+  const write = createSseWriter(ctx);
+  let input: number | undefined;
+  let output: number | undefined;
+  let cacheRead: number | undefined;
+  let cacheCreate: number | undefined;
+  let usage: AdapterResult["usage"];
+  let emitted = false;
+  for await (const event of events<AnthropicEvent>(response)) {
+    const index = event.index ?? 0;
+    const delta = event.delta;
+    const active = blocks.get(index);
+    let part: GenAIPart | undefined;
+    switch (event.type) {
+      case "message_start":
+        input = event.message?.usage?.input_tokens;
+        output = event.message?.usage?.output_tokens;
+        cacheRead = event.message?.usage?.cache_read_input_tokens;
+        cacheCreate = event.message?.usage?.cache_creation_input_tokens;
+        break;
+      case "content_block_start":
+        if (event.content_block) {
+          const block = event.content_block;
+          blocks.set(index, { block, json: "", signature: block.signature ?? "" });
+          if (block.type !== "tool_use") part = blockPart({ ...block, signature: undefined });
+        }
+        break;
+      case "content_block_delta":
+        if (delta?.type === "text_delta" && delta.text) part = { text: delta.text };
+        if (delta?.type === "thinking_delta" && delta.thinking) part = { text: delta.thinking, thought: true };
+        if (delta?.type === "signature_delta" && active) active.signature += delta.signature ?? "";
+        if (delta?.type === "input_json_delta" && active) active.json += delta.partial_json ?? "";
+        break;
+      case "content_block_stop":
+        if (active?.block.type === "tool_use") {
+          const args = active.json ? parseArguments(active.json, ctx) : active.block.input;
+          part = blockPart({ ...active.block, input: args });
+        } else if (active?.signature) {
+          part = { text: "", thought: true, thoughtSignature: active.signature };
+        }
+        blocks.delete(index);
+        break;
+      case "message_delta":
+        input = event.usage?.input_tokens ?? input;
+        output = event.usage?.output_tokens ?? output;
+        cacheRead = event.usage?.cache_read_input_tokens ?? cacheRead;
+        cacheCreate = event.usage?.cache_creation_input_tokens ?? cacheCreate;
+        usage = anthropicUsage(input, output, cacheRead, cacheCreate) ?? usage;
+        if (delta?.stop_reason || usage) {
+          await write(frame([], delta?.stop_reason ? finishReason(delta.stop_reason) : undefined, usage));
+          emitted = true;
+        }
+        break;
+      case "error":
+        throw new UpstreamError(502, "Upstream sent an error event");
+    }
+    if (part) {
+      await write(frame([part]));
+      emitted = true;
+    }
+  }
+  if (!emitted) throw new UpstreamError(502, "Upstream sent no SSE frames");
+  return { usage: usage ?? anthropicUsage(input, output, cacheRead, cacheCreate) };
+}

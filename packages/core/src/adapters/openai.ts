@@ -1,0 +1,253 @@
+import { InlineThinkSplitter, mapEffortToOpenAI, resolveThinkingEffort, sanitizeSchema } from "../sanitizer/index.js";
+import type { GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
+import {
+  type AdapterContext, type AdapterOptions, type AdapterResult, UpstreamError,
+  createSseWriter, endpoint, events, finishReason, frame, historyToolIds, imagePlaceholder,
+  maxTokens, parseArguments, post, readJson, requireOk, systemText, tokenUsage,
+} from "./shared.js";
+
+type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+interface Message {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | ContentPart[] | null;
+  tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
+  tool_call_id?: string;
+  reasoning_content?: string;
+}
+
+function contentOf(parts: ContentPart[]): Message["content"] {
+  return parts.some(part => part.type === "image_url")
+    ? parts
+    : parts.map(part => part.type === "text" ? part.text : "").join("");
+}
+
+function contentParts(content: Message["content"]): ContentPart[] {
+  return typeof content === "string" ? [{ type: "text", text: content }] : content ?? [];
+}
+
+export function buildOpenAIRequest(
+  model: string, body: GenAIRequestBody, isStream: boolean, upstream: UpstreamProfile,
+  opts: AdapterOptions, audits: SanitizerAuditEvent[],
+): Record<string, unknown> {
+  const flags = upstream.sanitizer;
+  const messages: Message[] = [];
+  const ids = historyToolIds(audits);
+  const system = systemText(body);
+  if (system) messages.push({ role: "system", content: system });
+
+  function append(message: Message): void {
+    const previous = messages.at(-1);
+    if (flags.normalizeRoleSequence && previous?.role === message.role && message.role !== "tool") {
+      previous.content = contentOf([...contentParts(previous.content), ...contentParts(message.content)]);
+      if (message.tool_calls) previous.tool_calls = [...previous.tool_calls ?? [], ...message.tool_calls];
+      if (message.reasoning_content !== undefined) {
+        previous.reasoning_content = (previous.reasoning_content ?? "") + message.reasoning_content;
+      }
+      if (previous.tool_calls && previous.content === "") previous.content = null;
+      audits.push({ rule: "role_normalized", detail: "Merged consecutive " + message.role + " turns" });
+      return;
+    }
+    messages.push(message);
+  }
+
+  const generation = body.generationConfig;
+  const { effort } = resolveThinkingEffort(opts.effort, body);
+  function image({ mimeType, data }: NonNullable<GenAIPart["inlineData"]>): ContentPart {
+    return flags.downgradeImagesToText
+      ? { type: "text", text: imagePlaceholder(mimeType, audits) }
+      : { type: "image_url", image_url: { url: "data:" + mimeType + ";base64," + data } };
+  }
+  for (const turn of body.contents ?? []) {
+    if (turn.role === "system") continue;
+    const assistant = turn.role === "model";
+    const parts: ContentPart[] = [];
+    const calls: NonNullable<Message["tool_calls"]> = [];
+    const thoughts: string[] = [];
+    for (const part of turn.parts) {
+      if (part.text !== undefined) {
+        if (assistant && part.thought === true) thoughts.push(part.text);
+        else parts.push({ type: "text", text: part.text });
+      }
+      if (part.inlineData) parts.push(image(part.inlineData));
+      if (assistant && part.functionCall) {
+        const { name, id, args } = part.functionCall;
+        calls.push({ id: ids.register(name, id), type: "function", function: { name, arguments: JSON.stringify(args ?? {}) } });
+      }
+      if (part.functionResponse) {
+        const { name, id, response, parts: attachments } = part.functionResponse;
+        const toolId = ids.resolve(name, id);
+        const content = JSON.stringify(response ?? null);
+        if (toolId) append({ role: "tool", content, tool_call_id: toolId });
+        else parts.push({ type: "text", text: "Tool result (" + name + "): " + content });
+        for (const attachment of attachments ?? []) {
+          if (attachment.inlineData) parts.push(image(attachment.inlineData));
+        }
+      }
+    }
+    let content = contentOf(parts);
+    if (content === "" && calls.length) content = null;
+    const message: Message = { role: assistant ? "assistant" : "user", content };
+    if (calls.length) message.tool_calls = calls;
+    const policy = flags.preserveReasoningContent ?? "auto";
+    if (assistant && policy !== "strip" && (thoughts.length ||
+      (calls.length && (policy === "always" || effort || generation?.thinkingConfig)))) {
+      message.reasoning_content = thoughts.join("");
+    }
+    if (assistant && flags.normalizeRoleSequence && !content && !calls.length && !message.reasoning_content) {
+      audits.push({ rule: "role_normalized", detail: "Skipped empty assistant turn" });
+      continue;
+    }
+    if (assistant || parts.length) append(message);
+  }
+
+  const tools = (body.tools ?? []).flatMap(tool => tool.functionDeclarations ?? []).map(declaration => {
+    const parameters = declaration.parameters ?? { type: "object", properties: {} };
+    return {
+      type: "function",
+      function: { ...declaration, parameters: flags.sanitizeSchema ? sanitizeSchema(parameters, audits) : parameters },
+    };
+  });
+  const request: Record<string, unknown> = { model, messages, stream: isStream };
+  if (tools.length) request.tools = tools;
+  const limit = maxTokens(body, upstream, opts, audits);
+  if (limit !== undefined) request.max_tokens = limit;
+  const sampling = { temperature: generation?.temperature, top_p: generation?.topP, stop: generation?.stopSequences };
+  for (const key of ["temperature", "top_p", "stop"] as const) {
+    if (sampling[key] !== undefined && !flags.omitParams?.includes(key)) request[key] = sampling[key];
+  }
+  if (effort) {
+    request.reasoning_effort = mapEffortToOpenAI(effort);
+    audits.push({ rule: "thinking_effort_mapped", detail: "Mapped OpenAI effort to " + request.reasoning_effort });
+  }
+  if (isStream && opts.includeStreamOptions !== false) request.stream_options = { include_usage: true };
+  return request;
+}
+
+interface OpenAIToolDelta {
+  index?: number;
+  id?: string;
+  function?: { name?: string; arguments?: string };
+}
+interface OpenAIDelta {
+  content?: string | null;
+  reasoning_content?: string | null;
+  reasoning?: string | null;
+  tool_calls?: OpenAIToolDelta[];
+}
+interface OpenAIResponse {
+  choices?: Array<{ index?: number; delta?: OpenAIDelta; message?: OpenAIDelta; finish_reason?: string | null }>;
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+    prompt_cache_hit_tokens?: number;
+    prompt_tokens_details?: { cached_tokens?: number };
+  } | null;
+}
+
+class ChoiceState {
+  private readonly splitter?: InlineThinkSplitter;
+  private readonly tools = new Map<number, { id?: string; name: string; args: string }>();
+  constructor(private readonly ctx: AdapterContext) {
+    if (ctx.upstream.sanitizer.extractInlineThinkTags) this.splitter = new InlineThinkSplitter();
+  }
+
+  add(delta: OpenAIDelta): GenAIPart[] {
+    const parts: GenAIPart[] = [];
+    const thought = delta.reasoning_content ?? delta.reasoning;
+    if (thought) parts.push({ text: thought, thought: true });
+    if (delta.content) {
+      if (this.splitter) parts.push(...this.splitter.push(delta.content));
+      else parts.push({ text: delta.content });
+    }
+    for (const [offset, tool] of (delta.tool_calls ?? []).entries()) {
+      const index = tool.index ?? offset;
+      const entry = this.tools.get(index) ?? { name: "", args: "" };
+      if (tool.id) entry.id = tool.id;
+      if (tool.function?.name) entry.name += tool.function.name;
+      entry.args += tool.function?.arguments ?? "";
+      this.tools.set(index, entry);
+    }
+    return parts;
+  }
+
+  flush(): GenAIPart[] {
+    const parts: GenAIPart[] = this.splitter?.flush() ?? [];
+    if (this.splitter?.hasExtracted) {
+      this.ctx.audits.push({ rule: "think_tag_extracted", detail: "Extracted inline thinking tags" });
+    }
+    for (const [, tool] of [...this.tools].sort(([a], [b]) => a - b)) {
+      if (tool.name) parts.push({ functionCall: { id: tool.id, name: tool.name, args: parseArguments(tool.args, this.ctx) } });
+    }
+    this.tools.clear();
+    return parts;
+  }
+}
+
+function usageOf(value: OpenAIResponse["usage"]) {
+  if (!value) return undefined;
+  const cached = value.prompt_tokens_details?.cached_tokens ?? value.prompt_cache_hit_tokens;
+  return tokenUsage(value.prompt_tokens, value.completion_tokens, value.total_tokens, cached);
+}
+
+export async function executeOpenAI(ctx: AdapterContext): Promise<AdapterResult> {
+  const request = buildOpenAIRequest(ctx.model, ctx.body, ctx.isStream, ctx.upstream, ctx.options, ctx.audits);
+  const headers = new Headers(ctx.upstream.customHeaders);
+  headers.set("authorization", "Bearer " + ctx.upstream.apiKey);
+  const url = endpoint(ctx.upstream.baseUrl, "/chat/completions", "v1");
+  let response = await post(ctx, url, headers, request);
+  if (response.status === 400 && request.stream_options && ctx.upstream.sanitizer.adaptiveStreamOptions) {
+    const error = await response.text();
+    if (!/stream_options|include_usage/i.test(error)) throw new UpstreamError(400, "Upstream returned HTTP 400");
+    delete request.stream_options;
+    ctx.audits.push({ rule: "stream_options_downgraded", detail: "Retried without stream_options" });
+    response = await post(ctx, url, headers, request);
+  }
+  await requireOk(response);
+  if (!ctx.isStream) {
+    const result = await readJson<OpenAIResponse>(response);
+    const usage = usageOf(result.usage);
+    if (!result.choices?.length) throw new UpstreamError(502, "Upstream response has no choices");
+    const candidates = result.choices.flatMap((choice, index) => {
+      const state = new ChoiceState(ctx);
+      const parts = [...state.add(choice.message ?? {}), ...state.flush()];
+      return frame(parts, finishReason(choice.finish_reason ?? "stop"), undefined, choice.index ?? index).candidates ?? [];
+    });
+    return { response: { candidates, usageMetadata: usage }, usage };
+  }
+
+  const write = createSseWriter(ctx);
+  const states = new Map<number, ChoiceState>();
+  let usage: AdapterResult["usage"];
+  let emitted = false;
+  for await (const event of events<OpenAIResponse>(response)) {
+    for (const [index, choice] of (event.choices ?? []).entries()) {
+      const id = choice.index ?? index;
+      const state = states.get(id) ?? new ChoiceState(ctx);
+      states.set(id, state);
+      const parts = state.add(choice.delta ?? {});
+      if (choice.finish_reason) {
+        parts.push(...state.flush());
+        states.delete(id);
+      }
+      if (parts.length || choice.finish_reason) {
+        await write(frame(parts, choice.finish_reason ? finishReason(choice.finish_reason) : undefined, undefined, id));
+        emitted = true;
+      }
+    }
+    const currentUsage = usageOf(event.usage);
+    if (currentUsage) {
+      usage = currentUsage;
+      await write(frame([], undefined, usage));
+      emitted = true;
+    }
+  }
+  for (const [index, state] of states) {
+    const parts = state.flush();
+    if (!parts.length) continue;
+    await write(frame(parts, undefined, undefined, index));
+    emitted = true;
+  }
+  if (!emitted) throw new UpstreamError(502, "Upstream sent no SSE frames");
+  return { usage };
+}

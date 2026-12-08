@@ -1,0 +1,579 @@
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { once } from "node:events";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { UpstreamError } from "./adapters/index.js";
+import { ConfigTakeoverManager } from "./config/takeover.js";
+import { object } from "./config/atomic.js";
+import { InspectorRingBuffer, summarizeGenAIRequest } from "./inspector/ring-buffer.js";
+import { UsageStatsStore, type StatsPeriod } from "./inspector/usage-stats.js";
+import { fetchUpstreamModels } from "./router/models-discovery.js";
+import { applyCcSwitchImport, previewCcSwitchProviders } from "./router/cc-switch-import.js";
+import { BridgeStore, isUpstreamProtocol, validateCustomHeaders, validateUpstreamUrl } from "./router/store.js";
+import {
+  auxiliaryKeywords, DirectSlotPipeline, executeWithFailover, getAuxiliaryRoles, resolveRouteTarget, type FailoverOptions,
+} from "./router/topology.js";
+import { UpstreamCircuitBreaker, type CircuitBreakerOptions } from "./router/circuit-breaker.js";
+import { expandSlotToAntigravityModels, parseModelEffort } from "./sanitizer/index.js";
+import {
+  DEFAULT_SANITIZER_FLAGS, type AuxiliaryRole, type GenAIPart, type GenAIRequestBody, type GenAIStreamFrame,
+  type InspectorRecord, type ResolvedExecutionPlan, type TopologyContext, type UpstreamProfile,
+} from "./types.js";
+
+const HOST = "127.0.0.1";
+const DEFAULT_PORT = 18765;
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
+const PROBE_IMAGE: GenAIPart = {
+  inlineData: {
+    mimeType: "image/png",
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+  },
+};
+const PROBE_TOOLS = [{
+  functionDeclarations: [{
+    name: "ping_probe",
+    description: "Verify tool calling works",
+    parameters: { type: "OBJECT", properties: { status: { type: "STRING" } }, required: ["status"] },
+  }],
+}];
+
+function synergyProbeBody(role?: AuxiliaryRole): GenAIRequestBody {
+  const generationConfig = { maxOutputTokens: 16 };
+  if (role?.kind === "executor") {
+    return {
+      contents: [
+        { role: "user", parts: [{ text: "Check status." }] },
+        { role: "model", parts: [{ functionCall: { id: "call_probe_1", name: "ping_probe", args: { status: "check" } } }] },
+        { role: "user", parts: [{ functionResponse: { id: "call_probe_1", name: "ping_probe", response: { ok: true } } }] },
+      ],
+      tools: PROBE_TOOLS,
+      generationConfig,
+    };
+  }
+  let parts: GenAIPart[] = [{ text: "Reply OK." }];
+  switch (role?.kind) {
+    case "vision": parts = [{ text: "Inspect this 1x1 pixel image and reply OK." }, PROBE_IMAGE]; break;
+    case "frontend": parts = [{ text: "优化 React .tsx 页面 CSS 样式与布局" }]; break;
+    case "custom": parts = [{ text: auxiliaryKeywords(role)[0] ?? "Reply OK." }]; break;
+  }
+  return { contents: [{ role: "user", parts }], generationConfig };
+}
+
+export interface MirageServerOptions {
+  port?: number;
+  host?: "127.0.0.1";
+  dataDir?: string;
+  configPath?: string;
+  ccSwitchLiveStatePath?: string;
+  ccSwitchDbPath?: string;
+  watch?: boolean;
+  adminToken?: string;
+  bridgeToken?: string;
+  retryBaseMs?: number;
+  maxTransientRetries?: number;
+  circuitBreaker?: CircuitBreakerOptions;
+}
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+
+function sse(res: ServerResponse): void {
+  res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform" });
+}
+
+function header(req: IncomingMessage, key: string): string | undefined {
+  const value = req.headers[key];
+  return typeof value === "string" ? value : undefined;
+}
+
+function authorized(req: IncomingMessage, expected: string, url?: URL): boolean {
+  const token =
+    header(req, "x-admin-token") ??
+    header(req, "x-mirage-admin-token") ??
+    /^Bearer\s+(.+)$/i.exec(header(req, "authorization") ?? "")?.[1] ??
+    url?.searchParams.get("token") ??
+    undefined;
+  const actual = Buffer.from(token ?? "");
+  const wanted = Buffer.from(expected);
+  return actual.length === wanted.length && timingSafeEqual(actual, wanted);
+}
+
+function applyLocalCors(req: IncomingMessage, res: ServerResponse): void {
+  const origin = header(req, "origin");
+  if (origin && (/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin) || origin === "null")) {
+    res.setHeader("access-control-allow-origin", origin);
+    res.setHeader("vary", "Origin");
+  }
+  res.setHeader("access-control-allow-methods", "GET, POST, PUT, DELETE, OPTIONS");
+  res.setHeader("access-control-allow-headers", "content-type, authorization, x-admin-token, x-mirage-admin-token");
+}
+
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > MAX_BODY_BYTES) {
+      req.resume();
+      throw new UpstreamError(413, "Request body too large");
+    }
+    chunks.push(buffer);
+  }
+  try { return size ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {}; }
+  catch { throw new UpstreamError(400, "Invalid JSON request body"); }
+}
+
+function genaiBody(value: unknown): GenAIRequestBody {
+  const body = object(value) as GenAIRequestBody;
+  const generation = body.generationConfig;
+  if (generation !== undefined) {
+    object(generation);
+    if (generation.maxOutputTokens !== undefined &&
+        (!Number.isSafeInteger(generation.maxOutputTokens) || generation.maxOutputTokens <= 0)) {
+      throw new Error("Invalid maxOutputTokens");
+    }
+    if (generation.thinkingConfig !== undefined) {
+      const thinking = object(generation.thinkingConfig);
+      if (thinking.thinkingBudget !== undefined && !Number.isSafeInteger(thinking.thinkingBudget)) {
+        throw new Error("Invalid thinking budget");
+      }
+    }
+  }
+  function checkParts(parts: unknown): void {
+    if (!Array.isArray(parts)) throw new Error("Invalid content parts");
+    for (const value of parts) {
+      const part = object(value);
+      if (part.text !== undefined && typeof part.text !== "string") throw new Error("Invalid text part");
+      if (part.inlineData !== undefined) {
+        const image = object(part.inlineData);
+        if (typeof image.mimeType !== "string" || typeof image.data !== "string") throw new Error("Invalid inlineData part");
+      }
+      for (const key of ["functionCall", "functionResponse"] as const) {
+        if (part[key] !== undefined && typeof object(part[key]).name !== "string") throw new Error("Invalid function part");
+      }
+      if (part.functionResponse !== undefined) {
+        const response = object(part.functionResponse);
+        if (response.parts !== undefined) checkParts(response.parts);
+      }
+    }
+  }
+  if (body.contents !== undefined) {
+    if (!Array.isArray(body.contents)) throw new Error("Invalid contents");
+    for (const turn of body.contents) checkParts(object(turn).parts);
+  }
+  for (const instruction of [body.systemInstruction, body.system_instruction]) {
+    if (instruction !== undefined) checkParts(object(instruction).parts ?? []);
+  }
+  if (body.tools !== undefined) {
+    if (!Array.isArray(body.tools)) throw new Error("Invalid tools");
+    for (const tool of body.tools) {
+      const declarations = object(tool).functionDeclarations;
+      if (declarations === undefined) continue;
+      if (!Array.isArray(declarations)) throw new Error("Invalid function declarations");
+      for (const declaration of declarations) {
+        if (typeof object(declaration).name !== "string") throw new Error("Invalid function declaration");
+      }
+    }
+  }
+  return body;
+}
+
+function statelessProfile(req: IncomingMessage): UpstreamProfile | undefined {
+  const baseUrl = header(req, "x-upstream-url");
+  if (baseUrl === undefined) return undefined;
+  const url = validateUpstreamUrl(baseUrl);
+  const protocol = header(req, "x-upstream-protocol") ??
+    (url.hostname === "generativelanguage.googleapis.com" ? "google-native" : "openai");
+  if (!isUpstreamProtocol(protocol)) throw new Error("Invalid upstream protocol");
+  return {
+    id: "stateless", name: "Header upstream", baseUrl, protocol,
+    apiKey: header(req, "x-upstream-key") ?? "", enabled: true, sanitizer: { ...DEFAULT_SANITIZER_FLAGS },
+  };
+}
+
+export function createMirageServer(options: MirageServerOptions = {}) {
+  const port = options.port ?? DEFAULT_PORT;
+  const adminToken = options.adminToken || randomBytes(32).toString("hex");
+  const bridgeToken = options.bridgeToken || randomBytes(24).toString("hex");
+  const store = new BridgeStore({ dataDir: options.dataDir });
+  const inspector = new InspectorRingBuffer();
+  const usageStats = new UsageStatsStore(store.dataDir);
+  const takeover = new ConfigTakeoverManager({
+    dataDir: store.dataDir, configPath: options.configPath,
+    ccSwitchLiveStatePath: options.ccSwitchLiveStatePath, bridgeUrl: "http://" + HOST + ":" + port,
+  });
+  const pipeline = new DirectSlotPipeline();
+  const circuitBreaker = new UpstreamCircuitBreaker(options.circuitBreaker);
+  const active = new Set<AbortController>();
+
+  function listeningPort(): number {
+    const address = server.address();
+    return address && typeof address === "object" ? address.port : port;
+  }
+
+  async function runModel(
+    req: IncomingMessage, res: ServerResponse, signal: AbortSignal, model: string, operation: string,
+    body: GenAIRequestBody,
+  ): Promise<void> {
+    const { slotId: rawSlot, effort } = parseModelEffort(model);
+    const routes = store.getRoutes();
+    const slotId = rawSlot || routes.defaultSlotId;
+    const slot = routes.slots.find(candidate => candidate.slotId === slotId);
+    const isStream = operation === "streamGenerateContent";
+    const start = performance.now();
+    const ctx: TopologyContext = { requestId: randomUUID(), slotId, effort, isStream, body, slot, signal, audits: [] };
+    const stateless = statelessProfile(req);
+    const plan: ResolvedExecutionPlan = stateless
+      ? {
+          transformedBody: body,
+          targets: [{
+            upstream: stateless,
+            model: parseModelEffort(header(req, "x-upstream-model") || slotId).slotId,
+          }],
+        }
+      : await pipeline.resolve(ctx, id => store.getUpstream(id));
+    const summary = summarizeGenAIRequest(body);
+    const attempts: InspectorRecord["failoverAttempts"] = [];
+    let selected: (typeof plan.targets)[number] | undefined;
+    let ttfbMs: number | undefined;
+    let statusCode = 200;
+    let errorMessage: string | undefined;
+    let usage: InspectorRecord["usage"];
+
+    try {
+      const incomingHeaders = new Headers();
+      const authorization = header(req, "authorization");
+      if (authorization) incomingHeaders.set("authorization", authorization);
+      const failoverOptions: FailoverOptions = {
+        countTokens: operation === "countTokens", incomingHeaders, attempts,
+        circuitBreaker,
+        retryBaseMs: options.retryBaseMs,
+        maxTransientRetries: options.maxTransientRetries,
+        onAttempt(target) { selected = target; },
+        onFirstChunk() { ttfbMs = performance.now() - start; },
+        async writeSse(chunk) {
+          signal.throwIfAborted();
+          if (!res.headersSent) sse(res);
+          if (!res.write(chunk)) await once(res, "drain", { signal });
+        },
+      };
+      const result = await executeWithFailover(ctx, plan, failoverOptions);
+      usage = result.usage;
+      if (isStream) res.end();
+      else {
+        ttfbMs = performance.now() - start;
+        json(res, 200, result.response);
+      }
+    } catch (error) {
+      statusCode = signal.aborted ? 499 : error instanceof UpstreamError ? error.statusCode : 500;
+      errorMessage = signal.aborted ? "Client disconnected" : error instanceof UpstreamError ? error.message : "Request failed";
+      throw error;
+    } finally {
+      const target = selected;
+      if (target) {
+        const record: InspectorRecord = {
+          id: ctx.requestId, timestamp: new Date().toISOString(), slotId,
+          upstreamId: target.upstream.id, upstreamName: target.upstream.name,
+          protocol: target.upstream.protocol, targetModel: target.model, isStream, statusCode, ttfbMs,
+          totalMs: performance.now() - start, hasImages: summary.imageCount > 0, imageCount: summary.imageCount,
+          toolCount: summary.toolCount, usage, sanitizations: ctx.audits, failoverAttempts: attempts,
+          errorMessage, inboundSummary: summary,
+        };
+        inspector.push(record);
+        usageStats.record(record);
+      }
+    }
+  }
+
+  async function admin(req: IncomingMessage, res: ServerResponse, url: URL, signal: AbortSignal): Promise<void> {
+    if (!authorized(req, adminToken, url)) throw new UpstreamError(401, "Admin authorization required");
+    const path = url.pathname;
+    switch (req.method + " " + path) {
+      case "GET /admin/status":
+        return json(res, 200, {
+          status: "ok", host: HOST, port: listeningPort(),
+          defaultSlotId: store.getRoutes().defaultSlotId,
+          openCircuits: circuitBreaker.snapshot(),
+        });
+      case "GET /admin/routes": return json(res, 200, store.getRoutes());
+      case "PUT /admin/routes": {
+        const saved = store.setRoutes(await readBody(req));
+        try { takeover.syncBridgedModels(saved, bridgeToken); } catch { /* isolated or unmanaged */ }
+        return json(res, 200, saved);
+      }
+      case "POST /admin/circuits/reset": {
+        const body = object(await readBody(req));
+        const upstreamId = typeof body.upstreamId === "string" && body.upstreamId.trim() ? body.upstreamId.trim() : undefined;
+        circuitBreaker.reset(upstreamId);
+        return json(res, 200, { openCircuits: circuitBreaker.snapshot() });
+      }
+      case "GET /admin/upstreams": return json(res, 200, store.getMaskedUpstreams());
+      case "PUT /admin/upstreams": return json(res, 200, store.setUpstreams(await readBody(req)));
+      case "GET /admin/import/cc-switch/preview":
+        return json(res, 200, await previewCcSwitchProviders(store.getUpstreams().upstreams, options.ccSwitchDbPath));
+      case "POST /admin/import/cc-switch/apply": {
+        const body = object(await readBody(req));
+        if (!Array.isArray(body.items)) throw new Error("Invalid import items");
+        const items = body.items.map(entry => {
+          const item = object(entry);
+          if (typeof item.sourceId !== "string" || typeof item.appType !== "string") {
+            throw new Error("Invalid import item");
+          }
+          return { sourceId: item.sourceId, appType: item.appType };
+        });
+        return json(res, 200, await applyCcSwitchImport(store, items, options.ccSwitchDbPath));
+      }
+      case "GET /admin/config/export":
+        return json(res, 200, {
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          upstreams: store.getMaskedUpstreams().upstreams,
+          routes: store.getRoutes(),
+        });
+      case "POST /admin/config/import": {
+        const bundle = object(await readBody(req));
+        if (bundle.version !== 1) throw new Error("Unsupported config bundle version");
+        if (bundle.upstreams !== undefined) {
+          if (!Array.isArray(bundle.upstreams)) throw new Error("Invalid upstreams in bundle");
+          const existingById = new Map(store.getUpstreams().upstreams.map(u => [u.id, u]));
+          const sanitized = bundle.upstreams.map(entry => {
+            const raw = object(entry);
+            const id = typeof raw.id === "string" ? raw.id : "";
+            const prev = existingById.get(id);
+            const rawKey = typeof raw.apiKey === "string" && !raw.apiKey.includes("••••") ? raw.apiKey : undefined;
+            const { apiKeyMasked: _m, hasApiKey: _h, ...rest } = raw;
+            return { ...rest, ...(rawKey !== undefined ? { apiKey: rawKey } : prev ? {} : { apiKey: "" }) };
+          });
+          store.setUpstreams({ version: 1, upstreams: sanitized });
+        }
+        if (bundle.routes !== undefined) {
+          const savedRoutes = store.setRoutes(bundle.routes);
+          try { takeover.syncBridgedModels(savedRoutes, bridgeToken); } catch { /* isolated or unmanaged */ }
+        }
+        return json(res, 200, {
+          upstreams: store.getMaskedUpstreams().upstreams,
+          routes: store.getRoutes(),
+        });
+      }
+      case "POST /admin/upstreams/fetch-models": {
+        const { upstreamId, protocol, baseUrl, apiKey, customHeaders, anthropicVersion } = object(await readBody(req));
+        if (upstreamId !== undefined) {
+          if (typeof upstreamId !== "string" || !upstreamId.trim()) throw new Error("Invalid upstream ID");
+          const upstream = store.getUpstream(upstreamId);
+          if (!upstream) throw new UpstreamError(404, "Unknown upstream");
+          return json(res, 200, await fetchUpstreamModels(upstream, signal));
+        }
+        if (!isUpstreamProtocol(protocol) || typeof baseUrl !== "string" || typeof apiKey !== "string" ||
+            (anthropicVersion !== undefined && typeof anthropicVersion !== "string")) {
+          throw new Error("Invalid upstream discovery input");
+        }
+        validateUpstreamUrl(baseUrl);
+        const headers = validateCustomHeaders(customHeaders);
+        return json(res, 200, await fetchUpstreamModels({ protocol, baseUrl, apiKey, customHeaders: headers, anthropicVersion }, signal));
+      }
+      case "GET /admin/inspector": return json(res, 200, inspector.list());
+      case "GET /admin/stats": {
+        const raw = url.searchParams.get("period") ?? "day";
+        const period: StatsPeriod = raw === "week" || raw === "month" || raw === "year" ? raw : "day";
+        return json(res, 200, usageStats.query(period));
+      }
+      case "DELETE /admin/inspector":
+        inspector.clear();
+        if (url.searchParams.get("resetStats") === "1") usageStats.clear();
+        res.writeHead(204).end();
+        return;
+      case "GET /admin/inspector/stream": {
+        sse(res);
+        res.write(": connected\n\n");
+        const unsubscribe = inspector.subscribe(record => {
+          if (!res.write("data: " + JSON.stringify(record) + "\n\n")) res.destroy();
+        });
+        signal.addEventListener("abort", () => {
+          unsubscribe();
+          res.end();
+        }, { once: true });
+        return;
+      }
+      case "GET /admin/takeover/status": return json(res, 200, takeover.status());
+      case "GET /admin/takeover/preview":
+      case "POST /admin/takeover/preview": return json(res, 200, takeover.previewTakeoverDiff(store.getRoutes()));
+      case "POST /admin/takeover/apply": return json(res, 200, takeover.takeover(store.getRoutes(), bridgeToken));
+      case "POST /admin/takeover/restore": {
+        const { source = "baseline" } = object(await readBody(req));
+        if (typeof source !== "string") throw new Error("Invalid restore source");
+        return json(res, 200, takeover.restore(source));
+      }
+      case "POST /admin/probe": {
+        const probe = object(await readBody(req));
+        const routes = store.getRoutes();
+        const requestedModel = probe.model ?? probe.slotId ?? routes.defaultSlotId;
+        if (typeof requestedModel !== "string") throw new Error("Invalid probe model");
+        const { slotId, effort } = parseModelEffort(requestedModel);
+        const isMultimodal = probe.multimodal === true;
+        const body: GenAIRequestBody = {
+          contents: [{
+            role: "user",
+            parts: isMultimodal
+              ? [
+                  { text: "Inspect this 1x1 pixel image and call ping_probe if available, otherwise reply OK." },
+                  PROBE_IMAGE,
+                ]
+              : [{ text: "Reply with OK." }],
+          }],
+          ...(isMultimodal ? { tools: PROBE_TOOLS } : {}),
+          generationConfig: { maxOutputTokens: 64 },
+        };
+        const ctx: TopologyContext = {
+          requestId: randomUUID(), slotId, effort, body, signal, isStream: false, audits: [],
+          slot: routes.slots.find(slot => slot.slotId === slotId),
+        };
+        const upstream = typeof probe.upstreamId === "string" ? store.getUpstream(probe.upstreamId) : undefined;
+        if (probe.upstreamId !== undefined && !upstream?.enabled) throw new UpstreamError(404, "No enabled probe upstream");
+        const plan = upstream
+          ? { targets: [{ upstream, model: parseModelEffort(typeof probe.model === "string" ? probe.model : upstream.defaultModel || slotId).slotId }], transformedBody: body }
+          : await pipeline.resolve(ctx, id => store.getUpstream(id));
+        const started = performance.now();
+        const attempts: InspectorRecord["failoverAttempts"] = [];
+        const result = await executeWithFailover(ctx, plan, { attempts, maxTransientRetries: 0, onFirstChunk() {}, async writeSse() {} });
+        const frame = result.response as GenAIStreamFrame | undefined;
+        const parts = frame?.candidates?.flatMap(candidate => candidate.content?.parts ?? []) ?? [];
+        const firstText = parts.find(part => !part.thought && typeof part.text === "string" && part.text.trim())?.text;
+        return json(res, 200, {
+          ok: true,
+          totalMs: Math.round(performance.now() - started),
+          attempts,
+          capabilities: {
+            visionAccepted: isMultimodal,
+            toolCallSupported: parts.some(part => Boolean(part.functionCall)),
+            thinkingDetected: parts.some(part => part.thought === true),
+          },
+          replyPreview: firstText?.trim().slice(0, 160).trimEnd() ?? "",
+          usage: result.usage,
+          sanitizations: ctx.audits,
+        });
+      }
+      case "POST /admin/synergy/probe": {
+        const probe = object(await readBody(req));
+        const slotId = typeof probe.slotId === "string" ? parseModelEffort(probe.slotId).slotId : "";
+        const slot = store.getRoutes().slots.find(candidate => candidate.slotId === slotId);
+        if (!slot) throw new UpstreamError(404, "Unknown model slot");
+        const live = probe.live !== false;
+        const getUpstream = (id: string) => store.getUpstream(id);
+        const cases = [undefined, ...getAuxiliaryRoles(slot.synergy)];
+        const results = await Promise.all(cases.map(async auxiliary => {
+          const roleId = auxiliary?.id ?? "orchestrator";
+          const metadata = {
+            roleId,
+            kind: auxiliary?.kind ?? "orchestrator",
+            label: auxiliary?.label ?? auxiliary?.id ?? "Orchestrator",
+            role: roleId, // Compatibility with existing Deck clients.
+          };
+          const body = synergyProbeBody(auxiliary);
+          // Probe each auxiliary directly so another match or primary failover cannot mask a failure.
+          const ctx: TopologyContext = { requestId: randomUUID(), slotId, body, signal, isStream: false, audits: [] };
+          const targets = auxiliary ? [auxiliary.target] : slot.targets;
+          const plan: ResolvedExecutionPlan = {
+            targets: targets.flatMap(target => resolveRouteTarget(target, slotId, getUpstream) ?? []),
+            transformedBody: body,
+          };
+          const chosen = plan.targets[0];
+          if (!chosen) return { ...metadata, ok: false, latencyMs: 0, error: "No enabled upstream" };
+          const describeTarget = ({ upstream, model }: typeof chosen) => ({
+            upstreamId: upstream.id, upstreamName: upstream.name, model,
+          });
+          if (!live) {
+            return { ...metadata, ...describeTarget(chosen), ok: true, latencyMs: 0 };
+          }
+          const started = performance.now();
+          let attempted = chosen;
+          try {
+            await executeWithFailover(ctx, plan, {
+              attempts: [], maxTransientRetries: 0, onAttempt(target) { attempted = target; }, onFirstChunk() {}, async writeSse() {},
+            });
+            return { ...metadata, ...describeTarget(attempted), ok: true, latencyMs: Math.round(performance.now() - started) };
+          } catch (error) {
+            return {
+              ...metadata, ...describeTarget(attempted), ok: false, latencyMs: Math.round(performance.now() - started),
+              error: error instanceof UpstreamError ? error.message : "Probe failed",
+            };
+          }
+        }));
+        return json(res, 200, { ok: results.every(r => r.ok), slotId, results });
+      }
+      default: throw new UpstreamError(404, "Unknown admin endpoint");
+    }
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const controller = new AbortController();
+    const { signal } = controller;
+    active.add(controller);
+    req.once("close", () => { if (!req.complete) controller.abort(); });
+    res.once("close", () => {
+      active.delete(controller);
+      if (!res.writableFinished) controller.abort();
+    });
+    try {
+      if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(req.headers.host ?? "") ||
+          (req.headers.origin && req.headers.origin !== "null" && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(req.headers.origin))) {
+        throw new UpstreamError(403, "Mirage accepts local HTTP requests only");
+      }
+      applyLocalCors(req, res);
+      if (req.method === "OPTIONS") {
+        res.writeHead(204).end();
+        return;
+      }
+      const parsedUrl = new URL(req.url ?? "/", "http://" + HOST);
+      const path = parsedUrl.pathname;
+      if (path.startsWith("/admin/")) return await admin(req, res, parsedUrl, signal);
+      if (req.method === "GET" && path === "/health") return json(res, 200, { status: "ok" });
+      if (req.method === "GET" && path === "/v1beta/models") {
+        const models = store.getRoutes().slots.flatMap(expandSlotToAntigravityModels).map(entry => ({
+          name: "models/" + entry.modelId, displayName: entry.displayName,
+          inputTokenLimit: entry.maxTokens, outputTokenLimit: entry.maxOutputTokens,
+          supportedGenerationMethods: ["generateContent", "streamGenerateContent", "countTokens"],
+        }));
+        return json(res, 200, { models });
+      }
+      const match = /^\/v1beta\/models\/(.+):(streamGenerateContent|generateContent|countTokens)$/.exec(path);
+      if (match && req.method === "POST") {
+        const body = genaiBody(await readBody(req));
+        return await runModel(req, res, signal, decodeURIComponent(match[1]!), match[2]!, body);
+      }
+      throw new UpstreamError(404, "Unknown endpoint");
+    } catch (error) {
+      if (signal.aborted || res.destroyed) return;
+      const upstream = error instanceof UpstreamError;
+      const status = upstream ? (error.statusCode >= 400 ? error.statusCode : 502) : 400;
+      const message = upstream ? error.message : "Invalid request or configuration";
+      if (res.headersSent) res.end("data: " + JSON.stringify({ error: { code: status, message } }) + "\n\n");
+      else json(res, status, { error: { code: status, message } });
+    }
+  }
+
+  const server = createServer((req, res) => { void handle(req, res); });
+  return {
+    server, store, inspector, takeover, adminToken, host: HOST,
+    get port() { return listeningPort(); },
+    async start(): Promise<void> {
+      if (server.listening) return;
+      const ready = once(server, "listening");
+      server.listen(port, HOST);
+      await ready;
+      takeover.setBridgeUrl("http://" + HOST + ":" + listeningPort());
+      if (options.watch) store.watch();
+    },
+    async stop(): Promise<void> {
+      store.close();
+      for (const controller of active) controller.abort();
+      if (!server.listening) return;
+      const stopped = new Promise<void>((resolve, reject) => {
+        server.close(error => { if (error) reject(error); else resolve(); });
+      });
+      server.closeAllConnections();
+      await stopped;
+    },
+  };
+}

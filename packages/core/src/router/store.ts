@@ -1,0 +1,243 @@
+import { mkdirSync, readFileSync, watch, type FSWatcher } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { atomicWrite, isMissing, jsonText, object } from "../config/atomic.js";
+import {
+  DEFAULT_SANITIZER_FLAGS, type MaskedUpstreamProfile, type RoutesConfig, type UpstreamProtocol, type UpstreamsConfig,
+} from "../types.js";
+
+export interface BridgeStoreOptions { dataDir?: string; watch?: boolean }
+export const DEFAULT_DATA_DIR = join(homedir(), ".agy-mirage");
+const MASK = "********";
+
+export function maskApiKey(apiKey: string): string {
+  return apiKey ? MASK : "";
+}
+
+function nonempty(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function positiveNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+export function isUpstreamProtocol(value: unknown): value is UpstreamProtocol {
+  return value === "openai" || value === "openai-responses" || value === "anthropic" || value === "google-native";
+}
+
+function validateRouteTarget(value: unknown): void {
+  const target = object(value);
+  if (!nonempty(target.upstreamId) || typeof target.model !== "string" ||
+      (target.maxOutputTokensCap !== undefined && !positiveNumber(target.maxOutputTokensCap))) {
+    throw new Error("Invalid route target");
+  }
+}
+
+export function validateRoutes(value: unknown): RoutesConfig {
+  const config = object(value);
+  if (config.version !== 1 || !Array.isArray(config.slots) || typeof config.defaultSlotId !== "string") {
+    throw new Error("Invalid routes configuration");
+  }
+  const ids = new Set<string>();
+  for (const entry of config.slots) {
+    const slot = object(entry);
+    if (!nonempty(slot.slotId) || ids.has(slot.slotId) || !nonempty(slot.displayName) ||
+        !positiveNumber(slot.maxTokens) || !positiveNumber(slot.maxOutputTokens) ||
+        !Number.isSafeInteger(2 * slot.maxOutputTokens) || typeof slot.supportsImages !== "boolean" ||
+        !Array.isArray(slot.targets)) throw new Error("Invalid model slot");
+    ids.add(slot.slotId);
+    if (slot.effortVariants !== undefined) {
+      if (!Array.isArray(slot.effortVariants)) throw new Error("Invalid effort variants");
+      const efforts = new Set<unknown>();
+      for (const variant of slot.effortVariants) {
+        const { effort } = object(variant);
+        if (typeof effort !== "string" || !["low", "medium", "high", "xhigh", "max"].includes(effort) ||
+            efforts.has(effort)) throw new Error("Invalid effort variant");
+        efforts.add(effort);
+      }
+    }
+    for (const target of slot.targets) validateRouteTarget(target);
+    if (slot.kind !== undefined && slot.kind !== "slot" && slot.kind !== "orchestrator") {
+      throw new Error("Invalid slot kind");
+    }
+    if (slot.synergy !== undefined) {
+      const synergy = object(slot.synergy);
+      if (typeof synergy.enabled !== "boolean") throw new Error("Invalid slot synergy");
+      if (synergy.executorTarget !== undefined) validateRouteTarget(synergy.executorTarget);
+      if (synergy.visionTarget !== undefined) validateRouteTarget(synergy.visionTarget);
+      if (synergy.visionScope !== undefined && synergy.visionScope !== "latest" && synergy.visionScope !== "any") {
+        throw new Error("Invalid synergy visionScope");
+      }
+      if (synergy.auxiliaryRoles !== undefined) {
+        if (!Array.isArray(synergy.auxiliaryRoles)) throw new Error("Invalid auxiliary roles");
+        const roleIds = new Set<string>();
+        for (const entry of synergy.auxiliaryRoles) {
+          const role = object(entry);
+          if (!nonempty(role.id) || roleIds.has(role.id) ||
+              (role.kind !== "executor" && role.kind !== "vision" && role.kind !== "frontend" && role.kind !== "custom") ||
+              (role.label !== undefined && typeof role.label !== "string") ||
+              (role.matchKeywords !== undefined && (!Array.isArray(role.matchKeywords) || !role.matchKeywords.every(nonempty))) ||
+              (role.visionScope !== undefined && role.visionScope !== "latest" && role.visionScope !== "any") ||
+              (role.visionMode !== undefined && role.visionMode !== "route" && role.visionMode !== "relay")) {
+            throw new Error("Invalid auxiliary role");
+          }
+          validateRouteTarget(role.target);
+          roleIds.add(role.id);
+        }
+      }
+    }
+  }
+  if (ids.size ? !ids.has(config.defaultSlotId) : config.defaultSlotId !== "") throw new Error("Unknown default slot");
+  return config as unknown as RoutesConfig;
+}
+
+export function validateUpstreamUrl(value: unknown): URL {
+  if (!nonempty(value)) throw new Error("Invalid upstream URL");
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("Invalid upstream URL");
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash) {
+    throw new Error("Invalid upstream URL");
+  }
+  return url;
+}
+
+function maskedUrl(baseUrl: string): string {
+  const url = new URL(baseUrl);
+  return url.search ? baseUrl.split("?")[0] + "?" + MASK : baseUrl;
+}
+
+function validateUpstreams(value: unknown, previous?: UpstreamsConfig): UpstreamsConfig {
+  const config = object(value);
+  if (config.version !== 1 || !Array.isArray(config.upstreams)) throw new Error("Invalid upstreams configuration");
+  const ids = new Set<string>();
+  const upstreams = config.upstreams.map(entry => {
+    const profile = object(entry);
+    if (!nonempty(profile.id) || ids.has(profile.id) || !nonempty(profile.name) ||
+        !isUpstreamProtocol(profile.protocol) ||
+        typeof profile.enabled !== "boolean") throw new Error("Invalid upstream profile");
+    ids.add(profile.id);
+    const old = previous?.upstreams.find(upstream => upstream.id === profile.id);
+    const apiKey = profile.apiKey === undefined && old ? old.apiKey : profile.apiKey;
+    if (typeof apiKey !== "string") throw new Error("Invalid upstream API key");
+    const baseUrl = old && profile.baseUrl === maskedUrl(old.baseUrl) ? old.baseUrl : profile.baseUrl;
+    validateUpstreamUrl(baseUrl);
+    const customHeaders = validateCustomHeaders(profile.customHeaders, old?.customHeaders);
+    if (profile.ttfbTimeoutMs !== undefined && (!positiveNumber(profile.ttfbTimeoutMs) || profile.ttfbTimeoutMs > 2_147_483_647)) {
+      throw new Error("Invalid upstream timeout");
+    }
+    if ((profile.defaultModel !== undefined && typeof profile.defaultModel !== "string") ||
+        (profile.anthropicVersion !== undefined && typeof profile.anthropicVersion !== "string")) {
+      throw new Error("Invalid upstream model or version");
+    }
+    const sanitizer = { ...DEFAULT_SANITIZER_FLAGS, ...(profile.sanitizer === undefined ? {} : object(profile.sanitizer)) };
+    for (const [key, defaultValue] of Object.entries(DEFAULT_SANITIZER_FLAGS)) {
+      if (typeof defaultValue === "boolean" && typeof sanitizer[key as keyof typeof sanitizer] !== "boolean") {
+        throw new Error("Invalid sanitizer flag");
+      }
+    }
+    if (!["auto", "always", "strip"].includes(sanitizer.preserveReasoningContent) ||
+        (sanitizer.maxOutputTokensCap !== undefined && !positiveNumber(sanitizer.maxOutputTokensCap)) ||
+        (sanitizer.omitParams !== undefined && (!Array.isArray(sanitizer.omitParams) ||
+          sanitizer.omitParams.some(key => !["temperature", "top_p", "stop"].includes(key))))) {
+      throw new Error("Invalid sanitizer settings");
+    }
+    return {
+      id: profile.id, name: profile.name, protocol: profile.protocol, baseUrl, apiKey,
+      enabled: profile.enabled, defaultModel: profile.defaultModel, customHeaders,
+      anthropicVersion: profile.anthropicVersion, ttfbTimeoutMs: profile.ttfbTimeoutMs, sanitizer,
+    };
+  });
+  return { version: 1, upstreams } as UpstreamsConfig;
+}
+
+export function validateCustomHeaders(value: unknown, previous?: Record<string, string>): Record<string, string> | undefined {
+  if (value === undefined) return undefined;
+  return Object.fromEntries(Object.entries(object(value)).map(([name, value]) => {
+    if (typeof value !== "string") throw new Error("Invalid upstream header");
+    const resolved = value === MASK && previous?.[name] !== undefined ? previous[name] : value;
+    new Headers([[name, resolved]]);
+    return [name, resolved];
+  }));
+}
+
+export class BridgeStore {
+  readonly dataDir: string;
+  private routes: RoutesConfig = { version: 1, defaultSlotId: "", slots: [] };
+  private upstreams: UpstreamsConfig = { version: 1, upstreams: [] };
+  private watcher?: FSWatcher;
+
+  constructor(options: BridgeStoreOptions = {}) {
+    this.dataDir = options.dataDir ?? DEFAULT_DATA_DIR;
+    this.reload();
+    if (options.watch) this.watch();
+  }
+
+  getRoutes(): RoutesConfig { return structuredClone(this.routes); }
+  getUpstreams(): UpstreamsConfig { return structuredClone(this.upstreams); }
+  getUpstream(id: string) { return structuredClone(this.upstreams.upstreams.find(profile => profile.id === id)); }
+
+  getMaskedUpstreams(): { version: 1; upstreams: MaskedUpstreamProfile[] } {
+    return {
+      version: 1,
+      upstreams: this.getUpstreams().upstreams.map(({ apiKey, ...upstream }) => ({
+        ...upstream, baseUrl: maskedUrl(upstream.baseUrl),
+        customHeaders: upstream.customHeaders && Object.fromEntries(
+          Object.keys(upstream.customHeaders).map(name => [name, MASK]),
+        ),
+        apiKeyMasked: maskApiKey(apiKey), hasApiKey: Boolean(apiKey),
+      })),
+    };
+  }
+
+  setRoutes(value: unknown): RoutesConfig {
+    const routes = structuredClone(validateRoutes(value));
+    atomicWrite(join(this.dataDir, "routes.json"), jsonText(routes));
+    this.routes = routes;
+    return this.getRoutes();
+  }
+
+  setUpstreams(value: unknown): ReturnType<BridgeStore["getMaskedUpstreams"]> {
+    const upstreams = validateUpstreams(value, this.upstreams);
+    atomicWrite(join(this.dataDir, "upstreams.json"), jsonText(upstreams));
+    this.upstreams = upstreams;
+    return this.getMaskedUpstreams();
+  }
+
+  watch(): void {
+    if (this.watcher) return;
+    mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
+    this.watcher = watch(this.dataDir, { persistent: false }, (_event, file) => {
+      if (file === "routes.json" || file === "upstreams.json" || file === null) {
+        try { this.reload(file ?? undefined); } catch { /* Keep the last valid configuration. */ }
+      }
+    });
+    this.watcher.on("error", () => this.close());
+  }
+
+  close(): void {
+    this.watcher?.close();
+    this.watcher = undefined;
+  }
+
+  private reload(file?: string): void {
+    if (!file || file === "routes.json") {
+      try {
+        this.routes = validateRoutes(JSON.parse(readFileSync(join(this.dataDir, "routes.json"), "utf8")));
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+      }
+    }
+    if (!file || file === "upstreams.json") {
+      try {
+        this.upstreams = validateUpstreams(JSON.parse(readFileSync(join(this.dataDir, "upstreams.json"), "utf8")));
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+      }
+    }
+  }
+}

@@ -1,0 +1,365 @@
+/**
+ * Core protocol, routing, sanitization, topology, and inspection contracts for Mirage (agy-mirage).
+ * Zero Electron / UI dependencies — strictly pure Node ESM + TypeScript.
+ */
+
+export type UpstreamProtocol = "openai" | "openai-responses" | "anthropic" | "google-native";
+
+export interface SanitizerFlags {
+  /** Strip nullable / propertyOrdering / $schema, lowercase JSON Schema types, fix missing properties/items */
+  sanitizeSchema: boolean;
+  /** Split inline <think>...</think> tags emitted in content into thought: true parts */
+  extractInlineThinkTags: boolean;
+  /** Normalize consecutive same-role messages and strip empty assistant ghosts */
+  normalizeRoleSequence: boolean;
+  /** Clamp requested maxOutputTokens to maxOutputTokensCap */
+  maxOutputTokensCap?: number;
+  /** Retry without stream_options if upstream rejects include_usage with HTTP 400 */
+  adaptiveStreamOptions: boolean;
+  /** If upstream does not support vision, replace inlineData images with safe text placeholders */
+  downgradeImagesToText: boolean;
+  /** Salvage truncated/dirty streaming tool_calls arguments JSON */
+  salvageMalformedToolJson: boolean;
+  /** Automatically inject Anthropic prompt cache breakpoints (auto-downgrades on 400) */
+  autoPromptCaching: boolean;
+  /**
+   * How to handle historical thought: true parts on OpenAI-compatible upstreams:
+   * - "auto" (default): pass back aggregated `reasoning_content` when thought parts exist (and "" when tool_calls exist in thinking mode) — required by DeepSeek/Kimi/MiniMax multi-turn tool calling
+   * - "always": always include `reasoning_content` on assistant turns with tool_calls
+   * - "strip": strip historical thought parts (for strict legacy OpenAI endpoints that reject reasoning_content)
+   */
+  preserveReasoningContent: "auto" | "always" | "strip";
+  /** Omit sampling params known to conflict with certain reasoning endpoints */
+  omitParams?: Array<"temperature" | "top_p" | "stop">;
+}
+
+export const DEFAULT_SANITIZER_FLAGS: SanitizerFlags = {
+  sanitizeSchema: true,
+  extractInlineThinkTags: true,
+  normalizeRoleSequence: true,
+  adaptiveStreamOptions: true,
+  downgradeImagesToText: false,
+  salvageMalformedToolJson: true,
+  autoPromptCaching: true,
+  preserveReasoningContent: "auto",
+};
+
+export interface UpstreamProfile {
+  id: string;
+  name: string;
+  protocol: UpstreamProtocol;
+  baseUrl: string;
+  /** Stored securely in local vault; NEVER serialized unmasked to inspector/admin responses */
+  apiKey: string;
+  /** Optional default upstream model ID if not overridden by route target */
+  defaultModel?: string;
+  /** Optional custom headers to inject on outbound requests */
+  customHeaders?: Record<string, string>;
+  /** Anthropic version header override (default: 2023-06-01) */
+  anthropicVersion?: string;
+  /** First-byte timeout in ms before triggering failover (default: 30000) */
+  ttfbTimeoutMs?: number;
+  sanitizer: SanitizerFlags;
+  enabled: boolean;
+}
+
+export type MaskedUpstreamProfile = Omit<UpstreamProfile, "apiKey"> & {
+  apiKeyMasked: string;
+  hasApiKey: boolean;
+};
+
+export interface RouteTarget {
+  upstreamId: string;
+  /** Upstream model ID to send to provider (falls back to upstream.defaultModel or slotId) */
+  model: string;
+  /** Optional per-target maxOutputTokens cap override */
+  maxOutputTokensCap?: number;
+}
+
+export type ThinkingEffort = "low" | "medium" | "high" | "xhigh" | "max";
+
+export interface EffortVariantSpec {
+  effort: ThinkingEffort;
+  label?: string;
+  thinkingLevel?: string;
+  thinkingBudget?: number;
+}
+
+export type AuxiliaryRoleKind = "executor" | "vision" | "frontend" | "custom";
+
+export interface AuxiliaryRole {
+  id: string;
+  kind: AuxiliaryRoleKind;
+  label?: string;
+  target: RouteTarget;
+  /** Keywords or file extensions for custom roles, or an override for frontend roles. Entries may be comma-separated. */
+  matchKeywords?: string[];
+  /** Image history to consider for vision roles. Defaults to the latest turn. */
+  visionScope?: "latest" | "any";
+  /** For vision roles: "route" hands the turn to the vision model; "relay" converts images to structured text and feeds back to primary orchestrator. */
+  visionMode?: "route" | "relay";
+}
+
+export interface SlotSynergyConfig {
+  enabled: boolean;
+  executorTarget?: RouteTarget;
+  visionTarget?: RouteTarget;
+  visionScope?: "latest" | "any";
+  auxiliaryRoles?: AuxiliaryRole[];
+}
+
+/**
+ * Dynamic Model Slot exposed to Antigravity (~/.gemini/config/config.json).
+ * Slots are NOT hardcoded — users and future topology presets can define any Slot[].
+ * Enforces language_server hard invariant: maxTokens >= 2 * maxOutputTokens.
+ */
+export interface ModelSlot {
+  slotId: string;
+  displayName: string;
+  /** "slot" = standard model slot; "orchestrator" = multi-model Orchestrator synergy entry */
+  kind?: "slot" | "orchestrator";
+  maxTokens: number;
+  maxOutputTokens: number;
+  supportsImages: boolean;
+  supportsThinking?: boolean;
+  thinkingBudget?: number;
+  thinkingLevel?: string;
+  /** Optional virtual variants expanded into models.list[] (e.g. slot@effort-low). */
+  effortVariants?: EffortVariantSpec[];
+  /** Primary target + ordered failover chain (tried sequentially on 429/5xx/TTFB timeout before first chunk) */
+  targets: RouteTarget[];
+  synergy?: SlotSynergyConfig;
+  /** Reserved extension point for future Local Capability Topology (e.g. vision-sidecar, hybrid-router) */
+  topologyId?: string;
+}
+
+export interface RoutesConfig {
+  version: 1;
+  defaultSlotId: string;
+  slots: ModelSlot[];
+}
+
+export interface UpstreamsConfig {
+  version: 1;
+  upstreams: UpstreamProfile[];
+}
+
+// ---------------------------------------------------------------------------
+// Google GenAI v1beta wire types (subset relevant to Antigravity Desktop/CLI)
+// ---------------------------------------------------------------------------
+
+export interface GenAIInlineData {
+  mimeType: string;
+  data: string;
+}
+
+export interface GenAIFileData {
+  mimeType?: string;
+  fileUri: string;
+}
+
+export interface GenAIFunctionCall {
+  id?: string;
+  name: string;
+  args?: Record<string, unknown>;
+}
+
+export interface GenAIFunctionResponse {
+  id?: string;
+  name: string;
+  response: unknown;
+  parts?: GenAIPart[];
+}
+
+export interface GenAIPart {
+  text?: string;
+  thought?: boolean;
+  thoughtSignature?: string;
+  inlineData?: GenAIInlineData;
+  fileData?: GenAIFileData;
+  functionCall?: GenAIFunctionCall;
+  functionResponse?: GenAIFunctionResponse;
+}
+
+export interface GenAIContent {
+  role?: "user" | "model" | "system" | string;
+  parts: GenAIPart[];
+}
+
+export interface GenAIFunctionDeclaration {
+  name: string;
+  description?: string;
+  parameters?: Record<string, unknown>;
+}
+
+export interface GenAITool {
+  functionDeclarations?: GenAIFunctionDeclaration[];
+}
+
+export interface GenAIGenerationConfig {
+  maxOutputTokens?: number;
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  stopSequences?: string[];
+  thinkingConfig?: {
+    thinkingBudget?: number;
+    thinkingLevel?: string;
+    includeThoughts?: boolean;
+  };
+}
+
+export interface GenAIRequestBody {
+  systemInstruction?: { parts?: GenAIPart[] };
+  system_instruction?: { parts?: GenAIPart[] };
+  contents?: GenAIContent[];
+  tools?: GenAITool[];
+  generationConfig?: GenAIGenerationConfig;
+  [key: string]: unknown;
+}
+
+export interface GenAIUsageMetadata {
+  promptTokenCount: number;
+  candidatesTokenCount: number;
+  totalTokenCount: number;
+  cachedContentTokenCount?: number;
+}
+
+export interface GenAIStreamFrame {
+  candidates?: Array<{
+    content?: {
+      role: "model";
+      parts: GenAIPart[];
+    };
+    finishReason?: "STOP" | "MAX_TOKENS" | "SAFETY" | "OTHER" | string;
+    index: number;
+  }>;
+  usageMetadata?: GenAIUsageMetadata;
+  error?: {
+    code: number;
+    message: string;
+    status?: string;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Sanitizer Audit & Live Inspector
+// ---------------------------------------------------------------------------
+
+export interface SanitizerAuditEvent {
+  rule:
+    | "schema_cleanup"
+    | "schema_int64_coerced"
+    | "thinking_effort_mapped"
+    | "role_normalized"
+    | "tool_id_mapped"
+    | "max_tokens_clamped"
+    | "stream_options_downgraded"
+    | "think_tag_extracted"
+    | "tool_json_salvaged"
+    | "image_downgraded"
+    | "google_bearer_stripped"
+    | "synergy_routed"
+    | "failover_triggered"
+    | "transient_retry"
+    | "circuit_breaker_skipped"
+    | "prompt_cache_injected"
+    | "prompt_cache_downgraded"
+    | "vision_relayed";
+  detail: string;
+  count?: number;
+}
+
+export interface InspectorRecord {
+  id: string;
+  timestamp: string;
+  slotId: string;
+  upstreamId: string;
+  upstreamName: string;
+  protocol: UpstreamProtocol;
+  targetModel: string;
+  isStream: boolean;
+  statusCode: number;
+  ttfbMs?: number;
+  totalMs: number;
+  hasImages: boolean;
+  imageCount: number;
+  toolCount: number;
+  usage?: GenAIUsageMetadata;
+  sanitizations: SanitizerAuditEvent[];
+  failoverAttempts: Array<{
+    upstreamId: string;
+    model: string;
+    statusCode?: number;
+    error: string;
+  }>;
+  errorMessage?: string;
+  /** Redacted & size-capped summary for Live Inspector */
+  inboundSummary?: Record<string, unknown>;
+  outboundSummary?: Record<string, unknown>;
+}
+
+// ---------------------------------------------------------------------------
+// Local Capability Topology Extension Interface (MVP = DirectSlotPipeline)
+// ---------------------------------------------------------------------------
+
+export interface TopologyContext {
+  requestId: string;
+  slotId: string;
+  /** Parsed virtual effort suffix from modelId (e.g. "deepseek-flash@effort-high" -> "high"). */
+  effort?: ThinkingEffort;
+  isStream: boolean;
+  body: GenAIRequestBody;
+  slot?: ModelSlot;
+  signal: AbortSignal;
+  audits: SanitizerAuditEvent[];
+}
+
+export interface ResolvedExecutionPlan {
+  targets: Array<{
+    upstream: UpstreamProfile;
+    model: string;
+    maxOutputTokensCap?: number;
+  }>;
+  transformedBody: GenAIRequestBody;
+}
+
+/**
+ * Extension point for future Local Capability Topology (e.g. Vision-to-Text Sidecar,
+ * Planner+Executor split, Cost/Health-aware multi-provider graphs).
+ */
+export interface TopologyPipeline {
+  readonly id: string;
+  readonly name: string;
+  resolve(
+    ctx: TopologyContext,
+    getUpstream: (id: string) => UpstreamProfile | undefined,
+  ): Promise<ResolvedExecutionPlan>;
+}
+
+// ---------------------------------------------------------------------------
+// Config Takeover & Coexistence
+// ---------------------------------------------------------------------------
+
+export type TakeoverStatus = "unmanaged" | "bridged" | "external_drift" | "missing";
+
+export interface ConfigBackupEntry {
+  filename: string;
+  path: string;
+  createdAt: string;
+  sha256: string;
+  isBaseline: boolean;
+}
+
+export interface TakeoverStateReport {
+  status: TakeoverStatus;
+  configPath: string;
+  configExists: boolean;
+  currentSha256?: string;
+  currentGatewayUrl?: string;
+  currentWireProtocol?: string;
+  bridgeUrl: string;
+  ccSwitchDetected: boolean;
+  ccSwitchAgyMode?: string;
+  backups: ConfigBackupEntry[];
+}
