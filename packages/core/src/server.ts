@@ -10,6 +10,8 @@ import { ConfigTakeoverManager } from "./config/takeover.js";
 import { object } from "./config/atomic.js";
 import { InspectorRingBuffer, summarizeGenAIRequest } from "./inspector/ring-buffer.js";
 import { UsageStatsStore, type StatsPeriod } from "./inspector/usage-stats.js";
+import { CapabilityStore } from "./inspector/capabilities.js";
+import { ErrorLogStore } from "./inspector/error-log.js";
 import { fetchUpstreamModels } from "./router/models-discovery.js";
 import { applyCcSwitchImport, previewCcSwitchProviders } from "./router/cc-switch-import.js";
 import {
@@ -208,6 +210,8 @@ export function createMirageServer(options: MirageServerOptions = {}) {
   const store = new BridgeStore({ dataDir: options.dataDir });
   const inspector = new InspectorRingBuffer();
   const usageStats = new UsageStatsStore(store.dataDir);
+  const capabilities = new CapabilityStore(store.dataDir);
+  const errorLogs = new ErrorLogStore(store.dataDir);
   const takeover = new ConfigTakeoverManager({
     dataDir: store.dataDir, configPath: options.configPath,
     ccSwitchLiveStatePath: options.ccSwitchLiveStatePath, bridgeUrl: "http://" + HOST + ":" + port,
@@ -319,6 +323,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         };
         inspector.push(record);
         usageStats.record(record);
+        errorLogs.recordIfNotable(record);
       }
     }
   }
@@ -449,6 +454,26 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         return json(res, 200, await fetchUpstreamModels({ protocol, baseUrl, apiKey, customHeaders: headers, anthropicVersion, networkMode }, signal));
       }
       case "GET /admin/inspector": return json(res, 200, inspector.list());
+      case "GET /admin/capabilities": return json(res, 200, { records: capabilities.list() });
+      case "PUT /admin/capabilities": {
+        const body = object(await readBody(req));
+        if (typeof body.upstreamId !== "string" || typeof body.model !== "string" || !body.upstreamId.trim() || !body.model.trim()) {
+          throw new Error("Invalid capability override input");
+        }
+        const saved = capabilities.setManualOverride({
+          upstreamId: body.upstreamId,
+          model: body.model,
+          ...(typeof body.supportsImages === "boolean" ? { supportsImages: body.supportsImages } : {}),
+          ...(typeof body.supportsTools === "boolean" ? { supportsTools: body.supportsTools } : {}),
+          ...(typeof body.supportsThinking === "boolean" ? { supportsThinking: body.supportsThinking } : {}),
+        });
+        return json(res, 200, saved);
+      }
+      case "GET /admin/error-logs": return json(res, 200, { entries: errorLogs.list() });
+      case "DELETE /admin/error-logs":
+        errorLogs.clear();
+        res.writeHead(204).end();
+        return;
       case "GET /admin/stats": {
         const raw = url.searchParams.get("period") ?? "day";
         const period: StatsPeriod = raw === "week" || raw === "month" || raw === "year" ? raw : "day";
@@ -514,19 +539,48 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           : await pipeline.resolve(ctx, id => store.getUpstream(id));
         const started = performance.now();
         const attempts: InspectorRecord["failoverAttempts"] = [];
-        const result = await executeWithFailover(ctx, plan, { attempts, maxTransientRetries: 0, onFirstChunk() {}, async writeSse() {} });
+        let attemptedTarget = plan.targets[0];
+        const result = await executeWithFailover(ctx, plan, {
+          attempts, maxTransientRetries: 0,
+          onAttempt(target) { attemptedTarget = target; },
+          onFirstChunk() {}, async writeSse() {},
+        });
+        const totalMs = Math.round(performance.now() - started);
         const frame = result.response as GenAIStreamFrame | undefined;
         const parts = frame?.candidates?.flatMap(candidate => candidate.content?.parts ?? []) ?? [];
         const firstText = parts.find(part => !part.thought && typeof part.text === "string" && part.text.trim())?.text;
+        const thoughtChars = parts.filter(p => p.thought && typeof p.text === "string").reduce((n, p) => n + (p.text?.length ?? 0), 0);
+        const toolCallSupported = parts.some(part => Boolean(part.functionCall));
+        const thinkingDetected = parts.some(part => part.thought === true);
+        const cacheInjected = ctx.audits.some(a => a.rule === "prompt_cache_injected");
+        const cacheDowngraded = ctx.audits.some(a => a.rule === "prompt_cache_downgraded");
+        const supportsPromptCache = Boolean((result.usage?.cachedContentTokenCount ?? 0) > 0 || (cacheInjected && !cacheDowngraded));
+        const respectsThinkingBudget = thinkingDetected ? thoughtChars <= 4500 : undefined;
+        let persistedCapability;
+        if (attemptedTarget) {
+          persistedCapability = capabilities.recordProbe({
+            upstreamId: attemptedTarget.upstream.id,
+            model: attemptedTarget.model,
+            supportsImages: isMultimodal,
+            supportsTools: toolCallSupported,
+            supportsThinking: thinkingDetected,
+            respectsThinkingBudget,
+            supportsPromptCache,
+            latencyMs: totalMs,
+          });
+        }
         return json(res, 200, {
           ok: true,
-          totalMs: Math.round(performance.now() - started),
+          totalMs,
           attempts,
           capabilities: {
             visionAccepted: isMultimodal,
-            toolCallSupported: parts.some(part => Boolean(part.functionCall)),
-            thinkingDetected: parts.some(part => part.thought === true),
+            toolCallSupported,
+            thinkingDetected,
+            respectsThinkingBudget,
+            supportsPromptCache,
           },
+          persistedCapability,
           replyPreview: firstText?.trim().slice(0, 160).trimEnd() ?? "",
           usage: result.usage,
           sanitizations: ctx.audits,

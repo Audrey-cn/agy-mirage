@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import {ArrowDown, ArrowUp, Brain, Image, Plus, Shield, SlidersHorizontal, Trash2, X, Zap} from 'lucide-react';
-import type {Effort, ProbeResult, Routes, Slot, Takeover, Upstream} from '../api/client';
+import type {Effort, ModelCapabilityRecord, ProbeResult, Routes, Slot, Takeover, Upstream} from '../api/client';
 import {fill, useI18n} from '../i18n.js';
 import {lookupModelDefaults} from '../model-defaults';
 import {PROVIDER_PRESETS} from '../presets';
@@ -15,12 +15,14 @@ const LABELS={
 // takeover* props are unused here (App.tsx owns that UI now) but stay optional so the current App call still type-checks.
 export interface Props {
  routes:Routes;upstreams:Upstream[];save:(r:Routes)=>Promise<void>;
+ capabilities?:ModelCapabilityRecord[];
+ onSaveCapabilityOverride?:(payload:{upstreamId:string;model:string;supportsImages?:boolean;supportsThinking?:boolean})=>Promise<void>;
  probe?:(id:string)=>Promise<string>;
  onProbe?:(slotId:string,live:boolean)=>Promise<ProbeResult>;
  takeover?:Takeover|null;takeoverPreview?:{before:unknown;after:unknown}|null;
  onApplyTakeover?:()=>void;onRestoreTakeover?:(source:string)=>void;onLoadTakeoverPreview?:()=>void;
 }
-export default function RoutingMatrix({routes,upstreams,save,probe,onProbe}:Props) {
+export default function RoutingMatrix({routes,upstreams,capabilities=[],onSaveCapabilityOverride,save,probe,onProbe}:Props) {
  const {t,lang}=useI18n();
  const L=LABELS[lang];
  const [draft,setDraft]=useState<Slot|null>(null);
@@ -28,14 +30,16 @@ export default function RoutingMatrix({routes,upstreams,save,probe,onProbe}:Prop
  const [originModel,setOriginModel]=useState('');
  const [tab,setTab]=useState<'basic'|'caps'>('basic');
  const [manual,setManual]=useState(false);
+ const [capsTouched,setCapsTouched]=useState(false);
  const [test,setTest]=useState<{slotId:string;loading?:boolean;result?:ProbeResult;error?:string}|null>(null);
- const open=(s?:Slot)=>{setOrigin(s?.slotId||'');setOriginModel(s?.targets[0]?.model||'');setManual(false);setDraft(s?{...s}:{slotId:'',displayName:'',maxTokens:65536,maxOutputTokens:8192,supportsImages:false,targets:[]});setTab('basic')};
+ const findCap=(upstreamId:string,modelId:string)=>{const clean=modelId.replace(/\[\d+[kKmM]\]$/,'').trim();return capabilities.find(c=>c.upstreamId===upstreamId&&c.model===clean)};
+ const open=(s?:Slot)=>{setOrigin(s?.slotId||'');setOriginModel(s?.targets[0]?.model||'');setManual(false);setCapsTouched(false);setDraft(s?{...s}:{slotId:'',displayName:'',maxTokens:65536,maxOutputTokens:8192,supportsImages:false,targets:[]});setTab('basic')};
  const uniqueId=(model:string)=>{const base=model.trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||`model-${Date.now()}`;const taken=new Set(routes.slots.filter(s=>s.slotId!==origin).map(s=>s.slotId));let id=base,n=2;while(taken.has(id))id=`${base}-${n++}`;return id};
- const commit=(s:Slot)=>{const model=s.targets[0]?.model||'';const slotId=origin&&originModel===model?origin:uniqueId(model);const slot={...s,slotId};return save({...routes,defaultSlotId:routes.defaultSlotId===origin?slotId:(routes.defaultSlotId||slotId),slots:origin?routes.slots.map(x=>x.slotId===origin?slot:x):[...routes.slots,slot]})};
+ const commit=(s:Slot)=>{const model=s.targets[0]?.model||'';const upstreamId=s.targets[0]?.upstreamId||'';const slotId=origin&&originModel===model?origin:uniqueId(model);const slot={...s,slotId};if(capsTouched&&upstreamId&&model&&onSaveCapabilityOverride){void onSaveCapabilityOverride({upstreamId,model,supportsImages:s.supportsImages,supportsThinking:Boolean(s.supportsThinking)})}return save({...routes,defaultSlotId:routes.defaultSlotId===origin?slotId:(routes.defaultSlotId||slotId),slots:origin?routes.slots.map(x=>x.slotId===origin?slot:x):[...routes.slots,slot]})};
  const remove=(s:Slot)=>{const slots=routes.slots.filter(x=>x.slotId!==s.slotId);void save({...routes,slots,defaultSlotId:routes.defaultSlotId===s.slotId?(slots[0]?.slotId||''):routes.defaultSlotId});setDraft(null)};
  const runTest=async(s:Slot)=>{setTest({slotId:s.slotId,loading:true});try{setTest({slotId:s.slotId,result:onProbe?await onProbe(s.slotId,true):{ok:true,totalMs:0,attempts:[],replyPreview:probe?await probe(s.slotId):''}})}catch(e){setTest({slotId:s.slotId,error:String(e)})}};
  const setPrimary=(s:Slot,upstreamId:string)=>{if(!upstreamId)return s;const target=s.targets.find(x=>x.upstreamId===upstreamId)||{upstreamId,model:''};return {...s,targets:[target,...s.targets.filter(x=>x.upstreamId!==upstreamId)]}};
- const setModel=(model:string)=>{const d=lookupModelDefaults(model);setDraft({...draft!,displayName:model,maxTokens:d.maxTokens,maxOutputTokens:d.maxOutputTokens,targets:[{upstreamId:draft!.targets[0]?.upstreamId||'',model},...draft!.targets.slice(1)]})};
+ const setModel=(model:string)=>{const d=lookupModelDefaults(model);const upstreamId=draft!.targets[0]?.upstreamId||'';const cap=findCap(upstreamId,model);setDraft({...draft!,displayName:model,maxTokens:d.maxTokens,maxOutputTokens:d.maxOutputTokens,supportsImages:cap?cap.supportsImages:d.supportsImages,supportsThinking:cap?cap.supportsThinking:d.supportsThinking,targets:[{upstreamId,model},...draft!.targets.slice(1)]})};
  const move=(s:Slot,i:number,d:number)=>{const a=[...s.targets];[a[i],a[i+d]]=[a[i+d]!,a[i]!];return {...s,targets:a}};
  const upstreamOptions=(current:string)=><>{!upstreams.some(u=>u.id===current)&&<option value={current}>{current||t.routing.chooseUpstream}</option>}{upstreams.map(u=><option key={u.id} value={u.id}>{u.name}{u.enabled?'':t.routing.disabled}</option>)}</>;
  // Enrolled models under this provider come first, followed by defaultModel, routed models, and preset suggestions.
@@ -72,8 +76,10 @@ export default function RoutingMatrix({routes,upstreams,save,probe,onProbe}:Prop
      <label className="full">{t.routing.displayNameHint}<input value={draft.displayName} onChange={e=>setDraft({...draft,displayName:e.target.value})}/></label>
     </div>:<>
     <div className="cap-row">
-     <label className="switch-line"><span><strong>{t.routing.supportsImages}</strong></span><button type="button" role="switch" aria-checked={draft.supportsImages} aria-label={t.routing.supportsImages} className={'pill-switch '+(draft.supportsImages?'on':'')} onClick={()=>setDraft({...draft,supportsImages:!draft.supportsImages})}/></label>
-     <label className="switch-line"><span><strong>{t.routing.supportsThinking}</strong></span><button type="button" role="switch" aria-checked={!!draft.supportsThinking} aria-label={t.routing.supportsThinking} className={'pill-switch '+(draft.supportsThinking?'on':'')} onClick={()=>setDraft({...draft,supportsThinking:!draft.supportsThinking})}/></label>
+     {(()=>{const cap=findCap(draft.targets[0]?.upstreamId||'',model);const badge=(val:boolean)=>{if(capsTouched||cap?.source==='manual')return <span className="mini-tag">{lang==='zh'?'手动覆盖':'Manual'}</span>;if(cap)return <span className={'mini-tag '+(val?'green':'')}>{val?(lang==='zh'?'实测支持':'Verified'):(lang==='zh'?'实测不支持':'Not detected')}</span>;return <span className="mini-tag">{lang==='zh'?'预设推测':'Preset'}</span>};return <>
+     <label className="switch-line"><span><strong>{t.routing.supportsImages}</strong> {badge(draft.supportsImages)}</span><button type="button" role="switch" aria-checked={draft.supportsImages} aria-label={t.routing.supportsImages} className={'pill-switch '+(draft.supportsImages?'on':'')} onClick={()=>{setCapsTouched(true);setDraft({...draft,supportsImages:!draft.supportsImages})}}/></label>
+     <label className="switch-line"><span><strong>{t.routing.supportsThinking}</strong> {badge(!!draft.supportsThinking)}{cap?.respectsThinkingBudget===false&&<span className="mini-tag amber" style={{marginLeft:4}}>{lang==='zh'?'忽略预算':'Ignores budget'}</span>}</span><button type="button" role="switch" aria-checked={!!draft.supportsThinking} aria-label={t.routing.supportsThinking} className={'pill-switch '+(draft.supportsThinking?'on':'')} onClick={()=>{setCapsTouched(true);setDraft({...draft,supportsThinking:!draft.supportsThinking})}}/></label>
+     </>})()}
     </div>
     <details className="disclosure" open={!matched}><summary>{t.routing.advanced}</summary><div className="form-grid"><label>{t.routing.contextTokens}<input type="number" value={draft.maxTokens} onChange={e=>setDraft({...draft,maxTokens:Math.max(+e.target.value,2*draft.maxOutputTokens)})}/></label><label>{t.routing.maxOutput}<input type="number" value={draft.maxOutputTokens} onChange={e=>setDraft({...draft,maxOutputTokens:+e.target.value,maxTokens:Math.max(draft.maxTokens,2*+e.target.value)})}/></label></div></details>
     <div className="efforts"><span>{t.routing.efforts}</span>{efforts.map(e=><button key={e} className={'chip '+(draft.effortVariants?.some(v=>v.effort===e)?'active':'')} onClick={()=>setDraft({...draft,effortVariants:draft.effortVariants?.some(v=>v.effort===e)?draft.effortVariants.filter(v=>v.effort!==e):[...(draft.effortVariants||[]),{effort:e}]})}>@{t.routing.effort[e]}</button>)}</div>

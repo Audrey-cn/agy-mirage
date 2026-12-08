@@ -10,5 +10,7 @@ export * from "./router/cc-switch-import.js";
 export * from "./router/smart-import.js";
 export * from "./inspector/ring-buffer.js";
 export * from "./inspector/usage-stats.js";
+export * from "./inspector/capabilities.js";
+export * from "./inspector/error-log.js";
 export * from "./config/takeover.js";
 export * from "./server.js";
