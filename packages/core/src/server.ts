@@ -12,6 +12,9 @@ import {
   buildGroundedRequestBody, buildGroundingMetadata, extractSearchQuery,
   hasWebSearchTool, resolveGeminiSearchUpstream, runExternalSearchCascade,
 } from "./capabilities/web-search.js";
+import {
+  buildUrlContextBody, extractUrlsFromLatestUserTurn, fetchUrlContexts, hasUrlContextTool, stripUrlContextTool,
+} from "./capabilities/url-context.js";
 import { ConfigTakeoverManager } from "./config/takeover.js";
 import { object } from "./config/atomic.js";
 import { InspectorRingBuffer, summarizeGenAIRequest } from "./inspector/ring-buffer.js";
@@ -409,6 +412,24 @@ export function createMirageServer(options: MirageServerOptions = {}) {
             detail: `Web search via ${searchOut.provider} (${searchOut.results.length} results, ${searchOut.elapsedMs}ms) + synthesized groundingMetadata`,
             count: searchOut.results.length,
           });
+        }
+      }
+
+      // ── Capability Sidecar 2b: URL Context Reader (SSRF-safe, Zero-Key) ──
+      if (!ctx.countTokens && !primaryIsGoogle && hasUrlContextTool(plan.transformedBody)) {
+        const urls = extractUrlsFromLatestUserTurn(plan.transformedBody, 3);
+        if (urls.length) {
+          const pages = await fetchUrlContexts(urls, signal);
+          plan.transformedBody = buildUrlContextBody(plan.transformedBody, pages);
+          if (pages.length) {
+            ctx.audits.push({
+              rule: "url_context_fetched",
+              detail: `Fetched ${pages.length}/${urls.length} URL(s) for urlContext`,
+              count: pages.length,
+            });
+          }
+        } else {
+          plan.transformedBody = stripUrlContextTool(plan.transformedBody);
         }
       }
 

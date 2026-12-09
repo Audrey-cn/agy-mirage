@@ -15,6 +15,7 @@ export * from "./inspector/error-log.js";
 export * from "./inspector/diagnostics.js";
 export * from "./capabilities/sidecars-store.js";
 export * from "./capabilities/web-search.js";
+export * from "./capabilities/url-context.js";
 export * from "./capabilities/image-sidecar.js";
 export * from "./config/takeover.js";
 export * from "./server.js";

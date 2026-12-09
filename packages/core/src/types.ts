@@ -322,7 +322,8 @@ export interface SanitizerAuditEvent {
     | "attachment_downgraded"
     | "pdf_document_mapped"
     | "tool_config_mapped"
-    | "structured_output_mapped";
+    | "structured_output_mapped"
+    | "url_context_fetched";
   detail: string;
   count?: number;
 }

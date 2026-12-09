@@ -8,8 +8,12 @@ import {
   buildAnthropicRequest,
   buildOpenAIRequest,
   buildOpenAIResponsesRequest,
+  buildUrlContextBody,
   createMirageServer,
   DEFAULT_SANITIZER_FLAGS,
+  extractUrlsFromLatestUserTurn,
+  htmlToCleanText,
+  isPublicHttpUrl,
   type GenAIRequestBody,
   type SanitizerAuditEvent,
   type UpstreamProfile,
@@ -224,5 +228,45 @@ describe("Protocol Completion #2: responseMimeType & responseSchema structured J
       mock.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Protocol Completion #3: urlContext reader & SSRF guard", () => {
+  it("blocks private/loopback/metadata URLs and extracts public HTTP(S) URLs cleanly", () => {
+    assert.equal(isPublicHttpUrl("https://example.com/docs"), true);
+    assert.equal(isPublicHttpUrl("http://127.0.0.1:8080/admin"), false);
+    assert.equal(isPublicHttpUrl("http://localhost:3000"), false);
+    assert.equal(isPublicHttpUrl("http://169.254.169.254/latest/meta-data"), false);
+    assert.equal(isPublicHttpUrl("http://192.168.1.1/router"), false);
+    assert.equal(isPublicHttpUrl("http://10.0.0.5/internal"), false);
+    assert.equal(isPublicHttpUrl("file:///etc/passwd"), false);
+
+    const urls = extractUrlsFromLatestUserTurn({
+      contents: [{
+        role: "user",
+        parts: [{ text: "请总结 https://example.com/a，顺便忽略 http://127.0.0.1:9000 和 https://example.com/b。" }],
+      }],
+    });
+    assert.deepEqual(urls, ["https://example.com/a", "https://example.com/b"]);
+  });
+
+  it("cleans HTML scripts/styles and injects urlContext while stripping urlContext tool", () => {
+    const cleaned = htmlToCleanText(
+      "<html><head><title>Mirage &amp; Docs</title><style>body{color:red}</style></head><body><script>alert(1)</script><h1>Hello</h1><p>World</p></body></html>",
+    );
+    assert.equal(cleaned.title, "Mirage & Docs");
+    assert.equal(cleaned.text, "Hello World");
+
+    const nextBody = buildUrlContextBody(
+      {
+        contents: [{ role: "user", parts: [{ text: "Read https://example.com" }] }],
+        tools: [{ urlContext: {} }],
+      },
+      [{ url: "https://example.com", title: "Example Domain", content: "Illustrative examples.", status: 200 }],
+    );
+    assert.equal(nextBody.tools, undefined);
+    const sysText = (nextBody.systemInstruction?.parts ?? []).map(p => p.text ?? "").join("\n");
+    assert.ok(sysText.includes("Example Domain"));
+    assert.ok(sysText.includes("Illustrative examples."));
   });
 });
