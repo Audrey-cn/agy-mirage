@@ -20,7 +20,7 @@ export interface DiagnosticAction {
     | "navigate";
   labelZh: string;
   labelEn: string;
-  page?: "upstreams" | "routing" | "orchestrator" | "inspector" | "settings";
+  page?: "upstreams" | "routing" | "orchestrator" | "capabilities" | "inspector" | "settings";
   upstreamId?: string;
   networkMode?: "direct" | "system-proxy";
 }
@@ -254,7 +254,7 @@ export async function runGlobalDiagnostics(deps: {
         ? "Zero-key Bing CN RSS fallback active; configure Tavily or Gemini for higher precision."
         : "Automatic web search grounding is ready for non-Gemini slots.",
       ...(eff.search.activeTier === "off" || eff.search.activeTier === "bing-rss"
-        ? { action: { kind: "navigate" as const, page: "routing" as const, labelZh: "能力增强设置 →", labelEn: "Capability Settings →" } }
+        ? { action: { kind: "navigate" as const, page: "capabilities" as const, labelZh: "能力增强设置 →", labelEn: "Capability Settings →" } }
         : {}),
     });
     items.push({
@@ -270,7 +270,7 @@ export async function runGlobalDiagnostics(deps: {
         ? `Ready via ${eff.image.resolvedUpstreamName} (${eff.image.resolvedModel}).`
         : "No image upstream configured; image requests gracefully soft-degrade without errors.",
       ...(!eff.image.ready
-        ? { action: { kind: "navigate" as const, page: "routing" as const, labelZh: "去绑定生图 →", labelEn: "Configure Image →" } }
+        ? { action: { kind: "navigate" as const, page: "capabilities" as const, labelZh: "去绑定生图 →", labelEn: "Configure Image →" } }
         : {}),
     });
   }
