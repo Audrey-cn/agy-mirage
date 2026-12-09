@@ -262,15 +262,24 @@ function attachExternalLinkHandler(win: BrowserWindow): void {
   });
 }
 
+// Pre-rendered Zero-G Horizon monochrome template PNGs (18x18 @1x, 36x36 @2x).
+// Electron's nativeImage does NOT decode data:image/svg+xml on macOS, so real PNG buffers are required.
+const TRAY_PNG_1X = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAYAAABWzo5XAAABJUlEQVR42q3UP0oDURAG8N9uIgi2WkhKq2ARbUwavYCdF/AG9p5CsPEQgpWHSBcEK1OKWqhgYSFiXJtZeWw26wYcGPb9mW/mmzczyz9J1uK+E+sZCuQJbtYmSN7yjCRaHZMC6zjENl7wjgEusIqbcF40MTnAQxgVeMIOzmP/jG4EzeqYZFjDfQA+QwvcYRdXOG5Kt0x1P4BfCaNyvWeJx/uIb1HRtJIrf5U7D6NJjaNJ3OUtWuc30iau8Rp6HWfq2HQqaRb4jv0GHmN/i8togbfEZq70Kc0jjJN0ZpVHH4fNHLZcDBIHU5xiiK3QYZxNE4eD1EeGURL9JBptkXTDppy9UcqqhzP0K4C8ommAfmB6TfOXtfwj1F52m6Z7QTN32/TTUvIDykVLQARRwo4AAAAASUVORK5CYII=",
+  "base64",
+);
+const TRAY_PNG_2X = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAACd0lEQVR42u2Xv2sUURDHP7sXIpfYKKaKaWITsBDOkEIQJK0RbCOBNIr/hFhIGouUFmolWKRJZ2MKESwCQY3apRSJpEuVkLvbu7X5Phhe9uftbhpvYHiPt/P7zZuZhTGMoRoEF6gn1DoUNmJQyyhBSmNgkMMXphnVquCx9TYWun3gIcAq8BA4Af7WeTtW0DKwCXwUburMd/idMToCVioG5JwxV4Fto8THbeCaaJd01gfOtN/3Il0pMS8D3423fa12HwM/gDbQacogF97XEtrNiJD79kY87+u+slDrrJQNvGT2cSiaHnBdvI+AZ8DtOl74hNZ142Wcg45mPcPBVEVFYd4ozANHN69oTJrIDusyqDtCdLumWEZFc6OItwBfzWsrIjsQDwWjWroyt4FDk7Rp+eOu5lA8QRN90z3RNVNXopRk7mu/VldFzjNqI8EI37iNpo3BvBbXLH95VzfQ2apoJsteVUC5tjFIeKX3gBuK0G/gc8JraplCWsmgQMIiI3gJmAPuyqD7wDeNFA+ADzL8C/AH2DOOTJiIjpwvANPAY2BHws4yKnbk0eyId3rUOSwwDFPAc2AXOE5QXuZsV7KmvGkz88rsaPkUeGKaoYMT4CfwSVd1DJxKwSXginiWgVteZBDPW00NmeOsM25GY0Ns6k0MHAAvgIUS0V4Qz4Eny40mM2m57Mr8HeDIy4Ee8EqJ7L+wVgr6PXJOMnqe7CPpPNeOnIAtEZ6aya7j0YWUm6OscR3JtDq2khq9S+IV051fqg854qBiQXUK25LtJsvU6dEpvAks1vCrlFdKFqUrsx6GCXnV1F9s4REoLJknVeb0i9Azhv8M/gG+6vR/YUq2RAAAAABJRU5ErkJggg==",
+  "base64",
+);
+
 function createTrayIcon(): Electron.NativeImage {
-  // Zero-G Horizon 18x18 monochrome template icon (levitating orb + horizon arc)
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.9">
-    <circle cx="12" cy="9.2" r="4.1" fill="black"/>
-    <circle cx="17.8" cy="6.2" r="1.4" fill="black" stroke="none"/>
-    <path d="M3.8 17.6C8.2 13.8 15.8 13.8 20.2 17.6" stroke-linecap="round"/>
-  </svg>`;
-  const img = nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`);
-  img.setTemplateImage(true);
+  const img = nativeImage.createEmpty();
+  img.addRepresentation({ scaleFactor: 1, width: 18, height: 18, buffer: TRAY_PNG_1X });
+  img.addRepresentation({ scaleFactor: 2, width: 36, height: 36, buffer: TRAY_PNG_2X });
+  if (process.platform === "darwin") {
+    img.setTemplateImage(true);
+  }
   return img;
 }
 
