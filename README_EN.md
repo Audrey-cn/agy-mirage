@@ -116,6 +116,8 @@ For local API access alone, skip the Antigravity bridge. Open Clients and copy t
 
 Open Settings → About and choose Check for updates. Mirage checks stable GitHub releases on demand and verifies the size and SHA-256 of the download. Starting with 0.3.5, macOS installs in a writable /Applications or ~/Applications folder using default launch settings offer Install and restart or Later. Let active requests finish before the brief gateway restart. If the new app exits before startup completes, Mirage attempts to restore the previous version. Versions through 0.3.2, Windows, Linux and unsupported install locations still require manual installation.
 
+Mirage retries a release check up to twice after a connection interruption, timeout or temporary GitHub outage. Rate limits, certificate errors and missing files have separate messages. The local data folder retains one `last-update-issue.json` with the time, app version, error codes and recovery status of the most recent check that encountered an error.
+
 If your build lacks the update button, use the [latest release](https://github.com/Audrey-cn/agy-mirage/releases/latest). The checksum manifest and installer share a release channel. Review the operating system’s signing prompts as well.
 
 ## Local development

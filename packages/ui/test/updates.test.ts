@@ -1,5 +1,5 @@
 import {expect, it, vi, afterEach} from 'vitest';
-import {checksum, installer, newer, downloadRelease} from '../../../apps/desktop/src/updates';
+import {checksum, installer, newer, downloadRelease, inspectRelease} from '../../../apps/desktop/src/updates';
 import {createHash} from 'node:crypto';
 import {mkdtemp, readFile, readdir, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -68,4 +68,57 @@ it.each([false,true])('uses inactivity instead of total download time (stalled=%
     vi.useRealTimers();
     await rm(dir,{recursive:true,force:true});
   }
+});
+
+it('recovers the first check after a connection reset and temporary 502', async()=>{
+  vi.useFakeTimers();
+  try {
+    const report=vi.fn();
+    const fetch=vi.fn()
+      .mockRejectedValueOnce(new TypeError('fetch failed',{cause:{code:'ECONNRESET',message:'not for logs'}}))
+      .mockResolvedValueOnce(new Response('',{status:502}))
+      .mockResolvedValueOnce(Response.json({tag_name:'v0.3.6',assets:[]}));
+    vi.stubGlobal('fetch',fetch);
+    const check=inspectRelease('0.3.6','darwin','x64',false,report);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await check).toMatchObject({latest:'0.3.6',available:false});
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(report).toHaveBeenCalledWith({codes:['ECONNRESET','HTTP_502'],recovered:true});
+  } finally {vi.useRealTimers();}
+});
+
+it('caps timeouts at three attempts and reports failure without claiming the app is current',async()=>{
+  vi.useFakeTimers();
+  try {
+    const fetch=vi.fn().mockRejectedValue(new DOMException('time limit','TimeoutError'));
+    vi.stubGlobal('fetch',fetch);
+    const report=vi.fn();
+    const result=expect(inspectRelease('0.3.5','darwin','x64',false,report)).rejects.toMatchObject({kind:'timeout'});
+    await vi.advanceTimersByTimeAsync(2000);
+    await result;
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(report).toHaveBeenCalledWith({codes:['TIMEOUT','TIMEOUT','TIMEOUT'],recovered:false});
+  } finally {vi.useRealTimers();}
+});
+
+it.each([
+  [429,{},'limit'],[403,{'x-ratelimit-remaining':'0'},'limit'],
+  [403,{},'http'],[503,{'retry-after':'10'},'service'],[404,{},'http'],
+] as const)('does not retry HTTP %s when the server refuses or defers the check',async(status,headers,kind)=>{
+  const fetch=vi.fn().mockResolvedValue(new Response('',{status,headers}));
+  vi.stubGlobal('fetch',fetch);
+  await expect(inspectRelease('0.3.5','darwin','x64')).rejects.toMatchObject({kind});
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('does not bypass certificate errors or retry incomplete release metadata',async()=>{
+  const fetch=vi.fn()
+    .mockRejectedValueOnce(new TypeError('fetch failed',{cause:{code:'CERT_HAS_EXPIRED'}}))
+    .mockResolvedValueOnce(Response.json({tag_name:'v0.3.6',assets:[]}))
+    .mockResolvedValueOnce(Response.json({tag_name:'v0.3.6',assets:null}));
+  vi.stubGlobal('fetch',fetch);
+  await expect(inspectRelease('0.3.5','darwin','x64')).rejects.toMatchObject({kind:'tls'});
+  await expect(inspectRelease('0.3.5','darwin','x64')).rejects.toMatchObject({code:'INCOMPLETE_RELEASE'});
+  await expect(inspectRelease('0.3.5','darwin','x64')).rejects.toMatchObject({code:'INVALID_RELEASE'});
+  expect(fetch).toHaveBeenCalledTimes(3);
 });

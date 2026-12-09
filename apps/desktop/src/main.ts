@@ -1,5 +1,5 @@
 import {launchSwap, markReady, stageUpdate, updateArg, writableBundle} from './mac-update.js';
-import { inspectRelease, downloadRelease, type VerifiedDownload } from './updates.js';
+import { inspectRelease, downloadRelease, UpdateCheckError, type CheckTrace, type VerifiedDownload } from './updates.js';
 import { app, screen, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -519,6 +519,14 @@ function setupTray(): void {
   });
 }
 
+// Keep one bounded, credential-free diagnostic, including recoveries after a retry.
+function recordUpdateIssue(trace: CheckTrace): void {
+  try {
+    const entry = {time:new Date().toISOString(),version:app.getVersion(),...trace};
+    writeFileSync(join(DATA_DIR, "last-update-issue.json"), JSON.stringify(entry)+"\n", {mode:0o600});
+  } catch { /* Diagnostics must not prevent an update. */ }
+}
+
 function setupIpc(): void {
   let downloading = false;
   let pending: VerifiedDownload | undefined;
@@ -530,21 +538,29 @@ function setupIpc(): void {
   ipcMain.handle("mirage:version", () => app.getVersion());
   ipcMain.handle("mirage:check-update", async event => {
     if (event.sender !== deckWindow?.webContents) throw Error("Invalid sender");
-    const {latest,available} = await inspectRelease(app.getVersion(),process.platform,process.arch,!process.env.APPIMAGE);
-    return {latest,available,ready:available && pending?.version===latest};
+    try {
+      const {latest,available} = await inspectRelease(app.getVersion(),process.platform,process.arch,!process.env.APPIMAGE,recordUpdateIssue);
+      return {latest,available,ready:available && pending?.version===latest};
+    } catch (error) {
+      if (error instanceof UpdateCheckError) return {error:error.kind};
+      throw error;
+    }
   });
   ipcMain.handle("mirage:download-update", async (event, version:string) => {
     if (event.sender !== deckWindow?.webContents || downloading || installing) throw Error("Update unavailable");
     downloading = true;
     try {
       pending = undefined;
-      const verified = await downloadRelease(app.getVersion(),version,app.getPath("downloads"));
+      const verified = await downloadRelease(app.getVersion(),version,app.getPath("downloads"),recordUpdateIssue);
       if (await installTarget()) {
         pending = verified;
         return "ready";
       }
       shell.showItemInFolder(verified.file);
       return "saved";
+    } catch (error) {
+      if (error instanceof UpdateCheckError) return {error:error.kind};
+      throw error;
     } finally { downloading = false; }
   });
   ipcMain.handle("mirage:install-update", async (event, version:string) => {

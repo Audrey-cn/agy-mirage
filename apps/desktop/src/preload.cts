@@ -9,8 +9,8 @@ export interface DesktopPrefs {
 export interface MirageDesktopBridge {
   platform: NodeJS.Platform;
   version():Promise<string>;
-  checkUpdate():Promise<{latest:string; available:boolean;ready?:boolean}>;
-  downloadUpdate(version:string):Promise<'ready'|'saved'>;
+  checkUpdate():Promise<{latest:string; available:boolean;ready?:boolean}|{error:string}>;
+  downloadUpdate(version:string):Promise<'ready'|'saved'|{error:string}>;
   installUpdate(version:string):Promise<'ready'|'busy'|'installing'|'installFailed'>;
   getConnection(): Promise<{ baseUrl: string; adminToken: string; port: number; mode: "deck" | "tray" }>;
   showTray(): Promise<void>;

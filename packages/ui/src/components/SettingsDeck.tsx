@@ -38,6 +38,18 @@ export default function SettingsDeck({
   const desktop = typeof window === 'undefined' ? undefined : window.mirageDesktop;
   const [version,setVersion] = useState('');
   const [update,setUpdate] = useState<{latest:string;available:boolean}>();
+  const [failure,setFailure] = useState('check');
+  const failureMessages:Record<string,string> = {
+    check:L('无法检查更新，请重试。','Unable to check for updates. Try again.'),
+    network:L('无法连接 GitHub，请检查网络后重试。','Cannot reach GitHub. Check your connection and retry.'),
+    timeout:L('连接 GitHub 超时，请稍后重试。','GitHub timed out. Try again later.'),
+    service:L('GitHub 服务暂时不可用，请稍后重试。','GitHub is temporarily unavailable. Try again later.'),
+    limit:L('GitHub 已限制请求频率，请稍后再检查。','GitHub rate limit reached. Check again later.'),
+    http:L('GitHub 未返回正式版信息，请稍后重试。','GitHub did not return a release. Try again later.'),
+    metadata:L('正式版信息或安装文件不完整，请稍后再检查。','Release details or files are incomplete. Check again later.'),
+    tls:L('无法验证 GitHub 的安全连接，请检查系统时间与网络设置。','Cannot verify the GitHub connection. Check the system clock and network settings.'),
+    download:L('下载或校验未完成，请重新检查更新。','Download or verification failed. Check for updates again.'),
+  };
   const [phase,setPhase] = useState<'idle'|'checking'|'downloading'|'saved'|'failed'|'ready'|'busy'|'installing'|'installFailed'>('idle');
   useEffect(()=>{ void desktop?.version?.().then(setVersion).catch(()=>setPhase('failed')); },[desktop]);
   const busyUpdate = phase==='checking' || phase==='downloading' || phase==='installing';
@@ -45,20 +57,28 @@ export default function SettingsDeck({
   async function checkUpdate() {
     setPhase('checking');
     setUpdate(undefined);
-    try { const info=await desktop!.checkUpdate!(); setUpdate(info); setPhase(info.ready?'ready':'idle'); }
-    catch { setPhase('failed'); }
+    try {
+      const info=await desktop!.checkUpdate!();
+      if ('error' in info) { setFailure(info.error); setPhase('failed'); return; }
+      setUpdate(info);
+      setPhase(info.ready?'ready':'idle');
+    } catch { setFailure('check'); setPhase('failed'); }
   }
   async function getUpdate() {
     if (!update?.available) return;
     try {
       if (!canInstall) {
         setPhase('downloading');
-        if (await desktop!.downloadUpdate!(update.latest) !== 'ready') { setPhase('saved'); return; }
+        const result=await desktop!.downloadUpdate!(update.latest);
+        if (typeof result==='object') {
+          setFailure(result.error); setUpdate(undefined); setPhase('failed'); return;
+        }
+        if (result!=='ready') { setPhase('saved'); return; }
       }
       setPhase('installing');
       setPhase(await desktop!.installUpdate!(update.latest));
     }
-    catch { setUpdate(undefined); setPhase('failed'); }
+    catch { setFailure('download'); setUpdate(undefined); setPhase('failed'); }
   }
   const [tab, setTab] = useState<SettingsTab>(takeover?.configInvalid ? 'backups' : 'engine');
   useEffect(()=>{if(backupRequest){setTab('backups');onBackupsOpened?.()}},[backupRequest,onBackupsOpened]);
@@ -392,7 +412,7 @@ export default function SettingsDeck({
                 )}
               </div>
               <span className="update-status" role={phase==='failed' || phase==='installFailed'?'alert':'status'}>
-                {phase==='failed' ? L('更新检查、下载或校验失败。请检查网络后重试。','Update check, download or verification failed. Check your network and retry.')
+                {phase==='failed' ? (failureMessages[failure] ?? failureMessages.check)
                   : phase==='ready' ? L('已校验','Verified')+' v'+update?.latest
                   : phase==='busy' ? L('网关仍有请求，请在完成后重试安装。','Gateway requests are active. Retry after they finish.')
                   : phase==='installing' ? L('准备安装','Preparing')+' v'+update?.latest+'…'

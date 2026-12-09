@@ -24,20 +24,79 @@ export function installer(version:string,platform:string,arch:string,deb=false) 
   throw Error('Platform unavailable');
 }
 
-export async function inspectRelease(current:string, platform:string, arch:string, deb=false) {
+export class UpdateCheckError extends Error {
+  constructor(readonly kind:'network'|'timeout'|'service'|'limit'|'http'|'metadata'|'tls',
+              readonly code:string, readonly retry=false) {
+    super('Update check: '+code);
+  }
+}
+
+const transient = new Set(['ECONNRESET','ECONNREFUSED','EPIPE','EAI_AGAIN','ENOTFOUND','ENETUNREACH',
+  'EHOSTUNREACH','ETIMEDOUT','UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT']);
+
+function checkFailure(error:unknown) {
+  if(error instanceof UpdateCheckError) return error;
+  if(error instanceof SyntaxError) return new UpdateCheckError('metadata','INVALID_JSON');
+  if(error instanceof Error && error.name==='TimeoutError') return new UpdateCheckError('timeout','TIMEOUT',true);
+  const cause=(error as {cause?:{code?:unknown}})?.cause?.code;
+  if(typeof cause==='string' && transient.has(cause))
+    return new UpdateCheckError(cause.includes('TIME')?'timeout':'network',cause,true);
+  if(typeof cause==='string' && /CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY/.test(cause))
+    return new UpdateCheckError('tls','TLS_VERIFY');
+  return new UpdateCheckError('network','FETCH_FAILED');
+}
+
+async function fetchRelease(current:string) {
   const r=await fetch('https://api.github.com/repos/'+repo+'/releases/latest',{
-    headers:{Accept:'application/vnd.github+json','User-Agent':'Mirage-Desktop/'+current},
-    signal:AbortSignal.timeout(15000),redirect:'error'
+    headers:{Accept:'application/vnd.github+json','User-Agent':'Mirage-Desktop/'+current,'Cache-Control':'no-cache'},
+    signal:AbortSignal.timeout(6500),redirect:'error'
   });
-  if(!r.ok) throw Error('Release unavailable');
+  if(!r.ok) {
+    const code='HTTP_'+r.status;
+    const limited=r.status===429 || (r.status===403 && (r.headers.get('x-ratelimit-remaining')==='0' || r.headers.has('retry-after')));
+    const temporary=[408,500,502,503,504].includes(r.status);
+    void r.body?.cancel().catch(()=>{});
+    if(limited) throw new UpdateCheckError('limit',code);
+    throw new UpdateCheckError(temporary?'service':'http',code,temporary && !r.headers.has('retry-after'));
+  }
   const release=await r.json() as Release;
-  if(release.draft || release.prerelease || !release.tag_name.startsWith('v')) throw Error('Not stable');
-  const latest=release.tag_name.slice(1);
-  const available=newer(latest,current);
-  const name=installer(latest,platform,arch,deb);
-  const asset=release.assets.find(a=>a.name===name);
-  if(available && (!asset || !release.assets.some(a=>a.name==='SHA256SUMS.txt'))) throw Error('Incomplete release');
-  return {latest,available,asset};
+  if(!release || release.draft || release.prerelease || typeof release.tag_name!=='string' ||
+      !release.tag_name.startsWith('v') || !stable.test(release.tag_name.slice(1)) ||
+      !Array.isArray(release.assets) || !release.assets.every(a=>typeof a?.name==='string'))
+    throw new UpdateCheckError('metadata','INVALID_RELEASE');
+  return release;
+}
+
+export type CheckTrace = {codes:string[]; recovered:boolean};
+export async function inspectRelease(current:string, platform:string, arch:string, deb=false,
+                                     report?:(trace:CheckTrace)=>void) {
+  const codes:string[]=[];
+  const delays=[450,1200];
+  for(let attempt=0;;attempt++) {
+    let release:Release;
+    try { release=await fetchRelease(current); }
+    catch (error) {
+      const failure=checkFailure(error);
+      codes.push(failure.code);
+      const delay=delays[attempt];
+      if(!failure.retry || delay===undefined) {
+        report?.({codes,recovered:false});
+        throw failure;
+      }
+      await new Promise(resolve=>setTimeout(resolve,delay));
+      continue;
+    }
+    const latest=release.tag_name.slice(1);
+    const available=newer(latest,current);
+    const name=installer(latest,platform,arch,deb);
+    const asset=release.assets.find(a=>a.name===name);
+    if(available && (!asset || !release.assets.some(a=>a.name==='SHA256SUMS.txt'))) {
+      report?.({codes:[...codes,'INCOMPLETE_RELEASE'],recovered:false});
+      throw new UpdateCheckError('metadata','INCOMPLETE_RELEASE');
+    }
+    if(codes.length) report?.({codes,recovered:true});
+    return {latest,available,asset};
+  }
 }
 
 export function checksum(sums:string,asset:Asset) {
@@ -51,9 +110,9 @@ export function checksum(sums:string,asset:Asset) {
 
 export type VerifiedDownload={file:string;version:string;digest:string};
 
-export async function downloadRelease(current:string, requested:string, downloads:string) {
+export async function downloadRelease(current:string, requested:string, downloads:string, report?:(trace:CheckTrace)=>void) {
   // Resolve again in the main process. The renderer cannot supply a URL or path.
-  const {latest,available,asset}=await inspectRelease(current,process.platform,process.arch,!process.env.APPIMAGE);
+  const {latest,available,asset}=await inspectRelease(current,process.platform,process.arch,!process.env.APPIMAGE,report);
   if(!available || requested!==latest || !asset || !Number.isSafeInteger(asset.size) ||
      asset.size<1 || asset.size>600*1024*1024) throw Error('Invalid update');
   const base='https://github.com/'+repo+'/releases/download/v'+latest+'/';
