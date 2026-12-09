@@ -80,3 +80,83 @@ export function resolveFastTierTarget(
   if (!model) return undefined;
   return { upstream, model };
 }
+
+export type SubagentRole = "browser" | "research" | "image-generator";
+
+export interface SubagentRoleMatch {
+  role: SubagentRole;
+  detail: string;
+}
+
+/**
+ * Deterministically detects built-in Antigravity subagents from their immutable
+ * tool declaration fingerprints without ever false-matching the main agent or `self` subagent.
+ */
+export function detectSubagentRole(body: GenAIRequestBody): SubagentRoleMatch | undefined {
+  const toolNames = new Set<string>();
+  for (const tool of body.tools ?? []) {
+    for (const fn of tool.functionDeclarations ?? []) {
+      if (fn.name) toolNames.add(fn.name);
+    }
+  }
+  if (toolNames.size === 0) return undefined;
+
+  // 1. Browser subagent: uniquely owns `webview_browser`
+  if (toolNames.has("webview_browser")) {
+    return { role: "browser", detail: "Antigravity browser subagent (webview_browser)" };
+  }
+
+  // 2. Image-generator subagent: uniquely owns `generate_image` + `send_message` without `call_mcp_tool`
+  if (toolNames.has("generate_image") && toolNames.has("send_message") && !toolNames.has("call_mcp_tool")) {
+    return { role: "image-generator", detail: "Antigravity image-generator subagent (generate_image)" };
+  }
+
+  // 3. Research subagent: read-only sandbox with `send_message` + read/search tools,
+  //    strictly NO write tools and NO `invoke_subagent`
+  const hasWriteOrOrchestrate =
+    toolNames.has("write_file") ||
+    toolNames.has("edit_file") ||
+    toolNames.has("invoke_subagent") ||
+    toolNames.has("define_subagent");
+  const hasReadTools =
+    toolNames.has("read_file") ||
+    toolNames.has("run_command") ||
+    toolNames.has("search_web");
+  if (toolNames.has("send_message") && hasReadTools && !hasWriteOrOrchestrate) {
+    return { role: "research", detail: "Antigravity research subagent (read-only sandbox)" };
+  }
+
+  return undefined;
+}
+
+export function resolveSubagentTarget(
+  role: "browser" | "research",
+  config: CapabilitySidecarsConfig,
+  upstreams: UpstreamProfile[],
+): { upstream: UpstreamProfile; model: string } | undefined {
+  const target = config.subagents?.[role];
+  if (!target || target.mode !== "custom" || !target.upstreamId) return undefined;
+  const upstream = upstreams.find(u => u.id === target.upstreamId && u.enabled && Boolean(u.apiKey));
+  if (!upstream) return undefined;
+  const model = target.model || upstream.defaultModel || upstream.enabledModels?.[0];
+  if (!model) return undefined;
+  return { upstream, model };
+}
+
+const IMAGE_SUBAGENT_FAILFAST_HINT =
+  "[Mirage Gateway Note] Built-in `generate_image` is unavailable in custom gateway mode (`no image generation models available`). Do NOT waste retries calling `generate_image`; immediately send a brief message back to the parent agent telling it to call the MCP tool `mirage_generate_image` on server `mirage-image` directly.";
+
+export function injectImageSubagentFailFastHint(body: GenAIRequestBody): GenAIRequestBody {
+  const existing = body.systemInstruction ?? body.system_instruction;
+  const existingParts = existing?.parts ?? [];
+  if (existingParts.some(p => typeof p.text === "string" && p.text.includes("[Mirage Gateway Note]"))) {
+    return body;
+  }
+  const nextSystem = {
+    ...existing,
+    parts: [...existingParts, { text: IMAGE_SUBAGENT_FAILFAST_HINT }],
+  };
+  return body.system_instruction && !body.systemInstruction
+    ? { ...body, system_instruction: nextSystem }
+    : { ...body, systemInstruction: nextSystem };
+}

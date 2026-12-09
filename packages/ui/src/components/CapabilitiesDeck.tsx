@@ -117,6 +117,12 @@ export default function CapabilitiesDeck({
   const [fastMode, setFastMode] = useState(state?.fast?.mode ?? 'off');
   const [fastUpstreamId, setFastUpstreamId] = useState(state?.fast?.upstreamId ?? '');
   const [fastModel, setFastModel] = useState(state?.fast?.model ?? '');
+  const [browserMode, setBrowserMode] = useState(state?.subagents?.browser?.mode ?? 'off');
+  const [browserUpstreamId, setBrowserUpstreamId] = useState(state?.subagents?.browser?.upstreamId ?? '');
+  const [browserModel, setBrowserModel] = useState(state?.subagents?.browser?.model ?? '');
+  const [researchMode, setResearchMode] = useState(state?.subagents?.research?.mode ?? 'off');
+  const [researchUpstreamId, setResearchUpstreamId] = useState(state?.subagents?.research?.upstreamId ?? '');
+  const [researchModel, setResearchModel] = useState(state?.subagents?.research?.model ?? '');
 
   const [saving, setSaving] = useState(false);
   const [mcpInstalled, setMcpInstalled] = useState(false);
@@ -168,6 +174,12 @@ export default function CapabilitiesDeck({
     setFastMode(state.fast?.mode ?? 'off');
     setFastUpstreamId(state.fast?.upstreamId ?? '');
     setFastModel(state.fast?.model ?? '');
+    setBrowserMode(state.subagents?.browser?.mode ?? 'off');
+    setBrowserUpstreamId(state.subagents?.browser?.upstreamId ?? '');
+    setBrowserModel(state.subagents?.browser?.model ?? '');
+    setResearchMode(state.subagents?.research?.mode ?? 'off');
+    setResearchUpstreamId(state.subagents?.research?.upstreamId ?? '');
+    setResearchModel(state.subagents?.research?.model ?? '');
   }, [state]);
 
   useEffect(() => {
@@ -212,6 +224,18 @@ export default function CapabilitiesDeck({
           mode: fastMode,
           upstreamId: fastMode === 'custom' ? fastUpstreamId : undefined,
           model: fastModel || undefined,
+        },
+        subagents: {
+          browser: {
+            mode: browserMode,
+            upstreamId: browserMode === 'custom' ? browserUpstreamId : undefined,
+            model: browserModel || undefined,
+          },
+          research: {
+            mode: researchMode,
+            upstreamId: researchMode === 'custom' ? researchUpstreamId : undefined,
+            model: researchModel || undefined,
+          },
         },
       });
     } finally {
@@ -807,57 +831,162 @@ export default function CapabilitiesDeck({
         )}
       </section>
 
-      {/* ── 5. Fast-Tier Lightweight Background Task Routing ── */}
+      {/* ── 5. Subagent & Fast-Tier Brain Routing ── */}
+      {(() => {
+        const activeSubCount = [eff?.subagents?.browser?.ready, eff?.subagents?.research?.ready, eff?.fast?.ready].filter(Boolean).length;
+        const browserEffectiveModel = browserModel || enabledUpstreams.find(u => u.id === browserUpstreamId)?.defaultModel || '';
+        const browserCap = capabilities.find(c => c.upstreamId === browserUpstreamId && (!browserEffectiveModel || c.model === browserEffectiveModel));
+        const browserLikelyTextOnly = browserMode === 'custom' && Boolean(browserUpstreamId) && (
+          browserCap?.supportsImages === false ||
+          (!browserCap && /deepseek-(chat|reasoner|v3|v4|r1)|qwen.*coder/i.test(browserEffectiveModel))
+        );
+        return (
       <section className="cap-accordion">
         <div className="cap-accordion-head" onClick={() => toggle('fast')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('fast'); }}>
           <div className="cap-icon-box"><Zap size={16} /></div>
           <div className="cap-head-text">
-            <strong>{zh ? '轻量后台任务快速通道（Fast Tier）' : 'Fast-Tier Background Task Routing'}</strong>
-            <small>{zh ? '起对话标题、/compact 压缩等无工具轻量任务自动走廉价高速模型，绝不误伤正常写代码' : 'Offloads title generation & compaction to a fast cheap model without touching coding turns'}</small>
+            <strong>{zh ? '子代理与后台大脑分流（Subagent & Fast Tier）' : 'Subagent & Fast-Tier Brain Routing'}</strong>
+            <small>{zh ? '保留原生 Harness，按需为 browser（视觉）/ research（长上下文）/ 后台轻量任务分配专属大脑' : 'Preserves native harness while routing browser, research, and background turns to dedicated brains'}</small>
           </div>
-          <span className={'mini-tag ' + (eff?.fast?.ready ? 'green' : '')}>
-            {eff?.fast?.ready ? eff.fast.activeLabel : (zh ? '未启用（跟随主脑）' : 'Off (Uses Primary)')}
+          <span className={'mini-tag ' + (activeSubCount > 0 ? 'green' : '')}>
+            {activeSubCount > 0
+              ? (zh ? `已启用 ${activeSubCount} 项分流` : `${activeSubCount} Active`)
+              : (zh ? '未启用（均跟随主脑）' : 'Off (All Use Primary)')}
           </span>
           <ChevronDown size={15} className={'cap-chevron' + (openKey === 'fast' ? ' open' : '')} />
         </div>
 
         {openKey === 'fast' && (
           <div className="cap-accordion-body">
-            <div className="form-grid">
-              <label className={fastMode === 'custom' ? '' : 'full'}>
-                {zh ? '快速通道策略' : 'Fast Tier Mode'}
-                <select value={fastMode} onChange={e => setFastMode(e.target.value)}>
-                  <option value="off">{zh ? '关闭（所有请求均走主槽位）' : 'Off (All requests use primary)'}</option>
-                  <option value="custom">{zh ? '开启：指定高速廉价通道（出错自动回退主脑）' : 'Enabled: Custom fast provider (auto-fallback)'}</option>
-                </select>
-              </label>
-              {fastMode === 'custom' && (
-                <>
-                  <label>
-                    {zh ? '快速通道供应商' : 'Fast Provider'}
-                    <select value={fastUpstreamId} onChange={e => setFastUpstreamId(e.target.value)}>
-                      <option value="">{zh ? '请选择已启用的供应商' : 'Select provider'}</option>
-                      {enabledUpstreams.map(u => <option key={u.id} value={u.id}>{u.name} ({u.protocol})</option>)}
-                    </select>
-                  </label>
-                  <label className="full">
-                    {zh ? '快速模型 ID（留空则使用该供应商默认模型）' : 'Fast Model ID (optional)'}
-                    <input placeholder="mimo-v2.6-pro / deepseek-chat / gemini-2.5-flash" value={fastModel} onChange={e => setFastModel(e.target.value)} />
-                  </label>
-                </>
+            {/* Sub-panel A: Browser Subagent */}
+            <div className="cap-subpanel" style={{ marginBottom: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+                <div>
+                  <strong style={{ fontSize: 12.5 }}>{zh ? '浏览器子代理（browser）' : 'Browser Subagent (browser)'}</strong>
+                  <div className="muted" style={{ fontSize: 11 }}>{zh ? '识别 webview_browser 工具指纹，100% 保留原生浏览器窗格与人工接管，推荐绑定「快 + 原生视觉」模型' : 'Matches webview_browser fingerprint; keeps native webview pane — recommend fast Vision model'}</div>
+                </div>
+                <span className={'mini-tag ' + (eff?.subagents?.browser?.ready ? 'green' : '')}>
+                  {eff?.subagents?.browser?.ready ? eff.subagents.browser.activeLabel : (zh ? '视觉推荐' : 'Vision')}
+                </span>
+              </div>
+              <div className="form-grid">
+                <label className={browserMode === 'custom' ? '' : 'full'}>
+                  {zh ? '分流策略' : 'Routing Mode'}
+                  <select value={browserMode} onChange={e => setBrowserMode(e.target.value)}>
+                    <option value="off">{zh ? '跟随当前主模型（默认）' : 'Follow Primary Model (Default)'}</option>
+                    <option value="custom">{zh ? '指定专属视觉大脑（出错自动回退主脑）' : 'Dedicated Vision Brain (Auto-Fallback)'}</option>
+                  </select>
+                </label>
+                {browserMode === 'custom' && (
+                  <>
+                    <label>
+                      {zh ? '供应商' : 'Provider'}
+                      <select value={browserUpstreamId} onChange={e => setBrowserUpstreamId(e.target.value)}>
+                        <option value="">{zh ? '请选择已启用的供应商' : 'Select provider'}</option>
+                        {enabledUpstreams.map(u => <option key={u.id} value={u.id}>{u.name} ({u.protocol})</option>)}
+                      </select>
+                    </label>
+                    <label className="full">
+                      {zh ? '视觉模型 ID（留空则用该供应商默认模型）' : 'Vision Model ID (optional)'}
+                      <input placeholder="mimo-v2.6-pro / gemini-2.5-flash / gpt-4o" value={browserModel} onChange={e => setBrowserModel(e.target.value)} />
+                    </label>
+                  </>
+                )}
+              </div>
+              {browserLikelyTextOnly && (
+                <div className="drift-alert" style={{ marginTop: 8, marginBottom: 0 }}>
+                  <span>{zh ? '提示：浏览器子代理每轮都会传入高分辨率网页截图，当前所选模型可能不支持原生视觉，建议更换为支持看图的模型（如 MiMo / Gemini Flash / GPT-4o）。' : 'Heads up: browser subagent sends screenshots every turn, and the selected model may be text-only. Prefer a vision-capable model.'}</span>
+                </div>
               )}
             </div>
+
+            {/* Sub-panel B: Research Subagent */}
+            <div className="cap-subpanel" style={{ marginBottom: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+                <div>
+                  <strong style={{ fontSize: 12.5 }}>{zh ? '代码调研子代理（research）' : 'Research Subagent (research)'}</strong>
+                  <div className="muted" style={{ fontSize: 11 }}>{zh ? '仅匹配只读检索沙箱子代理（绝不误伤主代理和写代码子代理），推荐绑定「低价长上下文」模型省旗舰额度' : 'Matches read-only research subagents only (never coding turns) — recommend cheap long-context model'}</div>
+                </div>
+                <span className={'mini-tag ' + (eff?.subagents?.research?.ready ? 'green' : '')}>
+                  {eff?.subagents?.research?.ready ? eff.subagents.research.activeLabel : (zh ? '长上下文省额度' : 'Long Context')}
+                </span>
+              </div>
+              <div className="form-grid">
+                <label className={researchMode === 'custom' ? '' : 'full'}>
+                  {zh ? '分流策略' : 'Routing Mode'}
+                  <select value={researchMode} onChange={e => setResearchMode(e.target.value)}>
+                    <option value="off">{zh ? '跟随当前主模型（默认）' : 'Follow Primary Model (Default)'}</option>
+                    <option value="custom">{zh ? '指定专属调研大脑（出错自动回退主脑）' : 'Dedicated Research Brain (Auto-Fallback)'}</option>
+                  </select>
+                </label>
+                {researchMode === 'custom' && (
+                  <>
+                    <label>
+                      {zh ? '供应商' : 'Provider'}
+                      <select value={researchUpstreamId} onChange={e => setResearchUpstreamId(e.target.value)}>
+                        <option value="">{zh ? '请选择已启用的供应商' : 'Select provider'}</option>
+                        {enabledUpstreams.map(u => <option key={u.id} value={u.id}>{u.name} ({u.protocol})</option>)}
+                      </select>
+                    </label>
+                    <label className="full">
+                      {zh ? '调研模型 ID（留空则用该供应商默认模型）' : 'Research Model ID (optional)'}
+                      <input placeholder="deepseek-v4-1-flash-economy-261017 / mimo-v2.6-pro" value={researchModel} onChange={e => setResearchModel(e.target.value)} />
+                    </label>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Sub-panel C: Fast-Tier Background Tasks */}
+            <div className="cap-subpanel">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+                <div>
+                  <strong style={{ fontSize: 12.5 }}>{zh ? '后台轻量任务（Fast Tier）' : 'Background Utility Tasks (Fast Tier)'}</strong>
+                  <div className="muted" style={{ fontSize: 11 }}>{zh ? '起对话标题、/compact 压缩等无工具轻量请求自动分流至高速廉价通道' : 'Offloads title generation & compaction (no tools/images) to a fast cheap model'}</div>
+                </div>
+                <span className={'mini-tag ' + (eff?.fast?.ready ? 'green' : '')}>
+                  {eff?.fast?.ready ? eff.fast.activeLabel : (zh ? '标题 / 压缩' : 'Utility')}
+                </span>
+              </div>
+              <div className="form-grid">
+                <label className={fastMode === 'custom' ? '' : 'full'}>
+                  {zh ? '分流策略' : 'Fast Tier Mode'}
+                  <select value={fastMode} onChange={e => setFastMode(e.target.value)}>
+                    <option value="off">{zh ? '跟随当前主模型（默认）' : 'Follow Primary Model (Default)'}</option>
+                    <option value="custom">{zh ? '指定高速廉价通道（出错自动回退主脑）' : 'Custom Fast Provider (Auto-Fallback)'}</option>
+                  </select>
+                </label>
+                {fastMode === 'custom' && (
+                  <>
+                    <label>
+                      {zh ? '供应商' : 'Provider'}
+                      <select value={fastUpstreamId} onChange={e => setFastUpstreamId(e.target.value)}>
+                        <option value="">{zh ? '请选择已启用的供应商' : 'Select provider'}</option>
+                        {enabledUpstreams.map(u => <option key={u.id} value={u.id}>{u.name} ({u.protocol})</option>)}
+                      </select>
+                    </label>
+                    <label className="full">
+                      {zh ? '快速模型 ID（留空则使用该供应商默认模型）' : 'Fast Model ID (optional)'}
+                      <input placeholder="mimo-v2.6-pro / deepseek-chat / gemini-2.5-flash" value={fastModel} onChange={e => setFastModel(e.target.value)} />
+                    </label>
+                  </>
+                )}
+              </div>
+            </div>
+
             <div className="cap-footer-bar">
               <span className="muted" style={{ fontSize: 11.5 }}>
-                {zh ? '安全守则：仅对「无工具调用 + 无图片 + 命中标题/压缩/flash-lite 特征」的请求分流，编码与 Agent 任务 100% 保持走主脑。' : 'Strictly skips turns with tools or images so coding turns always stay on primary.'}
+                {zh ? '全程保留 Antigravity 原生子代理 Harness 与 Prompt Cache；修改后实时热生效，无需重启。' : 'Preserves native harness & Prompt Cache; changes hot-reload immediately.'}
               </span>
               <button type="button" className="primary-button" disabled={saving} onClick={() => void handleSaveSidecars()}>
-                {saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存快速通道' : 'Save Fast Tier')}
+                {saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存大脑分流设置' : 'Save Brain Routing')}
               </button>
             </div>
           </div>
         )}
       </section>
+        );
+      })()}
 
       {/* ── 6. Multimodal Attachments & Verified Model Capabilities ── */}
       <section className="cap-accordion">

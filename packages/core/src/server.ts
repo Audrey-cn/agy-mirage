@@ -13,7 +13,10 @@ import {
 } from "./adapters/inbound.js";
 import { CapabilitySidecarStore } from "./capabilities/sidecars-store.js";
 import { executeImageSidecar, isImageGenerationRequest } from "./capabilities/image-sidecar.js";
-import { detectFastTierTask, resolveFastTierTarget } from "./capabilities/fast-tier.js";
+import {
+  detectFastTierTask, detectSubagentRole, injectImageSubagentFailFastHint,
+  resolveFastTierTarget, resolveSubagentTarget,
+} from "./capabilities/fast-tier.js";
 import {
   getMirageMcpStatus, handleMcpRequest, injectMirageImageMcpHint, installMirageMcpConfig,
   resolveAntigravityMcpConfigPath, uninstallMirageMcpConfig,
@@ -461,18 +464,37 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         }
       }
 
-      // ── Capability Sidecar 2c: Fast-Tier Lightweight Background Task Routing ──
+      // ── Capability Sidecar 2c: Subagent Brain Routing & Fast-Tier Background Task Routing ──
       if (!stateless && !ctx.countTokens) {
-        const fastTarget = resolveFastTierTarget(sidecarCfg, store.getUpstreams().upstreams);
-        if (fastTarget) {
-          const isKnownSlot = Boolean(exactSlot);
-          const match = detectFastTierTask(model || slotId, plan.transformedBody, isKnownSlot);
-          if (match && (plan.targets[0]?.upstream.id !== fastTarget.upstream.id || plan.targets[0]?.model !== fastTarget.model)) {
-            plan.targets = [fastTarget, ...plan.targets];
+        const allUpstreams = store.getUpstreams().upstreams;
+        const subagentMatch = detectSubagentRole(plan.transformedBody);
+        if (subagentMatch?.role === "browser" || subagentMatch?.role === "research") {
+          const subTarget = resolveSubagentTarget(subagentMatch.role, sidecarCfg, allUpstreams);
+          if (subTarget && (plan.targets[0]?.upstream.id !== subTarget.upstream.id || plan.targets[0]?.model !== subTarget.model)) {
+            plan.targets = [subTarget, ...plan.targets];
             ctx.audits.push({
-              rule: "fast_tier_routed",
-              detail: `${match.detail} -> routed to Fast Tier ${fastTarget.upstream.name} (${fastTarget.model})`,
+              rule: "subagent_routed",
+              detail: `${subagentMatch.detail} -> routed to ${subTarget.upstream.name} (${subTarget.model})`,
             });
+          }
+        } else if (subagentMatch?.role === "image-generator" && sidecarCfg.image.mode !== "off") {
+          const mcpPath = resolveAntigravityMcpConfigPath(options.configPath);
+          const mcpUrl = `http://${HOST}:${listeningPort()}/mcp`;
+          if (getMirageMcpStatus(mcpPath, mcpUrl).installed) {
+            plan.transformedBody = injectImageSubagentFailFastHint(plan.transformedBody);
+          }
+        } else {
+          const fastTarget = resolveFastTierTarget(sidecarCfg, allUpstreams);
+          if (fastTarget) {
+            const isKnownSlot = Boolean(exactSlot);
+            const match = detectFastTierTask(model || slotId, plan.transformedBody, isKnownSlot);
+            if (match && (plan.targets[0]?.upstream.id !== fastTarget.upstream.id || plan.targets[0]?.model !== fastTarget.model)) {
+              plan.targets = [fastTarget, ...plan.targets];
+              ctx.audits.push({
+                rule: "fast_tier_routed",
+                detail: `${match.detail} -> routed to Fast Tier ${fastTarget.upstream.name} (${fastTarget.model})`,
+              });
+            }
           }
         }
       }

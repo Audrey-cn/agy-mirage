@@ -7,6 +7,12 @@ export type WebSearchMode = "auto" | "gemini" | "tavily" | "bocha" | "brave" | "
 export type ImageSidecarMode = "auto" | "custom" | "off";
 export type FastTierMode = "off" | "custom";
 
+export interface SubagentTargetConfig {
+  mode: FastTierMode;
+  upstreamId?: string;
+  model?: string;
+}
+
 export interface CapabilitySidecarsConfig {
   version: 1;
   search: {
@@ -29,6 +35,18 @@ export interface CapabilitySidecarsConfig {
     upstreamId?: string;
     model?: string;
   };
+  subagents?: {
+    browser?: SubagentTargetConfig;
+    research?: SubagentTargetConfig;
+  };
+}
+
+export interface EffectiveTargetStatus {
+  mode: FastTierMode;
+  ready: boolean;
+  activeLabel: string;
+  resolvedUpstreamName?: string;
+  resolvedModel?: string;
 }
 
 export interface EffectiveCapabilityStatus {
@@ -53,12 +71,10 @@ export interface EffectiveCapabilityStatus {
     resolvedUpstreamName?: string;
     resolvedModel?: string;
   };
-  fast: {
-    mode: FastTierMode;
-    ready: boolean;
-    activeLabel: string;
-    resolvedUpstreamName?: string;
-    resolvedModel?: string;
+  fast: EffectiveTargetStatus;
+  subagents: {
+    browser: EffectiveTargetStatus;
+    research: EffectiveTargetStatus;
   };
   attachments: {
     anthropicPdfNative: true;
@@ -90,6 +106,10 @@ export interface MaskedCapabilitySidecarsConfig {
     mode: FastTierMode;
     upstreamId?: string;
     model?: string;
+  };
+  subagents: {
+    browser: SubagentTargetConfig;
+    research: SubagentTargetConfig;
   };
   effective: EffectiveCapabilityStatus;
 }
@@ -296,6 +316,36 @@ export class CapabilitySidecarStore {
           resolvedModel: fModel,
         };
       })(),
+      subagents: {
+        browser: (() => {
+          const cfg = this.config.subagents?.browser;
+          const m = cfg?.mode ?? "off";
+          const u = m === "custom" && cfg?.upstreamId ? enabled.find(x => x.id === cfg.upstreamId) : undefined;
+          const mdl = u ? (cfg?.model || u.defaultModel || u.enabledModels?.[0]) : undefined;
+          const ready = m === "custom" && Boolean(u && mdl);
+          return {
+            mode: m,
+            ready,
+            activeLabel: ready ? `已启用 (${u!.name} · ${mdl})` : "未启用（跟随主脑）",
+            resolvedUpstreamName: u?.name,
+            resolvedModel: mdl,
+          };
+        })(),
+        research: (() => {
+          const cfg = this.config.subagents?.research;
+          const m = cfg?.mode ?? "off";
+          const u = m === "custom" && cfg?.upstreamId ? enabled.find(x => x.id === cfg.upstreamId) : undefined;
+          const mdl = u ? (cfg?.model || u.defaultModel || u.enabledModels?.[0]) : undefined;
+          const ready = m === "custom" && Boolean(u && mdl);
+          return {
+            mode: m,
+            ready,
+            activeLabel: ready ? `已启用 (${u!.name} · ${mdl})` : "未启用（跟随主脑）",
+            resolvedUpstreamName: u?.name,
+            resolvedModel: mdl,
+          };
+        })(),
+      },
       attachments: {
         anthropicPdfNative: true,
         openaiNonImageSafeDowngrade: true,
@@ -322,6 +372,18 @@ export class CapabilitySidecarStore {
       },
       image: { ...this.config.image },
       fast: { mode: this.config.fast?.mode ?? "off", upstreamId: this.config.fast?.upstreamId, model: this.config.fast?.model },
+      subagents: {
+        browser: {
+          mode: this.config.subagents?.browser?.mode ?? "off",
+          upstreamId: this.config.subagents?.browser?.upstreamId,
+          model: this.config.subagents?.browser?.model,
+        },
+        research: {
+          mode: this.config.subagents?.research?.mode ?? "off",
+          upstreamId: this.config.subagents?.research?.upstreamId,
+          model: this.config.subagents?.research?.model,
+        },
+      },
       effective: this.getEffectiveStatus(upstreams),
     };
   }
@@ -338,6 +400,19 @@ export class CapabilitySidecarStore {
     const searchRaw = obj.search !== undefined ? object(obj.search) : {};
     const imageRaw = obj.image !== undefined ? object(obj.image) : {};
     const fastRaw = obj.fast !== undefined ? object(obj.fast) : {};
+    const subagentsRaw = obj.subagents !== undefined ? object(obj.subagents) : {};
+    const browserRaw = subagentsRaw.browser !== undefined ? object(subagentsRaw.browser) : {};
+    const researchRaw = subagentsRaw.research !== undefined ? object(subagentsRaw.research) : {};
+    const parseSubTarget = (rawTarget: Record<string, unknown>, prevTarget?: SubagentTargetConfig): SubagentTargetConfig => {
+      const m = typeof rawTarget.mode === "string" && VALID_FAST_MODES.has(rawTarget.mode as FastTierMode)
+        ? (rawTarget.mode as FastTierMode)
+        : (prevTarget?.mode ?? "off");
+      return {
+        mode: m,
+        upstreamId: rawTarget.upstreamId === undefined ? prevTarget?.upstreamId : cleanStr(rawTarget.upstreamId),
+        model: rawTarget.model === undefined ? prevTarget?.model : cleanStr(rawTarget.model),
+      };
+    };
 
     const searchMode = typeof searchRaw.mode === "string" && VALID_SEARCH_MODES.has(searchRaw.mode as WebSearchMode)
       ? (searchRaw.mode as WebSearchMode)
@@ -393,6 +468,10 @@ export class CapabilitySidecarStore {
         mode: fastMode,
         upstreamId: fastRaw.upstreamId === undefined ? prev.fast?.upstreamId : cleanStr(fastRaw.upstreamId),
         model: fastRaw.model === undefined ? prev.fast?.model : cleanStr(fastRaw.model),
+      },
+      subagents: {
+        browser: parseSubTarget(browserRaw, prev.subagents?.browser),
+        research: parseSubTarget(researchRaw, prev.subagents?.research),
       },
     };
   }

@@ -1414,4 +1414,109 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
     // Idempotent across turns
     assert.equal(injectMirageImageMcpHint(once), once);
   });
+
+  it("detects browser/research/image-generator subagent fingerprints without false-matching main/self agents and routes end-to-end", async () => {
+    const { detectSubagentRole } = await import("../src/capabilities/fast-tier.js");
+    // 1. Fingerprint accuracy
+    assert.equal(detectSubagentRole({
+      tools: [{ functionDeclarations: [{ name: "webview_browser" }, { name: "read_file" }, { name: "send_message" }] }],
+    })?.role, "browser");
+    assert.equal(detectSubagentRole({
+      tools: [{ functionDeclarations: [{ name: "read_file" }, { name: "run_command" }, { name: "send_message" }] }],
+    })?.role, "research");
+    assert.equal(detectSubagentRole({
+      tools: [{ functionDeclarations: [{ name: "generate_image" }, { name: "send_message" }] }],
+    })?.role, "image-generator");
+    // Main agent & self subagent must NEVER match
+    assert.equal(detectSubagentRole({
+      tools: [{ functionDeclarations: [{ name: "read_file" }, { name: "write_file" }, { name: "edit_file" }, { name: "invoke_subagent" }] }],
+    }), undefined);
+    assert.equal(detectSubagentRole({
+      tools: [{ functionDeclarations: [{ name: "read_file" }, { name: "write_file" }, { name: "send_message" }] }],
+    }), undefined);
+
+    // 2. End-to-end gateway routing for browser & research subagents
+    const dir = mkdtempSync(join(tmpdir(), "mirage-subagent-"));
+    const hits: string[] = [];
+    const mock = createServer((req, res) => {
+      let raw = "";
+      req.on("data", c => { raw += String(c); });
+      req.on("end", () => {
+        const parsed = JSON.parse(raw) as { model?: string };
+        hits.push(parsed.model ?? "unknown");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          id: "chatcmpl-sub", object: "chat.completion", created: 1, model: parsed.model ?? "m",
+          choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+        }));
+      });
+    });
+    await new Promise<void>(r => mock.listen(0, "127.0.0.1", r));
+    const mockPort = (mock.address() as { port: number }).port;
+    const mirage = createMirageServer({ port: 0, dataDir: dir, adminToken: "tok" });
+
+    try {
+      await mirage.start();
+      const base = `http://127.0.0.1:${mirage.port}`;
+      const H = { Authorization: "Bearer tok", "Content-Type": "application/json" };
+      mirage.store.setUpstreams({
+        version: 1,
+        upstreams: [
+          { id: "u-main", name: "Main", protocol: "openai", baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "k1", enabled: true, sanitizer: { ...DEFAULT_SANITIZER_FLAGS } },
+          { id: "u-vis", name: "VisionFast", protocol: "openai", baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "k2", enabled: true, sanitizer: { ...DEFAULT_SANITIZER_FLAGS } },
+          { id: "u-eco", name: "EcoLong", protocol: "openai", baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "k3", enabled: true, sanitizer: { ...DEFAULT_SANITIZER_FLAGS } },
+        ],
+      });
+      mirage.store.setRoutes({
+        version: 1,
+        defaultSlotId: "main-slot",
+        slots: [{ slotId: "main-slot", displayName: "Main", maxTokens: 65536, maxOutputTokens: 8192, supportsImages: true, targets: [{ upstreamId: "u-main", model: "flagship-model" }] }],
+      });
+      await fetch(`${base}/admin/capability-sidecars`, {
+        method: "PUT", headers: H,
+        body: JSON.stringify({
+          version: 1,
+          subagents: {
+            browser: { mode: "custom", upstreamId: "u-vis", model: "vision-fast-model" },
+            research: { mode: "custom", upstreamId: "u-eco", model: "eco-research-model" },
+          },
+        }),
+      });
+
+      // Browser subagent turn -> vision-fast-model
+      await fetch(`${base}/v1beta/models/main-slot:generateContent`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "Click login" }] }],
+          tools: [{ functionDeclarations: [{ name: "webview_browser" }, { name: "send_message" }] }],
+        }),
+      });
+      // Research subagent turn -> eco-research-model
+      await fetch(`${base}/v1beta/models/main-slot:generateContent`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "Audit repo" }] }],
+          tools: [{ functionDeclarations: [{ name: "read_file" }, { name: "run_command" }, { name: "send_message" }] }],
+        }),
+      });
+      // Main agent turn -> stays on flagship-model
+      await fetch(`${base}/v1beta/models/main-slot:generateContent`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "Edit file" }] }],
+          tools: [{ functionDeclarations: [{ name: "read_file" }, { name: "write_file" }, { name: "invoke_subagent" }] }],
+        }),
+      });
+
+      assert.deepEqual(hits, ["vision-fast-model", "eco-research-model", "flagship-model"]);
+      const records = mirage.inspector.list();
+      assert.equal(records.filter(r => r.sanitizations.some(a => a.rule === "subagent_routed")).length, 2);
+    } finally {
+      await mirage.stop();
+      mock.closeAllConnections();
+      mock.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
