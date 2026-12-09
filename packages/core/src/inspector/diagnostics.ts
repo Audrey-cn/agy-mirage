@@ -78,7 +78,14 @@ export async function runGlobalDiagnostics(deps: {
   // ── 1. Environment & Takeover Health (0 Token, <10ms) ──
   try {
     const tk = deps.takeover.status();
-    if (tk.status === "external_drift") {
+    if (tk.configInvalid) {
+      items.push({
+        id: "env-invalid", category: "environment", severity: "error",
+        titleZh: "Antigravity 配置文件损坏", titleEn: "Invalid Antigravity configuration",
+        detailZh: "请修复 JSON 或恢复可用备份。", detailEn: "Repair the JSON or restore a backup.",
+        action: { kind: "navigate", page: "settings", labelZh: "查看备份", labelEn: "View backups" },
+      });
+    } else if (tk.status === "external_drift") {
       items.push({
         id: "env-drift",
         category: "environment",
@@ -109,10 +116,10 @@ export async function runGlobalDiagnostics(deps: {
         titleEn: tk.status === "bridged" ? "Antigravity bridge active" : "Local environment healthy",
         detailZh: tk.status === "bridged"
           ? `已桥接至 ${tk.bridgeUrl}，共有 ${tk.backups.length} 份安全快照。`
-          : "当前未接管（保持官方原生），本地网关随时可用于多端转发。",
+          : tk.gatewayEnabled ? "已配置第三方网关，当前未由 Mirage 接管。" : "未配置活动网关。",
         detailEn: tk.status === "bridged"
           ? `Bridged to ${tk.bridgeUrl} with ${tk.backups.length} snapshot(s).`
-          : "Unmanaged native mode; local gateway ready for multi-client forwarding.",
+          : tk.gatewayEnabled ? "External gateway configured." : "No active gateway configured.",
       });
     }
   } catch (err) {

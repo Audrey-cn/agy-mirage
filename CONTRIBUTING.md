@@ -15,7 +15,8 @@ npm run dev:sandbox
 ```
 
 - Mock Gateway: `http://127.0.0.1:19765`
-- Vite UI Preview: `http://127.0.0.1:18766/?api=http://127.0.0.1:19765&token=sandbox-dev`
+- Open the Control Deck URL printed by the sandbox. A fresh token and private temporary directory are created for each run. Local application scans and CC Switch import are disabled.
+- For parallel previews set `MIRAGE_PORT`, `MIRAGE_MOCK_PORT` and `MIRAGE_UI_PORT` to three available loopback ports.
 
 ## Verification Checklist · 提交前验证清单
 

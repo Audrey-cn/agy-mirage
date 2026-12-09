@@ -221,7 +221,7 @@ describe("Protocol Completion #2: responseMimeType & responseSchema structured J
 
       const res = await fetch(`http://127.0.0.1:${mirage.port}/v1beta/models/s1:generateContent`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: "Rate Inception" }] }],
           generationConfig: { responseMimeType: "application/json", responseSchema: schema },
@@ -441,7 +441,7 @@ describe("Protocol Completion #6: Fast-Tier lightweight background task routing"
 
       // Background title request -> routes to fast-mini
       const r1 = await fetch(`${base}/v1beta/models/primary:generateContent`, {
-        method: "POST", headers: H,
+        method: "POST", headers: { ...H, "x-agy-bridge-token": mirage.bridgeToken },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: "Generate a short conversation title." }] }],
           generationConfig: { maxOutputTokens: 32 },
@@ -451,7 +451,7 @@ describe("Protocol Completion #6: Fast-Tier lightweight background task routing"
 
       // Coding request with tools -> stays on heavy-pro
       const r2 = await fetch(`${base}/v1beta/models/primary:generateContent`, {
-        method: "POST", headers: H,
+        method: "POST", headers: { ...H, "x-agy-bridge-token": mirage.bridgeToken },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: "Refactor auth.ts" }] }],
           tools: sampleTools,
@@ -662,7 +662,7 @@ describe("P0-2: Context Overflow Self-Rescue & Upstream Error Passthrough", () =
       const bigTool = "HEAD_A\n" + "log line\n".repeat(1200) + "\nTAIL_Z";
       const resp = await fetch(`${base}/v1beta/models/single:generateContent`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [
             { role: "user", parts: [{ text: "Analyze build" }] },
@@ -815,7 +815,7 @@ describe("P0-3: Tool-Call & Thinking-Chain Protocol Hardening", () => {
       // 1. max_completion_tokens auto-heal + repeated function.name dedup
       const sse1 = await fetch(`${base}/v1beta/models/oai:streamGenerateContent?alt=sse`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
         body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Read a.ts" }] }], generationConfig: { maxOutputTokens: 256 } }),
       }).then(r => r.text());
       assert.equal(seenBodies[1]?.max_completion_tokens, 256);
@@ -826,7 +826,7 @@ describe("P0-3: Tool-Call & Thinking-Chain Protocol Hardening", () => {
       // 2. Truncated length tool call suppressed
       const sse2 = await fetch(`${base}/v1beta/models/oai:streamGenerateContent?alt=sse`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
         body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Write a.ts" }] }] }),
       }).then(r => r.text());
       assert.ok(sse2.includes("MAX_TOKENS"));
@@ -835,7 +835,7 @@ describe("P0-3: Tool-Call & Thinking-Chain Protocol Hardening", () => {
       // 3. Premature EOF emits terminal OTHER finishReason
       const sse3 = await fetch(`${base}/v1beta/models/oai:streamGenerateContent?alt=sse`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
         body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Stream cut" }] }] }),
       }).then(r => r.text());
       assert.ok(sse3.includes("Cut mid-sentence"));
@@ -922,7 +922,7 @@ describe("P1-4: Multimodal countTokens & thoughtsTokenCount", () => {
 
       const res = await fetch(`${base}/v1beta/models/reasoner:generateContent`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
         body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "6*7?" }] }] }),
       }).then(r => r.json()) as { usageMetadata?: { thoughtsTokenCount?: number; totalTokenCount?: number } };
       assert.equal(res.usageMetadata?.thoughtsTokenCount, 65);
@@ -1026,7 +1026,7 @@ describe("P1-5: Multi-Client Inbound Parity (Codex /v1/responses & Claude /v1/me
       // 1. POST /v1/responses non-stream
       const r1 = await fetch(`${base}/v1/responses`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
         body: JSON.stringify({ model: "codex-slot", instructions: "Be terse.", input: "Hello" }),
       }).then(r => r.json()) as { object?: string; output_text?: string; status?: string; usage?: { input_tokens?: number } };
       assert.equal(r1.object, "response");
@@ -1037,7 +1037,7 @@ describe("P1-5: Multi-Client Inbound Parity (Codex /v1/responses & Claude /v1/me
       // 2. POST /v1/responses SSE stream
       const sseText = await fetch(`${base}/v1/responses`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
         body: JSON.stringify({ model: "codex-slot", input: "Stream hi", stream: true }),
       }).then(r => r.text());
       assert.ok(sseText.includes("event: response.created"));
@@ -1048,7 +1048,7 @@ describe("P1-5: Multi-Client Inbound Parity (Codex /v1/responses & Claude /v1/me
       // 3. POST /v1/messages/count_tokens
       const ct = await fetch(`${base}/v1/messages/count_tokens`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
         body: JSON.stringify({ model: "codex-slot", messages: [{ role: "user", content: "Count these tokens please" }] }),
       }).then(r => r.json()) as { input_tokens?: number };
       assert.ok(typeof ct.input_tokens === "number" && ct.input_tokens > 0);
@@ -1200,7 +1200,7 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
       // 1. Unknown subagent model alias on /v1/models/:model:generateContent (non-beta path!)
       const r1 = await fetch(`${base}/v1/models/gemini-2.5-flash-subagent:generateContent`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
         body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Browse page" }] }], tools: sampleTools }),
       });
       const j1 = await r1.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
@@ -1208,7 +1208,7 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
       assert.equal(j1.candidates?.[0]?.content?.parts?.[0]?.text, "FALLBACK_SLOT_OK");
 
       // 2. GET /v1beta/models/:model single model detail
-      const r2 = await fetch(`${base}/v1beta/models/main-brain`);
+      const r2 = await fetch(`${base}/v1beta/models/main-brain`, { headers: { "x-agy-bridge-token": mirage.bridgeToken } });
       const j2 = await r2.json() as { name?: string };
       assert.equal(r2.status, 200);
       assert.equal(j2.name, "models/main-brain");
@@ -1292,24 +1292,24 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
 
       // 1. MCP initialize & tools/list
       const init = await fetch(`${base}/mcp`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { Authorization: "Bearer " + mirage.mcpToken, "Content-Type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } }),
       }).then(r => r.json()) as { result?: { serverInfo?: { name?: string } } };
       assert.equal(init.result?.serverInfo?.name, "mirage-image");
 
       const listed = await fetch(`${base}/mcp`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { Authorization: "Bearer " + mirage.mcpToken, "Content-Type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
       }).then(r => r.json()) as { result?: { tools?: Array<{ name: string }> } };
       assert.equal(listed.result?.tools?.[0]?.name, "mirage_generate_image");
 
       // 2. MCP tools/call -> generates PNG & saves to disk
-      const outPath = join(dir, "apple.png");
+      const outPath = join(dir, "generated-images");
       const called = await fetch(`${base}/mcp`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { Authorization: "Bearer " + mirage.mcpToken, "Content-Type": "application/json" },
         body: JSON.stringify({
           jsonrpc: "2.0", id: 3, method: "tools/call",
-          params: { name: "mirage_generate_image", arguments: { prompt: "A red apple", output_path: outPath } },
+          params: { name: "mirage_generate_image", arguments: { prompt: "A red apple" } },
         }),
       }).then(r => r.json()) as { result?: { content?: Array<{ type: string; text?: string; data?: string }> } };
       assert.equal(called.result?.content?.[0]?.type, "text");
@@ -1319,7 +1319,7 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
 
       // 2b. MCP tools/call with stringified arguments JSON (when an MCP bridge forwards raw string)
       const calledStr = await fetch(`${base}/mcp`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { Authorization: "Bearer " + mirage.mcpToken, "Content-Type": "application/json" },
         body: JSON.stringify({
           jsonrpc: "2.0", id: 4, method: "tools/call",
           params: { name: "mirage_generate_image", arguments: JSON.stringify({ prompt: "A blue prism" }) },
@@ -1486,7 +1486,7 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
 
       // Browser subagent turn -> vision-fast-model
       await fetch(`${base}/v1beta/models/main-slot:generateContent`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: "Click login" }] }],
           tools: [{ functionDeclarations: [{ name: "webview_browser" }, { name: "send_message" }] }],
@@ -1494,7 +1494,7 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
       });
       // Research subagent turn -> eco-research-model
       await fetch(`${base}/v1beta/models/main-slot:generateContent`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: "Audit repo" }] }],
           tools: [{ functionDeclarations: [{ name: "read_file" }, { name: "run_command" }, { name: "send_message" }] }],
@@ -1502,7 +1502,7 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
       });
       // Main agent turn -> stays on flagship-model
       await fetch(`${base}/v1beta/models/main-slot:generateContent`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: "Edit file" }] }],
           tools: [{ functionDeclarations: [{ name: "read_file" }, { name: "write_file" }, { name: "invoke_subagent" }] }],

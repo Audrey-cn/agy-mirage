@@ -13,6 +13,9 @@ export interface SettingsDeckProps {
   onExportBundle: () => Promise<void>;
   onImportBundle: (file: File) => Promise<void>;
   onOpenWelcome?: () => void;
+  appearance?:React.ReactNode;
+  backupRequest?:number;
+  onBackupsOpened?:()=>void;
   connectionBar: React.ReactNode;
 }
 
@@ -28,25 +31,50 @@ export default function SettingsDeck({
   onExportBundle,
   onImportBundle,
   onOpenWelcome,
-  connectionBar,
+  appearance, backupRequest,onBackupsOpened,connectionBar,
 }: SettingsDeckProps) {
   const {t, lang} = useI18n();
   const L = (zh: string, en: string) => (lang === 'zh' ? zh : en);
-  const [tab, setTab] = useState<SettingsTab>('engine');
+  const desktop = typeof window === 'undefined' ? undefined : window.mirageDesktop;
+  const [version,setVersion] = useState('');
+  const [update,setUpdate] = useState<{latest:string;available:boolean}>();
+  const [phase,setPhase] = useState<'idle'|'checking'|'downloading'|'saved'|'failed'>('idle');
+  useEffect(()=>{ void desktop?.version?.().then(setVersion).catch(()=>setPhase('failed')); },[desktop]);
+  const busyUpdate = phase==='checking' || phase==='downloading';
+  async function checkUpdate() {
+    setPhase('checking');
+    setUpdate(undefined);
+    try { setUpdate(await desktop!.checkUpdate!()); setPhase('idle'); }
+    catch { setPhase('failed'); }
+  }
+  async function getUpdate() {
+    if (!update?.available) return;
+    setPhase('downloading');
+    try { await desktop!.downloadUpdate!(update.latest); setPhase('saved'); }
+    catch { setUpdate(undefined); setPhase('failed'); }
+  }
+  const [tab, setTab] = useState<SettingsTab>(takeover?.configInvalid ? 'backups' : 'engine');
+  useEffect(()=>{if(backupRequest){setTab('backups');onBackupsOpened?.()}},[backupRequest,onBackupsOpened]);
   const [diffSource, setDiffSource] = useState<string>('');
   const [diffLabel, setDiffLabel] = useState<string>('');
   const [desktopPrefs, setDesktopPrefs] = useState<DesktopPrefs>({autoLaunch: false, autoTakeoverOnLaunch: false, systemNotifications: true});
+  const [prefsError,setPrefsError]=useState(false);
+  const [updating,setUpdating]=useState(false);
   const hasDesktopBridge = typeof window !== 'undefined' && Boolean(window.mirageDesktop?.getPrefs);
 
   useEffect(() => {
     if (!hasDesktopBridge) return;
-    void window.mirageDesktop?.getPrefs?.().then(setDesktopPrefs).catch(() => {});
+    const refresh=()=>void window.mirageDesktop?.getPrefs?.().then(setDesktopPrefs).catch(()=>setPrefsError(true));
+    refresh();return window.mirageDesktop?.onRefreshState?.(refresh);
   }, [hasDesktopBridge]);
 
   const toggleDesktopPref = async (key: keyof DesktopPrefs) => {
     if (!window.mirageDesktop?.setPrefs) return;
-    const next = await window.mirageDesktop.setPrefs({[key]: !desktopPrefs[key]});
-    setDesktopPrefs(next);
+    if(updating)return;
+    setUpdating(true);
+    try {setDesktopPrefs(await window.mirageDesktop.setPrefs({[key]: !desktopPrefs[key]}));setPrefsError(false)}
+    catch {setPrefsError(true)}
+    finally {setUpdating(false)}
   };
 
   const ruleCount = (rules: string[]) =>
@@ -106,7 +134,7 @@ export default function SettingsDeck({
           )}
           <div className="eco-tabs" role="tablist">
             {([
-              ['engine', L('守护引擎', 'Guard Engine')],
+              ['engine', L('通用', 'General')],
               ['backups', L('配置与备份', 'Config & Backups')],
               ['about', L('关于与声明', 'About')],
             ] as [SettingsTab, string][]).map(([k, label]) => (
@@ -120,12 +148,14 @@ export default function SettingsDeck({
 
       {tab === 'engine' && (
         <div style={{display: 'grid', gap: 12}}>
+          {appearance}
+          {prefsError&&<p role="alert" className="error">{L('系统设置未同步，请检查登录项和数据目录权限后重试。','Settings could not be synchronized. Check login permissions and data directory access, then retry.')}</p>}
           <div className="panel" style={{display: 'grid', gap: 10}}>
             <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap'}}>
               <div>
                 <strong style={{fontSize: 13}}>{L('桌面端开机自启与自动接管', 'Desktop Auto-Launch & Auto-Takeover')}</strong>
                 <small className="muted" style={{display: 'block', marginTop: 2}}>
-                  {L('适合将 Mirage 作为日常主力网关常驻菜单栏，开机即用无需每次手动点击接管', 'Ideal for running Mirage as your daily background gateway right from macOS login')}
+                  {L('适合将 Mirage 作为日常主力网关常驻菜单栏，开机即用无需每次手动点击接管', 'Start Mirage in the background when you sign in.')}
                 </small>
               </div>
               {!hasDesktopBridge && (
@@ -136,7 +166,7 @@ export default function SettingsDeck({
               <label className="sub-card" style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 12px', cursor: hasDesktopBridge ? 'pointer' : 'not-allowed', opacity: hasDesktopBridge ? 1 : 0.65}}>
                 <div>
                   <strong style={{fontSize: 12.5, display: 'block'}}>{L('开机静默自启动', 'Launch Silently at Login')}</strong>
-                  <small className="muted">{L('系统登录后自动在顶部菜单栏托盘启动网关，不弹窗打扰', 'Starts quietly in the menu bar tray on macOS login')}</small>
+                  <small className="muted">{L('登录后在后台启动网关，不打开主窗口', 'Start the gateway at login without opening the main window.')}</small>
                 </div>
                 <input
                   type="checkbox"
@@ -149,7 +179,7 @@ export default function SettingsDeck({
               <label className="sub-card" style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 12px', cursor: hasDesktopBridge ? 'pointer' : 'not-allowed', opacity: hasDesktopBridge ? 1 : 0.65}}>
                 <div>
                   <strong style={{fontSize: 12.5, display: 'block'}}>{L('启动时自动接管 Antigravity', 'Auto-Takeover on Launch')}</strong>
-                  <small className="muted">{L('网关就绪后自动接管官方直连配置（自动回挂 MCP 生图，不覆盖外部网关）', 'Engages takeover on launch when slots exist and auto-reattaches MCP image tool')}</small>
+                  <small className="muted">{L('网关就绪后自动接管官方直连配置（自动回挂 MCP 生图，不覆盖外部网关）', 'Use Mirage for direct connections when routes exist. Existing third-party gateways are preserved.')}</small>
                 </div>
                 <input
                   type="checkbox"
@@ -162,7 +192,7 @@ export default function SettingsDeck({
               <label className="sub-card" style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 12px', cursor: hasDesktopBridge ? 'pointer' : 'not-allowed', opacity: hasDesktopBridge ? 1 : 0.65}}>
                 <div>
                   <strong style={{fontSize: 12.5, display: 'block'}}>{L('系统级事件通知', 'System OS Notifications')}</strong>
-                  <small className="muted">{L('后台托盘运行时，通过系统通知中心提醒思考抢救、生图拦截与 401/402 密钥故障（60 秒防抖不刷屏）', 'Sends OS notifications for thought rescue, image guard, and 401/402 errors (60s throttle)')}</small>
+                  <small className="muted">{L('主窗口在后台时，提醒思考守护、生图配置和鉴权、额度或限流异常。同类通知每分钟最多一次。', 'When Mirage is in the background, notify about reasoning, images, access, quota and rate limits. Repeated alerts are limited to once a minute.')}</small>
                 </div>
                 <input
                   type="checkbox"
@@ -204,7 +234,7 @@ export default function SettingsDeck({
             <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8}}>
               <div>
                 <strong style={{fontSize: 13}}>{L('脱敏配置迁移', 'Redacted Config Migration')}</strong>
-                <small className="muted">{L('跨设备导出/导入供应商骨架与槽位拓扑（绝不含明文密钥，本机已有密钥自动保留）', 'Export/import provider & slot topology across Macs (zero raw keys; local keys preserved)')}</small>
+                <small className="muted">{L('跨设备导出/导入供应商骨架与槽位拓扑（绝不含明文密钥，本机已有密钥自动保留）', 'Export/import provider & slot topology across devices (zero raw keys; local keys preserved)')}</small>
               </div>
               <div className="actions">
                 <button type="button" className="secondary-button" onClick={() => void onExportBundle()}>
@@ -237,7 +267,7 @@ export default function SettingsDeck({
                 <button type="button" className="secondary-button" onClick={() => void onRestore('baseline')}>
                   {t.takeover.restoreBaseline}
                 </button>
-                <button type="button" className="secondary-button" onClick={() => void onRestore('official')}>
+                <button type="button" className="secondary-button" disabled={takeover?.configInvalid} onClick={() => {if(window.confirm(L('将移除网关与自定义模型列表，保留当前配置备份。继续吗？','Remove the gateway and custom model list after backing up?'))) void onRestore('official')}}>
                   {t.takeover.restoreOfficial}
                 </button>
               </div>
@@ -337,10 +367,28 @@ export default function SettingsDeck({
           <div style={{display: 'flex', alignItems: 'center', gap: 10}}>
             <ShieldCheck size={20} style={{color: '#12a77a'}} />
             <div>
-              <strong style={{fontSize: 14}}>Mirage (agy-mirage) · v0.3.0</strong>
+              <strong style={{fontSize: 14}}>Mirage (agy-mirage){version && " · v"+version}</strong>
               <small className="muted">{L('Antigravity 专属全协议 GenAI 网关与热切换控制台', 'Universal GenAI Gateway & Hot-Switch Control Deck for Antigravity')}</small>
             </div>
           </div>
+          {desktop?.checkUpdate && (
+            <div className="actions" style={{flexWrap:'wrap',gap:10}}>
+              <button className="secondary-button check-update" disabled={busyUpdate} onClick={checkUpdate}>
+                {phase==='checking' ? L('正在检查…','Checking…') : L('检查更新','Check for updates')}
+              </button>
+              {update?.available && phase!=='saved' && (
+                <button className="primary-button download-update" disabled={busyUpdate} onClick={getUpdate}>
+                  {phase==='downloading' ? L('下载并校验中…','Downloading and verifying…') : L('下载安装包','Download installer')+' v'+update.latest}
+                </button>
+              )}
+              <span className="update-status" role={phase==='failed'?'alert':'status'}>
+                {phase==='failed' ? L('更新检查、下载或校验失败。请检查网络后重试。','Update check, download or verification failed. Check your network and retry.')
+                  : phase==='saved' ? L('已校验安装包。请在下载目录中打开并完成安装。','Verified. Open the installer in Downloads to finish.')
+                  : update ? L('GitHub 正式版','GitHub release')+' v'+update.latest+(update.available?'':L(' · 无需更新',' · No update needed'))
+                  : L('仅在点击后连接 GitHub。','Connects to GitHub only when requested.')}
+              </span>
+            </div>
+          )}
           <div style={{display: 'grid', gap: 6, fontSize: 12, color: 'var(--muted)', lineHeight: 1.7}}>
             <div>• {L('隐私与安全声明：所有 API 密钥与配置文件仅保存在本机 0600 权限目录（~/.agy-mirage），绝不上传任何第三方服务器；实时观测与统计仅保存结构化数值，不持久化对话原文。', 'Privacy & Security: All API keys and configs stay strictly on your machine (0600 permissions in ~/.agy-mirage). Zero cloud telemetry; stats store numeric counters only, never prompt text.')}</div>
             <div>• {L('配置安全承诺：首次接管前自动保存不可变初始基线快照（baseline-original.json），随时可一键无损还原官方直连或任意历史配置。', 'Config Safety: Immutable baseline snapshot is saved before first takeover; one-click lossless restore anytime.')}</div>

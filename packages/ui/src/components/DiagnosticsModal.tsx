@@ -35,15 +35,14 @@ export default function DiagnosticsModal({onClose, onRun, onAction}: Diagnostics
   }, []);
 
   const handleAction = async (id: string, action: DiagnosticAction) => {
-    if (action.kind === 'navigate') {
-      await onAction(action);
-      onClose();
-      return;
-    }
     setBusyAction(id);
+    setError('');
     try {
       await onAction(action);
-      await execute(deepProbe);
+      if (action.kind === 'navigate' || action.kind === 'reapply_takeover') onClose();
+      else await execute(false);
+    } catch {
+      setError(L('修复失败，请检查配置后重试。','Repair failed. Review the configuration and retry.'));
     } finally {
       setBusyAction('');
     }

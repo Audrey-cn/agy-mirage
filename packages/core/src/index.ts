@@ -21,3 +21,4 @@ export * from "./capabilities/fast-tier.js";
 export * from "./capabilities/mcp-server.js";
 export * from "./config/takeover.js";
 export * from "./server.js";
+export { localAccessKey } from "./config/access.js";

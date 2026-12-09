@@ -1,10 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
-import { execFile } from "node:child_process";
+import { inspectRelease, downloadRelease } from './updates.js';
+import { app, screen, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import {
   createMirageServer,
   getMirageMcpStatus,
@@ -26,10 +25,13 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const UI_DEV_URL = process.env.MIRAGE_UI_DEV_URL;
 const PORT = Number(process.env.MIRAGE_PORT || 18765);
 const DATA_DIR = process.env.MIRAGE_DATA_DIR || join(homedir(), ".agy-mirage");
+const LANGUAGE_PATH = join(DATA_DIR, "language.txt");
+let language = "zh";
+try { if (readFileSync(LANGUAGE_PATH, "utf8") === "en") language = "en"; } catch { /* first run */ }
+const L = (zh: string, en: string) => language === "en" ? en : zh;
 const PREFS_PATH = join(DATA_DIR, "desktop-prefs.json");
 const LINUX_AUTOSTART_PATH = join(homedir(), ".config", "autostart", "mirage.desktop");
 const NOTIFY_THROTTLE_MS = 60_000;
-const execFileAsync = promisify(execFile);
 
 let mirage: MirageServer | null = null;
 let activeConfigPath: string | undefined;
@@ -88,7 +90,7 @@ function updateDesktopPrefs(patch: Partial<DesktopPrefs>): DesktopPrefs {
     mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
     writeFileSync(PREFS_PATH, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
   } catch (err) {
-    console.error("[mirage-desktop] failed to save desktop prefs:", err);
+    throw new Error(L("无法保存桌面偏好，请检查数据目录权限","Cannot save preferences. Check data directory permissions."));
   }
   if (typeof patch.autoLaunch === "boolean") {
     if (process.platform === "linux") {
@@ -104,7 +106,7 @@ function updateDesktopPrefs(patch: Partial<DesktopPrefs>): DesktopPrefs {
           rmSync(LINUX_AUTOSTART_PATH, { force: true });
         }
       } catch (err) {
-        console.error("[mirage-desktop] failed to update Linux autostart entry:", err);
+        throw new Error(L("系统未能更新登录项，请检查系统设置","Login item update failed. Check system settings."));
       }
     } else {
       try {
@@ -113,11 +115,18 @@ function updateDesktopPrefs(patch: Partial<DesktopPrefs>): DesktopPrefs {
           openAsHidden: true,
         });
       } catch (err) {
-        console.error("[mirage-desktop] failed to update login item settings:", err);
+        throw new Error(L("系统未能更新登录项，请检查系统设置","Login item update failed. Check system settings."));
       }
     }
   }
-  return next;
+  const actual=readDesktopPrefs();
+  if (typeof patch.autoLaunch === "boolean" && actual.autoLaunch!==next.autoLaunch) throw new Error(L("系统未允许自动启动，请检查登录项","Check login item permissions."));
+  return actual;
+}
+
+function menuPreference(patch:Partial<DesktopPrefs>){
+  try { updateDesktopPrefs(patch); broadcastRefresh(); }
+  catch { dialog.showErrorBox(L("设置未保存","Settings not saved"), L("请检查登录项与数据目录权限。","Check login items and data directory permissions.")); }
 }
 
 function sendSystemNotification(
@@ -140,8 +149,10 @@ function sendSystemNotification(
         try { onClick(); } catch { /* ignore */ }
       });
     }
+    n.once("failed", () => { lastNotifiedAt.delete(throttleKey); });
     n.show();
   } catch (err) {
+    lastNotifiedAt.delete(throttleKey);
     console.warn("[mirage-desktop] notification failed:", err);
   }
 }
@@ -177,13 +188,13 @@ function applyTakeoverWithMcp(server: MirageServer): void {
     try {
       const mcpPath = resolveAntigravityMcpConfigPath(activeConfigPath);
       const mcpUrl = `http://127.0.0.1:${server.port}/mcp`;
-      installMirageMcpConfig(mcpPath, mcpUrl);
+      installMirageMcpConfig(mcpPath, mcpUrl, server.mcpToken);
     } catch { /* best-effort */ }
   }
   broadcastRefresh();
 }
 
-function restoreTakeoverWithMcp(server: MirageServer, source = "baseline"): void {
+function restoreTakeoverWithMcp(server: MirageServer, source = "previous"): void {
   server.takeover.restore(source);
   try {
     const mcpPath = resolveAntigravityMcpConfigPath(activeConfigPath);
@@ -197,57 +208,36 @@ function restoreTakeoverWithMcp(server: MirageServer, source = "baseline"): void
   broadcastRefresh();
 }
 
-async function restartAntigravityApp(): Promise<void> {
-  if (process.platform !== "darwin") {
-    sendSystemNotification("restart-manual", "请手动重启 Antigravity", "当前系统暂不支持一键自动重启，请手动重启 Antigravity Desktop 使配置生效。");
-    return;
-  }
-  try {
-    await execFileAsync("osascript", ["-e", 'tell application "Antigravity" to quit'], { timeout: 5000 }).catch(() => {});
-    for (let i = 0; i < 16; i++) {
-      await new Promise(r => setTimeout(r, 250));
-      const running = await execFileAsync("pgrep", ["-x", "Antigravity"]).then(() => true, () => false);
-      if (!running) break;
-    }
-    await execFileAsync("open", ["-a", "Antigravity"], { timeout: 8000 });
-    sendSystemNotification("restart-ok", "Antigravity 已重启", "最新 Mirage 接管与 MCP 配置已生效。");
-  } catch (err) {
-    sendSystemNotification(
-      "restart-err",
-      "重启 Antigravity 失败",
-      err instanceof Error ? err.message : String(err),
-    );
-  }
-}
-
 function attachInspectorNotifications(server: MirageServer): void {
   server.inspector.subscribe((r: InspectorRecord) => {
+    // Foreground errors already have an actionable notice in the workspace.
+    if (deckWindow?.isVisible() && deckWindow.isFocused() && !deckWindow.isMinimized()) return;
     const rescue = r.sanitizations.find(a => a.rule === "thinking_runaway_rescued");
-    if (rescue) {
+    if (rescue && r.statusCode<400 && !r.sanitizations.some(a=>a.rule==="image_sidecar_unconfigured")) {
       sendSystemNotification(
         `thought-rescue:${r.targetModel || r.slotId}`,
-        `Mirage 思考守护介入 · ${r.targetModel || r.slotId}`,
-        "检测到模型纯思考超限/复读，已通过「思考接续收敛」保智抢救本次回复。",
-        () => openDeckAt("inspector"),
+        L(`Mirage 思考守护介入 · ${r.targetModel || r.slotId}`, `Mirage Thought Guard · ${r.targetModel || r.slotId}`),
+        L("检测到模型纯思考超限/复读，已通过「思考接续收敛」保智抢救本次回复。", "Repetitive reasoning detected. Mirage requested a concise final response."),
+        () => openDeckAt("request:"+r.id),
       );
       return;
     }
-    if (r.sanitizations.some(a => a.rule === "image_sidecar_unconfigured")) {
+    if (r.statusCode<400 && r.sanitizations.some(a => a.rule === "image_sidecar_unconfigured")) {
       sendSystemNotification(
         "image-unconfigured",
-        "Mirage 生图请求已安全拦截",
-        "当前未绑定生图模型，点击前往「能力补齐 → 图片生成」一键配置。",
-        () => openDeckAt("capabilities"),
+        L("Mirage 生图请求已安全拦截", "Image request paused"),
+        L("当前未绑定生图模型，点击前往「扩展能力 → 图片生成」一键配置。", "No image model is configured. Open Capabilities to set one up."),
+        () => openDeckAt("image"),
       );
       return;
     }
-    if (r.statusCode === 401 || r.statusCode === 402) {
-      const kind = r.statusCode === 401 ? "API Key 鉴权失效 (401)" : "账户余额/额度不足 (402)";
+    if ([401,402,403,429].includes(r.statusCode)) {
+      const kind = r.statusCode===429 ? L("请求受限，请稍后重试 (429)", "Rate limited, retry later (429)") : r.statusCode===403 ? L("请检查模型权限 (403)", "Check model access (403)") : r.statusCode === 401 ? L("API Key 鉴权失效 (401)", "API key rejected (401)") : L("账户余额/额度不足 (402)", "Insufficient credit or quota (402)");
       sendSystemNotification(
         `auth-err:${r.upstreamId}:${r.statusCode}`,
-        `Mirage 上游异常 · ${r.upstreamName || r.upstreamId}`,
-        `${kind}，点击查看实时观测诊断详情。`,
-        () => openDeckAt("inspector"),
+        L(`Mirage 上游异常 · ${r.upstreamName || r.upstreamId}`, `Mirage provider alert · ${r.upstreamName || r.upstreamId}`),
+        L(`${kind}，点击查看该请求的诊断详情。`, `${kind}. Open Requests for details.`),
+        () => openDeckAt("request:"+r.id),
       );
     }
   });
@@ -305,13 +295,13 @@ function createDeckWindow(): BrowserWindow {
   }
   deckWindow = new BrowserWindow({
     icon: windowIcon,
-    width: 1040,
-    height: 700,
+    width: 1190,
+    height: 755,
     minWidth: 880,
     minHeight: 580,
     title: "Mirage — Universal GenAI Gateway for Antigravity",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
-    trafficLightPosition: process.platform === "darwin" ? { x: 18, y: 30 } : undefined,
+    trafficLightPosition: process.platform === "darwin" ? { x: 18, y: 19 } : undefined,
     vibrancy: process.platform === "darwin" ? "under-window" : undefined,
     backgroundColor: "#0d1017",
     show: false,
@@ -371,7 +361,12 @@ function toggleTrayPopover(): void {
   const bounds = tray.getBounds();
   const x = Math.round(bounds.x + bounds.width / 2 - 184);
   const y = Math.round(bounds.y + bounds.height + 6);
-  trayWindow.setPosition(Math.max(8, x), Math.max(8, y), false);
+  const area = screen.getDisplayMatching(bounds).workArea;
+  const clamp = (n:number, min:number, max:number) => Math.max(min, Math.min(max,n));
+  const left = clamp(x,area.x+6,area.x+area.width-374);
+  const top = clamp(y+460>area.y+area.height ? bounds.y-466:y,area.y+6,area.y+area.height-466);
+  trayWindow.setPosition(left,top,false);
+  trayWindow.webContents.send("mirage:refresh-state");
   trayWindow.show();
   trayWindow.focus();
 }
@@ -394,22 +389,22 @@ async function requestQuit(): Promise<void> {
       if (isBridged) {
         const choice = await dialog.showMessageBox({
           type: "question",
-          title: "退出 Mirage 前确认",
-          message: "Antigravity 当前正由 Mirage 本地网关接管。",
-          detail: "直接退出会导致 Antigravity 无法连接本地端口。建议先还原配置，或保持后台运行。",
-          buttons: ["还原为接管前快照并退出", "直接退出", "取消"],
+          title: L("退出 Mirage 前确认", "Quit Mirage?"),
+          message: L("Antigravity 当前正由 Mirage 本地网关接管。", "Antigravity is configured to use Mirage."),
+          detail: L("直接退出会导致 Antigravity 无法连接本地端口。建议先还原配置，或保持后台运行。", "Quitting will disconnect the local gateway. Restore the previous configuration or keep Mirage running."),
+          buttons: [L("还原为接管前快照并退出", "Restore previous and quit"), L("直接退出", "Quit anyway"), L("取消", "Cancel")],
           defaultId: 0,
           cancelId: 2,
         });
         if (choice.response === 2) return;
         if (choice.response === 0) {
           try {
-            restoreTakeoverWithMcp(mirage, "baseline");
+            restoreTakeoverWithMcp(mirage, "previous");
           } catch (error) {
             await dialog.showMessageBox({
               type: "error",
-              title: "还原配置失败",
-              message: "无法还原 Antigravity 原始配置，Mirage 网关已保持在线以免中断连接。",
+              title: L("还原配置失败", "Restore failed"),
+              message: L("无法还原 Antigravity 原始配置，Mirage 网关已保持在线以免中断连接。", "Mirage is still running to avoid interrupting the connection."),
               detail: error instanceof Error ? error.message : String(error),
             });
             return;
@@ -432,19 +427,24 @@ function setupTray(): void {
   tray.on("click", () => toggleTrayPopover());
   tray.on("right-click", () => {
     const prefs = readDesktopPrefs();
-    let statusKind: string = "unmanaged";
+    let statusKind: string = "unknown";
     let routes = { version: 1 as const, defaultSlotId: "", slots: [] as Array<{ slotId: string; displayName: string }> };
     if (mirage) {
-      try { statusKind = mirage.takeover.status().status; } catch { /* ignore */ }
+      try {
+        const state = mirage.takeover.status();
+        statusKind = state.configInvalid ? "invalid" : state.status === "unmanaged" && state.gatewayEnabled ? "external" : state.status;
+      } catch { /* ignore */ }
       try { routes = mirage.store.getRoutes(); } catch { /* ignore */ }
     }
     const isBridged = statusKind === "bridged";
     const isDrift = statusKind === "external_drift";
     const statusHeader = isBridged
-      ? `🟢 Mirage 接管中 · 127.0.0.1:${mirage?.port ?? PORT}`
+      ? L(`🟢 Mirage 接管中 · 127.0.0.1:${mirage?.port ?? PORT}`, `🟢 Mirage bridge · 127.0.0.1:${mirage?.port ?? PORT}`)
       : isDrift
-        ? "🟡 外部配置已变更 · 建议重新接管"
-        : `⚪ Antigravity 官方原生 · 网关待命 :${mirage?.port ?? PORT}`;
+        ? L("🟡 外部配置已变更 · 建议重新接管", "🟡 External changes detected")
+        : statusKind === "external" ? L("🟡 第三方网关已启用", "🟡 External gateway enabled")
+        : statusKind === "unmanaged" ? L("⚪ Antigravity 官方直连", "⚪ Antigravity direct")
+        : statusKind === "missing" ? L("⚪ 尚未配置", "⚪ Not configured") : L("🟡 请检查配置文件", "🟡 Check the configuration file");
 
     const slotSubmenu: Electron.MenuItemConstructorOptions[] = routes.slots.length > 0
       ? routes.slots.map(s => ({
@@ -455,75 +455,95 @@ function setupTray(): void {
             if (!mirage) return;
             try {
               const latest = mirage.store.getRoutes();
+              if(!latest.slots.some(x=>x.slotId===s.slotId)) throw new Error("Removed slot");
+              if (latest.defaultSlotId===s.slotId) return;
               mirage.store.setRoutes({ ...latest, defaultSlotId: s.slotId });
               if (mirage.takeover.status().status === "bridged") {
-                mirage.takeover.takeover(mirage.store.getRoutes(), mirage.bridgeToken);
+                mirage.takeover.syncBridgedModels(mirage.store.getRoutes(), mirage.bridgeToken);
+                if(deckWindow && !deckWindow.isDestroyed())deckWindow.webContents.send("mirage:navigate","routes-updated");
+                if(!deckWindow?.isFocused())sendSystemNotification("default-slot",L("默认模型已更改","Default model changed"),L("重启 Antigravity 以应用更改。","Restart Antigravity to apply changes."),()=>openDeckAt("routing"));
               }
               broadcastRefresh();
             } catch (err) {
-              console.warn("[mirage-desktop] tray switch default slot failed:", err);
+              broadcastRefresh();
+              dialog.showErrorBox(L("默认模型同步失败","Default model sync failed"),L("请在模型路由中核对默认槽位和接管状态。","Review the default slot and bridge status in Model routing."));
             }
           },
         }))
-      : [{ label: "尚未配置模型槽位", enabled: false }];
+      : [{ label: L("尚未配置模型槽位", "No model slots"), enabled: false }];
 
     const menu = Menu.buildFromTemplate([
       { label: statusHeader, enabled: false },
       { type: "separator" },
-      { label: "打开 Mirage 控制台", click: () => openDeckAt() },
-      { label: "切换极速浮层", click: () => toggleTrayPopover() },
-      { label: "默认模型槽位", submenu: slotSubmenu },
+      { label: L("打开 Mirage 控制台", "Open Mirage"), click: () => openDeckAt() },
+      { label: L("切换极速浮层", "Toggle quick panel"), click: () => toggleTrayPopover() },
+      { label: L("默认模型槽位", "Default model slot"), submenu: slotSubmenu },
       { type: "separator" },
       {
-        label: isBridged ? "恢复 Antigravity 官方原生" : "开启 Mirage 接管",
-        click: () => {
-          if (!mirage) return;
-          try {
-            if (isBridged) {
-              restoreTakeoverWithMcp(mirage, "baseline");
-              sendSystemNotification("tray-restore", "已恢复 Antigravity 官方原生", "已还原原始配置并清理 mirage-image MCP，重启 Antigravity 生效。");
-            } else {
-              applyTakeoverWithMcp(mirage);
-              sendSystemNotification("tray-bridge", "已开启 Mirage 接管", "Antigravity 网关配置已写入，重启 Antigravity Desktop 生效。");
-            }
-          } catch (err) {
-            sendSystemNotification("tray-toggle-err", "切换接管状态失败", err instanceof Error ? err.message : String(err));
-          }
-        },
+        label: isBridged ? L("恢复配置…","Restore configuration…") : L("开启 Mirage 接管…","Enable Mirage bridge…"),
+        enabled: statusKind !== "invalid" && statusKind !== "unknown",
+        click: () => openDeckAt("manage"),
       },
       ...(process.platform === "darwin"
-        ? [{ label: "重启 Antigravity Desktop", click: () => { void restartAntigravityApp(); } }]
+        ? [{ label: L("重启 Antigravity Desktop", "Restart Antigravity Desktop"), click: () => { openDeckAt("restart"); } }]
         : []),
       { type: "separator" },
-      { label: "实时观测与诊断", click: () => openDeckAt("inspector") },
-      { label: "一键全局体检", click: () => openDeckAt(undefined, true) },
+      { label: L("实时观测与诊断", "Requests and diagnostics"), click: () => openDeckAt("inspector") },
+      { label: L("一键全局体检", "Health check"), click: () => openDeckAt(undefined, true) },
       { type: "separator" },
       {
-        label: "开机静默自启动",
+        label: L("开机静默自启动", "Launch at login"),
         type: "checkbox",
         checked: prefs.autoLaunch,
-        click: item => { updateDesktopPrefs({ autoLaunch: item.checked }); },
+        click: item => { menuPreference({ autoLaunch: item.checked }); },
       },
       {
-        label: "启动时自动接管 Antigravity",
+        label: L("启动时自动接管 Antigravity", "Enable bridge on launch"),
         type: "checkbox",
         checked: prefs.autoTakeoverOnLaunch,
-        click: item => { updateDesktopPrefs({ autoTakeoverOnLaunch: item.checked }); },
+        click: item => { menuPreference({ autoTakeoverOnLaunch: item.checked }); },
       },
       {
-        label: "系统级事件通知",
+        label: L("系统级事件通知", "System notifications"),
         type: "checkbox",
         checked: prefs.systemNotifications,
-        click: item => { updateDesktopPrefs({ systemNotifications: item.checked }); },
+        click: item => { menuPreference({ systemNotifications: item.checked }); },
       },
       { type: "separator" },
-      { label: "退出 Mirage", click: () => { void requestQuit(); } },
+      { label: L("退出 Mirage", "Quit Mirage"), click: () => { void requestQuit(); } },
     ]);
     tray?.popUpContextMenu(menu);
   });
 }
 
 function setupIpc(): void {
+  let downloading = false;
+  ipcMain.handle("mirage:version", () => app.getVersion());
+  ipcMain.handle("mirage:check-update", async event => {
+    if (event.sender !== deckWindow?.webContents) throw Error("Invalid sender");
+    const {latest,available} = await inspectRelease(app.getVersion(),process.platform,process.arch,!process.env.APPIMAGE);
+    return {latest,available};
+  });
+  ipcMain.handle("mirage:download-update", async (event, version:string) => {
+    if (event.sender !== deckWindow?.webContents || downloading) throw Error("Update unavailable");
+    downloading = true;
+    try {
+      const file = await downloadRelease(app.getVersion(),version,app.getPath("downloads"));
+      shell.showItemInFolder(file);
+    } finally { downloading = false; }
+  });
+  ipcMain.handle("mirage:language", (event,lang:unknown) => {
+    if (event.sender!==deckWindow?.webContents || (lang!=="zh" && lang!=="en") || language===lang) return;
+    language=lang;
+    mkdirSync(DATA_DIR,{recursive:true,mode:0o700});
+    writeFileSync(LANGUAGE_PATH, lang, {mode:0o600});
+  });
+  ipcMain.handle("mirage:show-tray", () => toggleTrayPopover());
+  ipcMain.handle("mirage:manage", () => openDeckAt("manage"));
+  ipcMain.handle("mirage:routes-changed", event => {
+    const other=event.sender===deckWindow?.webContents ? trayWindow : deckWindow;
+    if (other && !other.isDestroyed()) other.webContents.send("mirage:refresh-state");
+  });
   ipcMain.handle("mirage:get-connection", event => {
     const isTray = trayWindow && !trayWindow.isDestroyed() && event.sender === trayWindow.webContents;
     return {
@@ -585,12 +605,12 @@ if (!hasSingleInstanceLock) {
       try {
         const routes = mirage.store.getRoutes();
         const status = mirage.takeover.status();
-        if (routes.slots.length > 0 && (status.status === "unmanaged" || status.status === "missing")) {
+        if (routes.slots.length > 0 && !status.configInvalid && !status.gatewayEnabled && (status.status === "unmanaged" || status.status === "missing")) {
           applyTakeoverWithMcp(mirage);
-          sendSystemNotification("auto-takeover", "Mirage 已自动接管 Antigravity", "本地网关已在后台就绪并自动恢复 MCP 生图配置。");
+          sendSystemNotification("auto-takeover", L("Mirage 已自动接管 Antigravity", "Mirage bridge enabled"), L("配置已写入，如客户端已打开请重启。", "Configuration saved. Restart Antigravity if already running."),()=>openDeckAt("routing"));
         }
       } catch (err) {
-        console.warn("[mirage-desktop] auto-takeover on launch skipped:", err);
+        sendSystemNotification("auto-takeover-failed",L("自动接管失败","Auto-takeover failed"),L("请打开体检查看配置状态。","Open Health to review the configuration."),()=>openDeckAt("routing",true));
       }
     }
 
@@ -612,9 +632,9 @@ if (!hasSingleInstanceLock) {
     console.error("[mirage-desktop] startup failed:", err);
     const msg = err instanceof Error ? err.message : String(err);
     const detail = /EADDRINUSE/i.test(msg)
-      ? `本地端口 ${PORT} 已被其他进程占用。请关闭冲突进程或通过 MIRAGE_PORT 指定其他端口后重试。\n\n原始错误：${msg}`
+      ? L(`本地端口 ${PORT} 已被其他进程占用。请关闭冲突进程或通过 MIRAGE_PORT 指定其他端口后重试。\n\n原始错误：${msg}`, `Port ${PORT} is in use. Close the conflicting application or set MIRAGE_PORT.\n\n${msg}`)
       : msg;
-    dialog.showErrorBox("Mirage 启动失败", detail);
+    dialog.showErrorBox(L("Mirage 启动失败", "Mirage failed to start"), detail);
     quitConfirmed = true;
     app.exit(1);
   });

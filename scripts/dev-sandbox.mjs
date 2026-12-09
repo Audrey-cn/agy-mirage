@@ -3,19 +3,23 @@
  * 100% Isolated Local Sandbox for Mirage (agy-mirage) Preview & Development.
  * NEVER touches ~/.gemini/config/config.json, ~/.agy-mirage, or ~/.cc-switch.
  */
+import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync, chmodSync } from "node:fs";
+import { createRequire } from "node:module";
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync } from "node:fs";
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createMirageServer } from "../packages/core/dist/index.js";
 
-const SANDBOX_ROOT = "/tmp/mirage-sandbox";
+const SANDBOX_ROOT = mkdtempSync(join(tmpdir(), "mirage-sandbox-"));
 const DATA_DIR = join(SANDBOX_ROOT, "data");
 const FAKE_CONFIG_PATH = join(SANDBOX_ROOT, "config.json");
 const FAKE_CC_STATE = join(SANDBOX_ROOT, "live-state.json");
 const GATEWAY_PORT = Number(process.env.MIRAGE_PORT || 19765);
-const MOCK_UPSTREAM_PORT = 19767;
-const ADMIN_TOKEN = process.env.MIRAGE_ADMIN_TOKEN || "sandbox-dev";
+const MOCK_UPSTREAM_PORT = Number(process.env.MIRAGE_MOCK_PORT || 19767);
+const UI_PORT = Number(process.env.MIRAGE_UI_PORT || 18766);
+const ADMIN_TOKEN = randomBytes(32).toString("hex");
 
 mkdirSync(DATA_DIR, { recursive: true });
 
@@ -116,7 +120,7 @@ const mirage = createMirageServer({
   dataDir: DATA_DIR,
   configPath: FAKE_CONFIG_PATH,
   ccSwitchLiveStatePath: FAKE_CC_STATE,
-  adminToken: ADMIN_TOKEN,
+  adminToken: ADMIN_TOKEN, sandbox: true,
   watch: true,
 });
 
@@ -241,7 +245,7 @@ await mirage.start();
 // Fire one synthetic multimodal + int64 schema request so Live Inspector is immediately populated
 await fetch(`http://127.0.0.1:${GATEWAY_PORT}/v1beta/models/deepseek-flash@high:streamGenerateContent?alt=sse`, {
   method: "POST",
-  headers: { "content-type": "application/json" },
+  headers: { "content-type": "application/json", "x-agy-bridge-token": mirage.bridgeToken },
   body: JSON.stringify({
     contents: [
       {
@@ -275,14 +279,16 @@ await fetch(`http://127.0.0.1:${GATEWAY_PORT}/v1beta/models/deepseek-flash@high:
 }).then(r => r.text());
 
 // 4. Launch Vite UI dev server
-const vite = spawn("npm", ["run", "dev:ui"], {
-  cwd: new URL("..", import.meta.url),
+const uiRequire = createRequire(new URL("../packages/ui/package.json", import.meta.url));
+const viteBin = join(dirname(uiRequire.resolve("vite/package.json")), "bin", "vite.js");
+const vite = spawn(process.execPath, [viteBin, "--port", String(UI_PORT), "--strictPort"], {
+  cwd: new URL("../packages/ui/", import.meta.url),
   stdio: "inherit",
 });
 
 console.log(`\n[Mirage Sandbox] Isolated Gateway: http://127.0.0.1:${GATEWAY_PORT}`);
-console.log(`[Mirage Sandbox] Control Deck UI:  http://127.0.0.1:18766/?api=http://127.0.0.1:${GATEWAY_PORT}&token=${ADMIN_TOKEN}`);
-console.log(`[Mirage Sandbox] Tray Popover UI:  http://127.0.0.1:18766/?mode=tray&api=http://127.0.0.1:${GATEWAY_PORT}&token=${ADMIN_TOKEN}`);
+console.log(`[Mirage Sandbox] Control Deck UI:  http://127.0.0.1:${UI_PORT}/?api=http://127.0.0.1:${GATEWAY_PORT}&token=${ADMIN_TOKEN}`);
+console.log(`[Mirage Sandbox] Tray Popover UI:  http://127.0.0.1:${UI_PORT}/?mode=tray&api=http://127.0.0.1:${GATEWAY_PORT}&token=${ADMIN_TOKEN}`);
 console.log(`[Mirage Sandbox] Isolated Config:  ${FAKE_CONFIG_PATH} (real ~/.gemini untouched)\n`);
 
 const shutdown = async () => {

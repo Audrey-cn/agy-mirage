@@ -103,7 +103,7 @@ describe("Chaos Hardening, Stream Watchdog, Thought Guard & Global Diagnostics",
         const started = Date.now();
         const res = await fetch(`http://127.0.0.1:${mirage.port}/v1beta/models/${slot}:streamGenerateContent?alt=sse`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
           signal: AbortSignal.timeout(4000),
           body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "stall" }] }] }),
         });
@@ -159,7 +159,7 @@ describe("Chaos Hardening, Stream Watchdog, Thought Guard & Global Diagnostics",
       });
       const res = await fetch(`http://127.0.0.1:${mirage.port}/v1beta/models/s1:streamGenerateContent?alt=sse`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "x-agy-bridge-token": mirage.bridgeToken, "Content-Type": "application/json" },
         body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hello" }] }] }),
       });
       const text = await res.text();

@@ -19,6 +19,7 @@
     "test:watch": "vitest",
     "cli": "tsx packages/cli/src/index.ts",
     "dev:ui": "npm run dev --workspace=@agy-mirage/ui",
+    "predev:sandbox": "npm run build --workspace=@agy-mirage/core",
     "dev:sandbox": "node scripts/dev-sandbox.mjs",
     "start:desktop": "npm run build && npm run start --workspace=@agy-mirage/desktop",
     "dist:mac": "node scripts/package-desktop.mjs --mac --arm64 --x64",

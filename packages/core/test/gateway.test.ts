@@ -84,7 +84,7 @@ async function setup(upstreams: UpstreamProfile[], routeConfig = routes(...upstr
 
   function generate(body: GenAIRequestBody, model = "mirage", operation = "streamGenerateContent", headers = {}, signal?: AbortSignal) {
     return fetch(url + "/v1beta/models/" + model + ":" + operation, {
-      method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal,
+      method: "POST", headers: { "x-agy-bridge-token": gateway.bridgeToken, "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal,
     });
   }
 
@@ -286,7 +286,7 @@ describe("Mirage gateway", () => {
     }
     expect(parts(await frames(await generate(multimodal)))).toMatchObject([{ text: "secondary" }]);
     expect(primaryRequests).toBe(1);
-    const models = await (await fetch(url + "/v1beta/models")).json();
+    const models = await (await fetch(url + "/v1beta/models", { headers: { "x-agy-bridge-token": gateway.bridgeToken } })).json();
     expect(models).toMatchObject({ models: [{ name: "models/mirage@effort-high" }] });
   });
 
@@ -1024,7 +1024,7 @@ describe("anti-drop retry & upstream circuit breaker", () => {
     await gateway.start();
     const baseUrl = `http://127.0.0.1:${gateway.port}`;
     const call = () => fetch(`${baseUrl}/v1beta/models/mirage:streamGenerateContent?alt=sse`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(multimodal),
+      method: "POST", headers: { "x-agy-bridge-token": gateway.bridgeToken, "content-type": "application/json" }, body: JSON.stringify(multimodal),
     });
 
     // 3 consecutive 503s trip the circuit breaker (each fails over immediately to backup)
@@ -1339,7 +1339,7 @@ describe("CC Switch read-only importer & redacted config migration (M6)", () => 
 
     // Trip circuit breaker with 2x 503 then reset via POST /admin/circuits/reset
     const call = () => fetch(`${base}/v1beta/models/mirage:streamGenerateContent?alt=sse`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(multimodal),
+      method: "POST", headers: { "x-agy-bridge-token": gateway.bridgeToken, "content-type": "application/json" }, body: JSON.stringify(multimodal),
     });
     await frames(await call());
     await frames(await call());
@@ -1497,7 +1497,7 @@ describe("CC Switch read-only importer & redacted config migration (M6)", () => 
     const { url, gateway } = await setup([profile("oai", "openai", upstreamUrl)]);
 
     // 1. GET /v1/models
-    const listRes = await fetch(url + "/v1/models");
+    const listRes = await fetch(url + "/v1/models", { headers: { "x-agy-bridge-token": gateway.bridgeToken } });
     expect(listRes.status).toBe(200);
     expect(await listRes.json()).toMatchObject({
       object: "list",
@@ -1506,7 +1506,7 @@ describe("CC Switch read-only importer & redacted config migration (M6)", () => 
 
     // 2. POST /v1/chat/completions (non-streaming + streaming)
     const oaiSync = await fetch(url + "/v1/chat/completions", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { "x-agy-bridge-token": gateway.bridgeToken, "content-type": "application/json" },
       body: JSON.stringify({ model: "mirage", messages: [{ role: "user", content: "hi" }] }),
     });
     expect(oaiSync.status).toBe(200);
@@ -1517,7 +1517,7 @@ describe("CC Switch read-only importer & redacted config migration (M6)", () => 
     });
 
     const oaiStream = await fetch(url + "/v1/chat/completions", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { "x-agy-bridge-token": gateway.bridgeToken, "content-type": "application/json" },
       body: JSON.stringify({ model: "mirage", stream: true, messages: [{ role: "user", content: "hi" }] }),
     });
     expect(oaiStream.status).toBe(200);
@@ -1527,7 +1527,7 @@ describe("CC Switch read-only importer & redacted config migration (M6)", () => 
 
     // 3. POST /v1/messages (Anthropic client -> Mirage -> OpenAI upstream, non-streaming + streaming)
     const anthSync = await fetch(url + "/v1/messages", {
-      method: "POST", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01" },
+      method: "POST", headers: { "x-agy-bridge-token": gateway.bridgeToken, "content-type": "application/json", "anthropic-version": "2023-06-01" },
       body: JSON.stringify({ model: "mirage", max_tokens: 64, messages: [{ role: "user", content: "hi" }] }),
     });
     expect(anthSync.status).toBe(200);
@@ -1538,7 +1538,7 @@ describe("CC Switch read-only importer & redacted config migration (M6)", () => 
     });
 
     const anthStream = await fetch(url + "/v1/messages", {
-      method: "POST", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01" },
+      method: "POST", headers: { "x-agy-bridge-token": gateway.bridgeToken, "content-type": "application/json", "anthropic-version": "2023-06-01" },
       body: JSON.stringify({ model: "mirage", stream: true, max_tokens: 64, messages: [{ role: "user", content: "hi" }] }),
     });
     expect(anthStream.status).toBe(200);

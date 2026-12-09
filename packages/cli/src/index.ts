@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  BridgeStore, ConfigTakeoverManager, DEFAULT_DATA_DIR, createMirageServer,
+  BridgeStore, localAccessKey, ConfigTakeoverManager, DEFAULT_DATA_DIR, createMirageServer,
 } from "@agy-mirage/core";
 
 const usage = `Usage: agy-mirage <start|status|takeover|restore|doctor|probe> [options]
@@ -106,7 +106,7 @@ async function main(): Promise<void> {
     }
     case "takeover": {
       const store = new BridgeStore({ dataDir });
-      print(takeover.takeover(store.getRoutes(), randomBytes(24).toString("hex")));
+      print(takeover.takeover(store.getRoutes(), localAccessKey(dataDir, "bridge", takeover.previousBridgeKey())));
       return;
     }
     case "restore":

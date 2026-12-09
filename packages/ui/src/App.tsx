@@ -1,60 +1,1251 @@
-import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
-import {Moon, RefreshCw, RotateCcw, Sun, WifiOff, X} from 'lucide-react';
-import { MirageLogo } from './components/MirageLogo';
-import {IconCapabilities, IconForwarding, IconHealth, IconInspector, IconOrchestrator, IconProviders, IconSettings, IconSlots} from './components/MirageIcons';
-import {MirageAdminClient,type CapabilitySidecarsState,type Connection,type DiagnosticAction,type ModelCapabilityRecord,type OpenCircuit,type StickyKeyAlert,type Routes,type Upstream,type RecordEntry,type Takeover} from './api/client';
-import RoutingMatrix from './components/RoutingMatrix';import OrchestratorDeck from './components/OrchestratorDeck';import CapabilitiesDeck from './components/CapabilitiesDeck';import UpstreamsVault from './components/UpstreamsVault';import LiveInspector from './components/LiveInspector';import EcosystemDeck from './components/EcosystemDeck';import SettingsDeck from './components/SettingsDeck';import DiagnosticsModal from './components/DiagnosticsModal';import GlobalTooltip from './components/GlobalTooltip';import WelcomeModal,{type OnboardingMode} from './components/WelcomeModal';import TrayPopover from './components/TrayPopover';
-import {I18nContext,fill,getDict,loadLang,saveLang,type Lang} from './i18n';
-type Page='routing'|'orchestrator'|'capabilities'|'upstreams'|'inspector'|'ecosystem'|'settings';
-const initialRoutes:Routes={version:1,defaultSlotId:'',slots:[]};
-const antigravityModelSignature=(r:Routes)=>JSON.stringify({
- d:r.defaultSlotId,
- s:r.slots.map(x=>({id:x.slotId,n:x.displayName,img:Boolean(x.supportsImages),th:Boolean(x.supportsThinking),tl:x.thinkingLevel||'',mt:x.maxTokens||0,mo:x.maxOutputTokens||0,ev:(x.effortVariants||[]).map(v=>v.effort).sort()})),
-});
-// Authentic Antigravity Desktop app icon — borderless transparent arch with subtle drop shadow.
-const officialIcon=<img className="official-emblem-img" src="./assets/antigravity-icon.png" alt="Antigravity" width="34" height="34"/>;
-// Workflow order: add providers first, then slots, then orchestration, then observe.
-const pages:{id:Exclude<Page,'settings'|'ecosystem'|'capabilities'>;icon:typeof IconSlots}[]=[{id:'upstreams',icon:IconProviders},{id:'routing',icon:IconSlots},{id:'orchestrator',icon:IconOrchestrator},{id:'inspector',icon:IconInspector}];
-export default function App(){const query=new URLSearchParams(location.search);const [connection,setConnection]=useState<Connection|null>(query.get('api')&&query.get('token')?{baseUrl:query.get('api')!,adminToken:query.get('token')!}:null);const [url,setUrl]=useState(query.get('api')||'http://127.0.0.1:18765');const [token,setToken]=useState(query.get('token')||'');const [page,setPage]=useState<Page>('routing');const [routes,setRoutes]=useState<Routes>(initialRoutes);const [upstreams,setUpstreams]=useState<Upstream[]>([]);const [records,setRecords]=useState<RecordEntry[]>([]);const [capabilities,setCapabilities]=useState<ModelCapabilityRecord[]>([]);const [sidecars,setSidecars]=useState<CapabilitySidecarsState|null>(null);const [takeover,setTakeover]=useState<Takeover|null>(null);const [preview,setPreview]=useState<{before:unknown;after:unknown}|null>(null);const [status,setStatus]=useState<{host:string;port:number;openCircuits?:OpenCircuit[];keyAlerts?:StickyKeyAlert[]}|null>(null);const [streaming,setStreaming]=useState(false);const [switching,setSwitching]=useState(false);const [toast,setToast]=useState('');const [thoughtAlert,setThoughtAlert]=useState<{model:string;detail:string}|null>(null);const [imageAlert,setImageAlert]=useState<string|null>(null);const [restartReasons,setRestartReasons]=useState<string[]>([]);const [restartDismissed,setRestartDismissed]=useState(false);const [restartingAgy,setRestartingAgy]=useState(false);const [diagOpen,setDiagOpen]=useState(false);const [onboardMode,setOnboardMode]=useState<OnboardingMode>(()=>localStorage.getItem('mirage-welcome-seen')==='1'?'hidden':'modal');const [visitedFeatures,setVisitedFeatures]=useState(()=>localStorage.getItem('mirage-visited-features')==='1');const [theme,setTheme]=useState(()=>localStorage.getItem('mirage-theme')|| (matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));const [lang,setLang]=useState<Lang>(loadLang);const t=getDict(lang);const timers=useRef<{routes?:ReturnType<typeof setTimeout>;upstreams?:ReturnType<typeof setTimeout>}>({});const client=useMemo(()=>connection?new MirageAdminClient(connection):null,[connection]);const tray=query.get('mode')==='tray'||connection?.mode==='tray';
- const notify=useCallback((s:string)=>{setToast(s);setTimeout(()=>setToast(''),4000)},[]);
- const markRestartNeeded=useCallback((reason:string)=>{setRestartReasons(prev=>prev.includes(reason)?prev:[...prev,reason]);setRestartDismissed(false)},[]);
- const restartAntigravity=useCallback(async()=>{if(!client||restartingAgy)return;setRestartingAgy(true);try{const res=await client.restartAntigravity();if(res.restarted||res.simulated){setRestartReasons([]);setRestartDismissed(false)}notify(res.message||(lang==='zh'?'Antigravity Desktop 已重新启动':'Antigravity Desktop restarted'))}catch(e){notify(lang==='zh'?`重启失败，请手动重启 Antigravity：${e instanceof Error?e.message:String(e)}`:`Restart failed: ${e instanceof Error?e.message:String(e)}`)}finally{setRestartingAgy(false)}},[client,lang,notify,restartingAgy]);
- useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem('mirage-theme',theme)},[theme]);
- useEffect(()=>{document.documentElement.lang=lang==='zh'?'zh-CN':'en';saveLang(lang)},[lang]);
- useEffect(()=>{if((page==='capabilities'||page==='orchestrator')&&!visitedFeatures){setVisitedFeatures(true);localStorage.setItem('mirage-visited-features','1')}},[page,visitedFeatures]);
- useEffect(()=>{if(!connection&&window.mirageDesktop)window.mirageDesktop.getConnection().then(setConnection).catch(e=>notify(String(e)))},[connection,notify]);
- useEffect(()=>{const d=window.mirageDesktop;if(!d)return;const u1=d.onNavigate?.(p=>{if(['routing','orchestrator','capabilities','upstreams','inspector','ecosystem','settings'].includes(p))setPage(p as Page)});const u2=d.onOpenDiagnostics?.(()=>setDiagOpen(true));return()=>{u1?.();u2?.()}},[]);
- const refresh=useCallback(async()=>{if(!client)return;try{const [s,r,u,h,t,p,c,sc]=await Promise.all([client.status(),client.routes(),client.upstreams(),client.inspector(),client.takeover(),client.preview(),client.capabilities().catch(()=>({records:[]})),client.capabilitySidecars().catch(()=>null)]);setStatus(s);setRoutes(r);setUpstreams(u.upstreams);setRecords([...h].reverse());setTakeover(t);setPreview(p);setCapabilities(c.records);setSidecars(sc)}catch(e){setStatus(null);notify(fill(t.shell.toast.connectFailed,{e:e instanceof Error?e.message:String(e)}))}},[client,notify,t]);
- useEffect(()=>{void refresh();if(!client)return;const stream=client.stream(r=>{setStreaming(true);setRecords(old=>[r,...old.filter(x=>x.id!==r.id)].slice(0,100));const rescue=r.sanitizations.find(a=>a.rule==='thinking_runaway_rescued');if(rescue)setThoughtAlert({model:r.targetModel||r.slotId,detail:rescue.detail});if(r.sanitizations.some(a=>a.rule==='image_sidecar_unconfigured'))setImageAlert(r.targetModel||r.slotId)},()=>setStreaming(false));stream.onopen=()=>setStreaming(true);const unsubRefresh=window.mirageDesktop?.onRefreshState?.(()=>{void refresh()});return()=>{stream.close();unsubRefresh?.()}},[client,refresh]);
- const routesRef=useRef(routes);routesRef.current=routes;
- const saveRoutes=(r:Routes)=>{const prevSig=antigravityModelSignature(routesRef.current);const nextSig=antigravityModelSignature(r);const modelsChanged=prevSig!==nextSig;setRoutes(r);clearTimeout(timers.current.routes);return new Promise<void>(resolve=>{timers.current.routes=setTimeout(async()=>{try{if(!client)return resolve();const saved=await client.saveRoutes(r);setRoutes(saved);if(modelsChanged&&takeover?.status==='bridged'){markRestartNeeded(lang==='zh'?'模型槽位列表已变更':'Model slots updated');notify(lang==='zh'?'模型槽位已写入配置，需重启 Antigravity 生效':'Model slots saved — restart Antigravity to apply')}else{notify(lang==='zh'?'路由配置已保存并实时生效（无需重启）':'Routing saved & live immediately (no restart needed)')}}catch(e){notify(fill(t.shell.toast.saveFailed,{e:e instanceof Error?e.message:String(e)}))}resolve()},500)})};
- const saveUpstreams=async(u:Upstream[])=>{setUpstreams(u);clearTimeout(timers.current.upstreams);timers.current.upstreams=setTimeout(async()=>{try{if(!client)return;const saved=await client.saveUpstreams(u);setUpstreams(saved.upstreams);notify(lang==='zh'?'供应商配置已保存并实时生效（无需重启）':'Providers saved & live immediately (no restart needed)')}catch(e){notify(fill(t.shell.toast.saveFailed,{e:e instanceof Error?e.message:String(e)}))}},700)};
- const restore=async(source:string)=>{try{if(!client)return;setTakeover(await client.restore(source));setPreview(await client.preview());markRestartNeeded(lang==='zh'?'已恢复官方原生配置':'Restored official native config');notify(t.shell.toast.restored)}catch(e){notify(fill(t.shell.toast.restoreFailed,{e:e instanceof Error?e.message:String(e)}))}};
- const apply=async()=>{try{if(!client)return;setTakeover(await client.apply());setPreview(await client.preview());markRestartNeeded(lang==='zh'?'已开启 Mirage 接管':'Mirage bridge enabled');notify(t.shell.toast.takenOver)}catch(e){notify(fill(t.shell.toast.takeoverFailed,{e:e instanceof Error?e.message:String(e)}))}};
- const loadPreview=async(source?:string)=>{try{if(!client)return;setPreview(await client.preview(source))}catch(e){notify(String(e))}};
- const bridged=takeover?.status==='bridged';const drift=takeover?.status==='external_drift';
- const handleDiagnosticAction=async(action:DiagnosticAction)=>{if(!client)return;if(action.kind==='navigate'&&action.page){setPage(action.page);return}if(action.kind==='reapply_takeover'){await apply();return}if(action.kind==='reset_circuit'){const res=await client.resetCircuit(action.upstreamId);setStatus(s=>s?{...s,openCircuits:res.openCircuits,keyAlerts:res.keyAlerts}:s);notify(lang==='zh'?'已复位熔断状态':'Circuit reset');return}if(action.kind==='apply_network_mode'&&action.upstreamId&&action.networkMode){const next=upstreams.map(u=>u.id===action.upstreamId?{...u,networkMode:action.networkMode}:u);const saved=await client.saveUpstreams(next);setUpstreams(saved.upstreams);notify(lang==='zh'?'已切换出站网络模式':'Outbound network mode updated')}};
- const hasHealthIssue=Boolean((status?.keyAlerts?.length??0)>0||(status?.openCircuits?.length??0)>0||drift);
- const exportBundle=async()=>{if(!client)return;try{const bundle=await client.exportConfig();const blob=new Blob([JSON.stringify(bundle,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`mirage-config-${new Date().toISOString().slice(0,10)}.json`;a.click();URL.revokeObjectURL(a.href);notify(lang==='zh'?'已导出脱敏配置 JSON（不含明文密钥）':'Exported redacted config JSON')}catch(e){notify(String(e))}};
- const importBundle=async(file:File)=>{if(!client)return;try{const parsed=JSON.parse(await file.text());const res=await client.importConfig(parsed);setUpstreams(res.upstreams);setRoutes(res.routes);notify(lang==='zh'?'配置已导入（本机已有密钥自动保留）':'Config imported (existing local keys preserved)')}catch(e){notify(String(e))}};
- const setMode=async(target:'official'|'bridged')=>{if(!client||switching)return;if(target==='bridged'&&bridged)return;if(target==='official'&&!bridged&&!drift)return;setSwitching(true);try{await (target==='bridged'?apply():restore('baseline'))}finally{setSwitching(false)}};
- const toggleTakeover=async()=>{await setMode(bridged?'official':'bridged')};
- const connectionBar=(title:string,hint:string)=><div className="connection"><WifiOff size={18}/><div><strong>{title}</strong><small>{hint}</small></div><input aria-label={t.shell.apiUrl} value={url} onChange={e=>setUrl(e.target.value)}/><input aria-label={t.shell.token} type="password" placeholder={t.shell.tokenPlaceholder} value={token} onChange={e=>setToken(e.target.value)}/><button className="primary-button" onClick={()=>setConnection({baseUrl:url,adminToken:token})}>{t.shell.connect}</button></div>;
- const toastEl=toast&&<div className="toast">{toast}</div>;
- if(tray&&client&&status)return <I18nContext.Provider value={lang}><TrayPopover lang={lang} routes={routes} upstreams={upstreams} records={records} takeover={takeover} port={status.port} save={saveRoutes} onToggleTakeover={()=>void toggleTakeover()} switching={switching}/>{toastEl}</I18nContext.Provider>;
- const isMacElectron=typeof window!=='undefined'&&Boolean(window.mirageDesktop)&&(window.mirageDesktop?.platform==='darwin'||(!window.mirageDesktop?.platform&&/mac/i.test(navigator.platform)));
- const topbarTitle=lang==='zh'
-  ?(bridged?'Mirage 全协议接管中':drift?'外部配置已变更':'Antigravity 官方原生')
-  :(bridged?'Mirage Bridge Active':drift?'External Config Drift':'Antigravity Official Native');
- const topbarSub=lang==='zh'
-  ?(bridged?'本地网关已介入 · 密钥/备援/联网等修改实时热生效':drift?'检测到配置漂移 · 切换「接管」重新同步':'当前未接管 · 保持原始配置')
-  :(bridged?'Local gateway active · Keys, failover & sidecars hot-reload':drift?'Config drift detected · Switch to Managed':'Unmanaged · Keeping original config');
- const switchTip=bridged
-  ?(lang==='zh'?'关闭接管并还原原始配置（需重启 Antigravity 生效）':'Restore original config (restart Antigravity to apply)')
-  :(lang==='zh'?'写入接管配置并切入 Mirage 网关（需重启 Antigravity 生效）':'Enable Mirage bridge (restart Antigravity to apply)');
- return <I18nContext.Provider value={lang}><div className={'app-shell'+(isMacElectron?' is-electron':'')+(bridged?' is-bridged':'')}><header className={'morph-topbar drag-region '+(bridged?'is-bridged':drift?'is-drift':'is-official')}><div className="poster-clip" aria-hidden="true"><div className="poster-layer poster-official" style={{backgroundImage:`url('./assets/topbar-official-${theme==='dark'?'dark':'light'}.jpg')`}}/><div className="poster-layer poster-mirage" style={{backgroundImage:`url('./assets/topbar-mirage-${theme==='dark'?'dark':'light'}.jpg')`}}/><div className="poster-veil"/></div><div className="morph-topbar-state"><div className="morph-emblem-slot"><span className="morph-emblem emblem-off">{officialIcon}</span><span className="morph-emblem emblem-on"><MirageLogo size={36} /></span></div><div><strong className="morph-title-row">{bridged&&<span className="morph-cta-dot" aria-hidden="true"/>}<span>{topbarTitle}</span></strong><small>{topbarSub}</small></div></div><div className="morph-topbar-actions">{client&&status&&restartReasons.length>0&&restartDismissed&&<button type="button" className="restart-pill" data-tooltip={lang==='zh'?'有配置变更需重启 Antigravity Desktop 生效，点击展开':'Pending changes require restarting Antigravity Desktop'} onClick={()=>setRestartDismissed(false)}><span className="restart-pill-dot" aria-hidden="true"/><span>{lang==='zh'?'需重启生效':'Restart Needed'}</span></button>}{client&&status&&<button type="button" className="diag-trigger" data-tooltip={lang==='zh'?'一键全局体检（网络、代理、密钥、熔断与槽位健康）':'Global health check (network, proxy, keys, circuits & slots)'} onClick={()=>setDiagOpen(true)}><IconHealth size={15}/><span>{lang==='zh'?'全局体检':'Health'}</span>{hasHealthIssue&&<span className="diag-badge-dot" aria-hidden="true"/>}</button>}<button type="button" className={'morph-cta'+(bridged?' is-restore':'')} disabled={switching} data-tooltip={switchTip} onClick={()=>void toggleTakeover()}>{bridged?<><RotateCcw size={13.5} aria-hidden="true"/><span>{lang==='zh'?'恢复原生':'Restore Native'}</span></>:<><IconCapabilities size={14}/><span>{lang==='zh'?'开启接管':'Enable Bridge'}</span></>}</button></div></header><div className="app-body"><aside className="sidebar"><nav>{pages.slice(0,3).map(p=><button key={p.id} className={page===p.id?'active':''} onClick={()=>setPage(p.id)}><p.icon size={17}/><span>{t.shell.nav[p.id]}</span>{p.id==='orchestrator'&&<span className="nav-pill">{lang==='zh'?'多脑':'Multi'}</span>}{page===p.id&&<i/>}</button>)}<button className={page==='capabilities'?'active':''} onClick={()=>setPage('capabilities')}><IconCapabilities size={17}/><span>{lang==='zh'?'能力补齐':'Capabilities'}</span><span className="nav-pill accent">{lang==='zh'?'推荐':'Hot'}</span>{page==='capabilities'&&<i/>}</button>{pages.slice(3).map(p=><button key={p.id} className={page===p.id?'active':''} onClick={()=>setPage(p.id)}><p.icon size={17}/><span>{t.shell.nav[p.id]}</span>{page===p.id&&<i/>}</button>)}<button className={page==='ecosystem'?'active':''} onClick={()=>setPage('ecosystem')}><IconForwarding size={17}/><span>{lang==='zh'?'多端转发':'Forwarding'}</span>{page==='ecosystem'&&<i/>}</button><div className="sidebar-divider"/><button className={page==='settings'?'active':''} onClick={()=>setPage('settings')}><IconSettings size={17}/><span>{lang==='zh'?'设置':'Settings'}</span>{page==='settings'&&<i/>}</button></nav><div className="sidebar-bottom"><div className="sidebar-tools"><button className="seg-switch" aria-label="中文 / EN" onClick={()=>setLang(lang==='zh'?'en':'zh')}><span className={lang==='zh'?'on':''}>中文</span><span className={lang==='en'?'on':''}>EN</span></button><button className="theme-button" title={theme==='dark'?t.shell.themeLight:t.shell.themeDark} onClick={()=>setTheme(theme==='dark'?'light':'dark')}>{theme==='dark'?<Sun size={15}/>:<Moon size={15}/>}{theme==='dark'?t.shell.themeLight:t.shell.themeDark}</button></div></div></aside><main><div className="main-content">{(!client||!status)&&connectionBar(t.shell.connectTitle,t.shell.connectHint)}{client&&status&&restartReasons.length>0&&!restartDismissed&&<div className="restart-banner" role="status"><div className="restart-banner-main"><span className="restart-banner-icon" aria-hidden="true"><RefreshCw size={14}/></span><div className="restart-banner-copy"><div className="restart-banner-title"><span>{lang==='zh'?'需重启 Antigravity Desktop 以生效':'Restart Antigravity Desktop to apply'}</span>{restartReasons.map(r=><span key={r} className="restart-banner-tag">{r}</span>)}</div><div className="restart-banner-sub">{lang==='zh'?'上述变更写入了 Antigravity 启动配置，重启后加载（仅改 Key、备援链、网络模式、联网/生图模型等均实时热生效）。':'These edits updated Antigravity startup config files. Keys, failover, network mode, and sidecars hot-reload without restarting.'}</div></div></div><div className="restart-banner-actions"><button type="button" className="restart-banner-btn" disabled={restartingAgy} onClick={()=>void restartAntigravity()}><RefreshCw size={13} className={restartingAgy?'spin':''}/><span>{restartingAgy?(lang==='zh'?'重启中…':'Restarting…'):(lang==='zh'?'立即重启 Antigravity':'Restart Antigravity')}</span></button><button type="button" className="secondary-button" style={{padding:'5px 10px',fontSize:12}} onClick={()=>setRestartDismissed(true)}>{lang==='zh'?'稍后手动重启':'Later'}</button></div></div>}{thoughtAlert&&<div className="drift-alert" style={{marginBottom:12}}><span><strong>{lang==='zh'?`思考守护介入 · ${thoughtAlert.model}`:`Thought Guard · ${thoughtAlert.model}`}</strong> — {lang==='zh'?'检测到模型纯思考超限/复读未输出正文，已保留前段推理并通过「思考接续收敛」抢救本次回复。':'Runaway thinking intercepted; converged into a final answer while preserving leading reasoning.'}</span><button type="button" className="secondary-button" style={{padding:'4px 10px',fontSize:11.5}} onClick={()=>{setPage('inspector');setThoughtAlert(null)}}>{lang==='zh'?'查看诊断':'Inspect'}</button><button type="button" className="icon-button" aria-label={t.modal.close} onClick={()=>setThoughtAlert(null)}><X size={14}/></button></div>}{imageAlert&&<div className="drift-alert" style={{marginBottom:12}}><span><strong>{lang==='zh'?`生图请求已软降级 · ${imageAlert}`:`Image Request Soft-Degraded · ${imageAlert}`}</strong> — {lang==='zh'?'当前未绑定生图通道，已安全拦截防止纯文本模型 400/500 报错；可前往「能力增强」绑定免费 FLUX / Gemini / OpenAI 生图通道。':'No image upstream configured; safely intercepted to prevent errors. Bind an image provider in Capability Sidecars.'}</span><button type="button" className="secondary-button" style={{padding:'4px 10px',fontSize:11.5}} onClick={()=>{setPage('capabilities');setImageAlert(null)}}>{lang==='zh'?'去配置生图':'Configure'}</button><button type="button" className="icon-button" aria-label={t.modal.close} onClick={()=>setImageAlert(null)}><X size={14}/></button></div>}{client&&status&&<div className="main-view-stage" key={page}>{page==='routing'?<RoutingMatrix routes={routes} upstreams={upstreams} capabilities={capabilities} onSaveCapabilityOverride={async payload=>{const saved=await client.setCapabilityOverride(payload);setCapabilities(prev=>[saved,...prev.filter(x=>x.key!==saved.key)])}} save={saveRoutes} onProbe={async id=>{const res=await client.probe(id);if(res.persistedCapability){const cap=res.persistedCapability;setCapabilities(prev=>[cap,...prev.filter(x=>x.key!==cap.key)])}return res}} probe={async id=>{const p=await client.probe(id);return fill(t.shell.probeOk,{ms:Math.round(p.totalMs),n:p.attempts.length})}} onNavigate={p=>setPage(p)}/>:page==='orchestrator'?<OrchestratorDeck routes={routes} upstreams={upstreams} save={saveRoutes} probeSynergy={id=>client.probeSynergy(id)}/>:page==='capabilities'?<CapabilitiesDeck state={sidecars} routes={routes} upstreams={upstreams} capabilities={capabilities} onSaveSidecars={async payload=>{const saved=await client.saveCapabilitySidecars(payload);setSidecars(saved);notify(lang==='zh'?'能力补齐配置已保存并实时生效（无需重启）':'Capability settings saved & live immediately')}} onSaveUpstreams={saveUpstreams} onTestSearch={q=>client.testWebSearch(q)} onProbeSlot={async id=>{const res=await client.probe(id);if(res.persistedCapability){const cap=res.persistedCapability;setCapabilities(prev=>[cap,...prev.filter(x=>x.key!==cap.key)])}return res}} onFetchModels={p=>client.fetchModels(p)} onGetMcpStatus={()=>client.mcpStatus()} onInstallMcp={async()=>{const res=await client.installMcp();markRestartNeeded(lang==='zh'?'已接入 MCP 生图服务':'MCP image tool installed');notify(lang==='zh'?'已写入 Antigravity MCP 生图配置，需重启 Antigravity 生效':'Installed Mirage MCP image tool — restart Antigravity to apply');return res}} onGoUpstreams={()=>setPage('upstreams')}/>:page==='upstreams'?<UpstreamsVault upstreams={upstreams} save={saveUpstreams} routes={routes} onSaveRoutes={saveRoutes} fetchModels={p=>client.fetchModels(p)} openCircuits={status.openCircuits} keyAlerts={status.keyAlerts} onResetCircuit={async id=>{const res=await client.resetCircuit(id);setStatus(s=>s?{...s,openCircuits:res.openCircuits,keyAlerts:res.keyAlerts}:s);notify(lang==='zh'?'已复位状态':'Status reset')}} previewLocalApps={()=>client.previewLocalApps()} applyLocalApps={async ids=>{const res=await client.applyLocalApps(ids);setUpstreams(res.upstreams);notify(lang==='zh'?`已导入 ${res.imported} 个供应商`:`Imported ${res.imported} provider(s)`);return res}} parseImportText={text=>client.parseImportText(text)} applyParsedImport={async items=>{const res=await client.applyParsedImport(items);setUpstreams(res.upstreams);notify(lang==='zh'?`已智能导入 ${res.imported} 个供应商`:`Imported ${res.imported} provider(s)`);return res}}/>:page==='inspector'?<LiveInspector records={records} streaming={streaming} fetchStats={(period)=>client.stats(period)} fetchErrorLogs={()=>client.errorLogs().then(x=>x.entries)} clearErrorLogs={()=>client.clearErrorLogs()} clear={(resetStats)=>void client.clearInspector(!!resetStats).then(()=>{setRecords([]);notify(resetStats?(lang==='zh'?'已清空请求流并重置累计统计':'Cleared feed & reset cumulative stats'):t.shell.toast.recordsCleared)}).catch(e=>notify(String(e)))}/>:page==='ecosystem'?<EcosystemDeck status={status} routes={routes} ccSwitchDetected={takeover?.ccSwitchDetected}/>:page==='settings'?<SettingsDeck status={status} takeover={takeover} preview={preview} records={records} onPreviewSource={loadPreview} onRestore={restore} onExportBundle={exportBundle} onImportBundle={importBundle} onOpenWelcome={()=>setOnboardMode('floating')} connectionBar={connectionBar(t.v23.overrideTitle,t.v23.overrideDesc)}/>:null}</div>}</div></main></div>
- {diagOpen&&client&&<DiagnosticsModal onClose={()=>setDiagOpen(false)} onRun={deep=>client.runDiagnostics(deep)} onAction={handleDiagnosticAction}/>}
- {client&&status&&<WelcomeModal mode={onboardMode} onModeChange={setOnboardMode} onDismissForever={()=>{setOnboardMode('hidden');localStorage.setItem('mirage-welcome-seen','1')}} onNavigate={p=>setPage(p)} onEnableBridge={()=>void setMode('bridged')} progress={{hasUpstreams:upstreams.length>0,hasSlots:routes.slots.length>0,visitedFeatures,isBridged:bridged}}/>}
- <GlobalTooltip/>
- {toastEl}</div></I18nContext.Provider>
+import { NoticeBar } from './components/NoticeBar';
+import { addRestartReason, requestNotice, type RestartReason } from './feedback';
+import { failureHint, nextFailure } from './feedback';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { gatewayLabel, gatewayHost } from './gateway-state';
+import { WifiOff, X } from 'lucide-react';
+import { Workspace, RouteHeader, Prompt, type Page } from './components/Workspace';
+import {
+  MirageAdminClient,
+  type CapabilitySidecarsState,
+  type Connection,
+  type DiagnosticAction,
+  type ModelCapabilityRecord,
+  type OpenCircuit,
+  type StickyKeyAlert,
+  type Routes,
+  type Upstream,
+  type RecordEntry,
+  type Takeover,
+} from './api/client';
+import RoutingMatrix from './components/RoutingMatrix';
+import OrchestratorDeck from './components/OrchestratorDeck';
+import CapabilitiesDeck from './components/CapabilitiesDeck';
+import UpstreamsVault from './components/UpstreamsVault';
+import LiveInspector from './components/LiveInspector';
+import EcosystemDeck from './components/EcosystemDeck';
+import SettingsDeck from './components/SettingsDeck';
+import DiagnosticsModal from './components/DiagnosticsModal';
+import GlobalTooltip from './components/GlobalTooltip';
+import WelcomeModal, { type OnboardingMode } from './components/WelcomeModal';
+import TrayPopover from './components/TrayPopover';
+import { I18nContext, fill, getDict, loadLang, saveLang, type Lang } from './i18n';
+const initialRoutes: Routes = { version: 1, defaultSlotId: '', slots: [] };
+const antigravityModelSignature = (r: Routes) =>
+  JSON.stringify({
+    d: r.defaultSlotId,
+    s: r.slots.map((x) => ({
+      id: x.slotId,
+      n: x.displayName,
+      img: Boolean(x.supportsImages),
+      th: Boolean(x.supportsThinking),
+      tl: x.thinkingLevel || '',
+      mt: x.maxTokens || 0,
+      mo: x.maxOutputTokens || 0,
+      ev: (x.effortVariants || []).map((v) => v.effort).sort(),
+    })),
+  });
+export default function App() {
+  const query = new URLSearchParams(location.search);
+  const [connection, setConnection] = useState<Connection | null>(
+    query.get('api') && query.get('token')
+      ? { baseUrl: query.get('api')!, adminToken: query.get('token')! }
+      : null,
+  );
+  const [url, setUrl] = useState(query.get('api') || 'http://127.0.0.1:18765');
+  const [token, setToken] = useState(query.get('token') || '');
+  const [backupRequest, openBackups] = useState(0);
+  const [page, setPage] = useState<Page>('routing');
+  const [routes, setRoutes] = useState<Routes>(initialRoutes);
+  const [upstreams, setUpstreams] = useState<Upstream[]>([]);
+  const [records, setRecords] = useState<RecordEntry[]>([]);
+  const [capabilities, setCapabilities] = useState<ModelCapabilityRecord[]>([]);
+  const [sidecars, setSidecars] = useState<CapabilitySidecarsState | null>(null);
+  const [takeover, setTakeover] = useState<Takeover | null>(null);
+  const [preview, setPreview] = useState<{
+    before: unknown;
+    after: unknown;
+  } | null>(null);
+  const [status, setStatus] = useState<{
+    host: string;
+    port: number;
+    openCircuits?: OpenCircuit[];
+    keyAlerts?: StickyKeyAlert[];
+  } | null>(null);
+  const [streaming, setStreaming] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [toast, setToast] = useState('');
+  const [offline, setOffline] = useState(false);
+  const [failure, setFailure] = useState('');
+  const [requestFailure, setRequestFailure] = useState<RecordEntry | null>(null);
+  const [imageRequest, openImage] = useState(0);
+  const toastTimer = useRef<number | undefined>(undefined);
+  const [inspectId, setInspectId] = useState('');
+  const [selectedSlot, setSelectedSlot] = useState('');
+  const inspectRequest = (r: RecordEntry) => {
+    setSelectedSlot(r.slotId);
+    setInspectId(r.id);
+    setPage('inspector');
+  };
+  const [thoughtAlert, setThoughtAlert] = useState<{
+    id: string;
+    model: string;
+  } | null>(null);
+  const [imageAlert, setImageAlert] = useState<string | null>(null);
+  const [restartReasons, setRestartReasons] = useState<RestartReason[]>([]);
+  const [restartFailed, setRestartFailed] = useState(false);
+  const [restartDismissed, setRestartDismissed] = useState(false);
+  const [restartPrompt, showRestartPrompt] = useState(false);
+  const [restartingAgy, setRestartingAgy] = useState(false);
+  const [diagOpen, setDiagOpen] = useState(false);
+  const [onboardMode, setOnboardMode] = useState<OnboardingMode>(() =>
+    localStorage.getItem('mirage-welcome-seen') === '1' ? 'hidden' : 'modal',
+  );
+  const [theme, setTheme] = useState(
+    () =>
+      localStorage.getItem('mirage-theme') ||
+      (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
+  );
+  const [lang, setLang] = useState<Lang>(loadLang);
+  const t = getDict(lang);
+  const client = useMemo(() => (connection ? new MirageAdminClient(connection) : null), [connection]);
+  const tray = query.get('mode') === 'tray' || connection?.mode === 'tray';
+  const notify = useCallback((s: string) => {
+    window.clearTimeout(toastTimer.current);
+    setFailure('');
+    setToast(s);
+    toastTimer.current = window.setTimeout(() => setToast(''), 4000);
+  }, []);
+  const warn = useCallback((message: string) => {
+    setToast('');
+    setFailure(message);
+  }, []);
+  useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+  const markRestartNeeded = useCallback((reason: RestartReason) => {
+    setToast('');
+    setFailure('');
+    setRestartFailed(false);
+    setRestartReasons((prev) => addRestartReason(prev, reason));
+    setRestartDismissed(false);
+  }, []);
+  const restartAntigravity = useCallback(async () => {
+    if (!client || restartingAgy) return;
+    setFailure('');
+    setRestartingAgy(true);
+    setRestartFailed(false);
+    setRestartDismissed(false);
+    setToast('');
+    try {
+      const res = await client.restartAntigravity();
+      if (res.restarted || res.simulated) {
+        setFailure('');
+        setRestartReasons([]);
+        setRestartDismissed(false);
+      }
+      if (res.restarted || res.simulated)
+        notify(
+          res.simulated
+            ? L('已模拟重启', 'Restart simulated')
+            : L('Antigravity 已重启', 'Antigravity restarted'),
+        );
+      else setRestartFailed(true);
+    } catch {
+      setRestartFailed(true);
+    } finally {
+      setRestartingAgy(false);
+    }
+  }, [client, lang, notify, restartingAgy]);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('mirage-theme', theme);
+  }, [theme]);
+  useEffect(() => {
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    saveLang(lang);
+  }, [lang]);
+  const [decision, setDecision] = useState<'apply' | 'restore' | null>(null);
+  const [editor, setEditor] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [manage, setManage] = useState(false);
+  const [prior, setPrior] = useState('');
+  const zh = lang === 'zh';
+  const L = (a: string, b: string) => (zh ? a : b);
+  const dismissGuide = () => {
+    setOnboardMode('hidden');
+    localStorage.setItem('mirage-welcome-seen', '1');
+  };
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'mirage-lang') setLang(loadLang());
+      if (event.key === 'mirage-theme' && event.newValue) setTheme(event.newValue);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+  useEffect(() => {
+    if (!tray) void window.mirageDesktop?.setLanguage?.(lang);
+  }, [lang, tray]);
+  useEffect(() => {
+    setToast('');
+  }, [lang]);
+  useEffect(() => {
+    const onFocus = () => {
+      if (client)
+        void client
+          .routes()
+          .then(setRoutes)
+          .catch(() => {});
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [client]);
+  useEffect(() => {
+    if (!connection && window.mirageDesktop)
+      window.mirageDesktop
+        .getConnection()
+        .then(setConnection)
+        .catch(() =>
+          warn(L('操作失败，请检查本机服务后重试', 'Operation failed. Check the local service and retry.')),
+        );
+  }, [connection, notify]);
+  useEffect(() => {
+    const d = window.mirageDesktop;
+    if (!d) return;
+    const u1 = d.onNavigate?.((p) => {
+      if (p.startsWith('request:')) {
+        setInspectId(p.slice(8));
+        setPage('inspector');
+        setThoughtAlert((prev) => (prev?.id === p.slice(8) ? null : prev));
+        setRequestFailure((prev) => (prev?.id === p.slice(8) ? null : prev));
+      }
+      if (p === 'image') {
+        openImage((n) => n + 1);
+        setPage('capabilities');
+        setImageAlert(null);
+      }
+      if (p === 'routes-updated') markRestartNeeded('routes');
+      if (p === 'restart') showRestartPrompt(true);
+      if (p === 'manage') {
+        setPage('routing');
+        setManage(true);
+      }
+      setOnboardMode('hidden');
+      if (
+        [
+          'routing',
+          'orchestrator',
+          'capabilities',
+          'upstreams',
+          'inspector',
+          'ecosystem',
+          'settings',
+        ].includes(p)
+      )
+        setPage(p as Page);
+    });
+    const u2 = d.onOpenDiagnostics?.(() => {
+      setOnboardMode('hidden');
+      setDiagOpen(true);
+    });
+    return () => {
+      u1?.();
+      u2?.();
+    };
+  }, []);
+  const reconnecting = useRef(false);
+  const refresh = useCallback(async () => {
+    if (!client) return;
+    try {
+      const [s, r, u, h, t, p, c, sc] = await Promise.all([
+        client.status(),
+        client.routes(),
+        client.upstreams(),
+        client.inspector(),
+        client.takeover(),
+        client.preview().catch(() => null),
+        client.capabilities().catch(() => ({ records: [] })),
+        client.capabilitySidecars().catch(() => null),
+      ]);
+      setOffline(false);
+      setStatus(s);
+      setRoutes(r);
+      setUpstreams(u.upstreams);
+      setRecords([...h].reverse());
+      setTakeover(t);
+      setPreview(p);
+      setCapabilities(c.records);
+      setSidecars(sc);
+    } catch (e) {
+      setOffline(true);
+    }
+  }, [client]);
+  useEffect(() => {
+    void refresh();
+    if (!client) return;
+    if (!connection || !URL.canParse(connection.baseUrl)) {
+      setOffline(true);
+      return;
+    }
+    const stream = client.stream(
+      (r) => {
+        setStreaming(true);
+        setRequestFailure((prev) => nextFailure(prev, r));
+        setRecords((old) => [r, ...old.filter((x) => x.id !== r.id)].slice(0, 100));
+        const kind = requestNotice(r);
+        if (kind === 'thought') setThoughtAlert({ id: r.id, model: r.targetModel || r.slotId });
+        if (kind === 'image') setImageAlert(r.targetModel || r.slotId);
+      },
+      () => {
+        reconnecting.current = true;
+        setStreaming(false);
+        setOffline(true);
+      },
+    );
+    stream.onopen = () => {
+      setStreaming(true);
+      if (reconnecting.current) {
+        reconnecting.current = false;
+        void refresh();
+      }
+    };
+    const unsubRefresh = window.mirageDesktop?.onRefreshState?.(() => {
+      void refresh();
+    });
+    return () => {
+      stream.close();
+      unsubRefresh?.();
+    };
+  }, [client, refresh, connection]);
+  const routesRef = useRef(routes);
+  routesRef.current = routes;
+  const saveError = async (e: unknown) => {
+    if (e instanceof Error && e.message === '409') await refresh();
+    warn(
+      e instanceof Error && e.message === '409'
+        ? lang === 'zh'
+          ? '其他窗口已修改配置，已刷新，请重新操作'
+          : 'Configuration changed elsewhere. Refreshed, please retry.'
+        : fill(t.shell.toast.saveFailed, {
+            e: e instanceof Error ? e.message : String(e),
+          }),
+    );
+  };
+  const selectPrimary = async (slot: Routes['slots'][number], upstreamId: string) => {
+    if (!client) return;
+    try {
+      setRoutes(await client.switchPrimary(slot.slotId, upstreamId, slot.targets));
+      setFailure('');
+      notify(L('主供应商已切换，下次请求生效', 'Provider changed for the next request'));
+      void window.mirageDesktop?.routesChanged?.();
+    } catch (e) {
+      await saveError(e);
+    }
+  };
+  const saveRoutes = async (r: Routes) => {
+    if (!client) return false;
+    const changed = antigravityModelSignature(routesRef.current) !== antigravityModelSignature(r);
+    setSaving(true);
+    try {
+      const saved = await client.saveRoutes(r);
+      setRoutes(saved);
+      void window.mirageDesktop?.routesChanged?.();
+      if (changed && takeover?.status === 'bridged') {
+        markRestartNeeded('routes');
+      } else notify(L('路由已保存，下次请求生效', 'Routes saved for the next request'));
+    } catch (e) {
+      await saveError(e);
+      return false;
+    } finally {
+      setSaving(false);
+    }
+    setFailure('');
+    return true;
+  };
+  const saveUpstreams = async (u: Upstream[]) => {
+    if (!client) return false;
+    setSaving(true);
+    try {
+      const saved = await client.saveUpstreams(u);
+      setUpstreams(saved.upstreams);
+      notify(L('供应商已保存', 'Providers saved'));
+      void window.mirageDesktop?.routesChanged?.();
+    } catch (e) {
+      await saveError(e);
+      return false;
+    } finally {
+      setSaving(false);
+    }
+    setFailure('');
+    return true;
+  };
+  const restore = async (source: string) => {
+    try {
+      if (!client) return;
+      const result = await client.restore(source);
+      setTakeover(result);
+      setPreview(await client.preview().catch(() => null));
+
+      void window.mirageDesktop?.routesChanged?.();
+      markRestartNeeded('restore');
+    } catch (e) {
+      warn(
+        fill(t.shell.toast.restoreFailed, {
+          e: e instanceof Error ? e.message : String(e),
+        }),
+      );
+    }
+  };
+  const apply = async () => {
+    try {
+      if (!client) return;
+      setTakeover(await client.apply());
+      setPreview(await client.preview().catch(() => null));
+      void window.mirageDesktop?.routesChanged?.();
+      markRestartNeeded('apply');
+    } catch (e) {
+      warn(
+        fill(t.shell.toast.takeoverFailed, {
+          e: e instanceof Error ? e.message : String(e),
+        }),
+      );
+    }
+  };
+  const loadPreview = async (source?: string) => {
+    try {
+      if (!client) return;
+      setPreview(await client.preview(source));
+    } catch (e) {
+      warn(
+        e instanceof SyntaxError
+          ? L('文件不是有效的 JSON，请检查后重试', 'Invalid JSON. Check the file and retry.')
+          : String(e),
+      );
+    }
+  };
+  const bridged = takeover?.status === 'bridged';
+  const drift = takeover?.status === 'external_drift';
+  const handleDiagnosticAction = async (action: DiagnosticAction) => {
+    if (!client) return;
+    if (action.kind === 'navigate' && action.page) {
+      setPage(action.page);
+      return;
+    }
+    if (action.kind === 'reapply_takeover') {
+      setDecision('apply');
+      return;
+    }
+    if (action.kind === 'reset_circuit') {
+      const res = await client.resetCircuit(action.upstreamId);
+      setStatus((s) => (s ? { ...s, openCircuits: res.openCircuits, keyAlerts: res.keyAlerts } : s));
+      notify(lang === 'zh' ? '已复位熔断状态' : 'Circuit reset');
+      return;
+    }
+    if (action.kind === 'apply_network_mode' && action.upstreamId && action.networkMode) {
+      const next = upstreams.map((u) =>
+        u.id === action.upstreamId ? { ...u, networkMode: action.networkMode } : u,
+      );
+      const saved = await client.saveUpstreams(next);
+      setUpstreams(saved.upstreams);
+      notify(lang === 'zh' ? '已切换出站网络模式' : 'Outbound network mode updated');
+    }
+  };
+  const hasHealthIssue = Boolean(
+    (status?.keyAlerts?.length ?? 0) > 0 || (status?.openCircuits?.length ?? 0) > 0 || drift,
+  );
+  const exportBundle = async () => {
+    if (!client) return;
+    try {
+      const bundle = await client.exportConfig();
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+        type: 'application/json',
+      });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `mirage-config-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      notify(lang === 'zh' ? '已导出脱敏配置 JSON（不含明文密钥）' : 'Exported redacted config JSON');
+    } catch (e) {
+      warn(
+        e instanceof SyntaxError
+          ? L('文件不是有效的 JSON，请检查后重试', 'Invalid JSON. Check the file and retry.')
+          : String(e),
+      );
+    }
+  };
+  const importBundle = async (file: File) => {
+    if (!client) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const counts = (old: number, list?: unknown[]) =>
+        Array.isArray(list) ? old + ' → ' + list.length : L('不变', 'Unchanged');
+      if (
+        !window.confirm(
+          L(
+            '导入将替换相应列表。请先核对数量并保留备份。',
+            'Import replaces the supplied lists. Verify counts and keep a backup.',
+          ) +
+            '\n' +
+            L('供应商', 'Providers') +
+            ' ' +
+            counts(upstreams.length, parsed.upstreams) +
+            '\n' +
+            L('槽位', 'Slots') +
+            ' ' +
+            counts(routes.slots.length, parsed.routes?.slots),
+        )
+      )
+        return;
+      const res = await client.importConfig(parsed);
+      const needsRestart =
+        takeover?.status === 'bridged' &&
+        antigravityModelSignature(routesRef.current) !== antigravityModelSignature(res.routes);
+      setUpstreams(res.upstreams);
+      setRoutes(res.routes);
+      void window.mirageDesktop?.routesChanged?.();
+      if (needsRestart) {
+        setFailure('');
+        markRestartNeeded('routes');
+        return;
+      }
+      notify(
+        lang === 'zh'
+          ? '配置已导入（本机已有密钥自动保留）'
+          : 'Config imported (existing local keys preserved)',
+      );
+    } catch (e) {
+      warn(
+        e instanceof SyntaxError
+          ? L('文件不是有效的 JSON，请检查后重试', 'Invalid JSON. Check the file and retry.')
+          : String(e),
+      );
+    }
+  };
+  const requestBridge = async () => {
+    if (!client || !takeover || switching || takeover.configInvalid) return;
+    if (!bridged) {
+      setDecision('apply');
+      return;
+    }
+    setPrior('');
+    setDecision('restore');
+    try {
+      const preview = await client.preview('previous');
+      const g = (preview.after as { gateway?: { enabled?: boolean; url?: string } }).gateway;
+      setPrior(
+        g?.enabled
+          ? g.url
+            ? new URL(g.url).host
+            : L('外部网关', 'External gateway')
+          : L('官方直连', 'Official direct'),
+      );
+    } catch {
+      setPrior('');
+    }
+  };
+  const confirmMode = async (source?: string) => {
+    setSwitching(true);
+    setDecision(null);
+    try {
+      if (source) await restore(source);
+      else await apply();
+    } finally {
+      setSwitching(false);
+    }
+  };
+  const restartLabels: Record<RestartReason, string> = {
+    routes: L('模型列表', 'Model list'),
+    apply: L('接管配置', 'Bridge configuration'),
+    restore: L('已恢复的配置', 'Restored configuration'),
+    mcp: L('生图服务', 'Image MCP'),
+  };
+  const connectionBar = (title: string, hint: string) => (
+    <div className="connection">
+      <WifiOff size={18} />
+      <div>
+        <strong>{title}</strong>
+        <small>{hint}</small>
+      </div>
+      <input aria-label={t.shell.apiUrl} value={url} onChange={(e) => setUrl(e.target.value)} />
+      <input
+        aria-label={t.shell.token}
+        type="password"
+        placeholder={t.shell.tokenPlaceholder}
+        value={token}
+        onChange={(e) => setToken(e.target.value)}
+      />
+      <button
+        className="primary-button"
+        onClick={() => {
+          try {
+            const endpoint = new URL(url);
+            if (
+              !['https:', 'http:'].includes(endpoint.protocol) ||
+              !token.trim() ||
+              endpoint.username ||
+              endpoint.password
+            )
+              throw Error();
+            setFailure('');
+            setConnection({ baseUrl: endpoint.origin, adminToken: token.trim() });
+          } catch {
+            warn(L('请输入有效的网关地址和管理令牌。', 'Enter a valid gateway URL and admin token.'));
+          }
+        }}
+      >
+        {t.shell.connect}
+      </button>
+    </div>
+  );
+  useEffect(() => {
+    if (manage && takeover && client) {
+      setManage(false);
+      void requestBridge();
+    }
+  }, [manage, takeover, client]);
+  const toastEl = failure ? (
+    <div
+      key="save-error"
+      className={tray ? 'toast failure-toast' : 'notice-content failure-toast'}
+      role="alert"
+    >
+      <span>{failure}</span>
+      <button className="icon-button" aria-label={t.modal.close} onClick={() => setFailure('')}>
+        <X size={15} />
+      </button>
+    </div>
+  ) : (
+    toast && (
+      <div role="status" className="toast">
+        {toast}
+      </div>
+    )
+  );
+  if (tray)
+    return (
+      <I18nContext.Provider value={lang}>
+        <TrayPopover
+          lang={lang}
+          routes={routes}
+          upstreams={upstreams}
+          records={records}
+          takeover={takeover}
+          port={offline ? undefined : status?.port}
+          selectPrimary={selectPrimary}
+          onToggleTakeover={window.mirageDesktop?.manageBridge}
+          switching={switching || offline || !status}
+        />
+        {toastEl}
+      </I18nContext.Provider>
+    );
+  const isMacElectron =
+    typeof window !== 'undefined' &&
+    Boolean(window.mirageDesktop) &&
+    (window.mirageDesktop?.platform === 'darwin' ||
+      (!window.mirageDesktop?.platform && /mac/i.test(navigator.platform)));
+  const routePage = page === 'routing' || page === 'orchestrator';
+  const showGuide = onboardMode === 'modal' && status && !takeover?.configInvalid;
+  const openTray = window.mirageDesktop?.showTray;
+  const manualRestart = window.mirageDesktop?.platform !== 'darwin';
+  const newItem = () => {
+    if (!upstreams.length) {
+      setPage('upstreams');
+      notify(L('请先添加供应商', 'Add a provider first'));
+      return;
+    }
+    setEditor('');
+  };
+  return (
+    <I18nContext.Provider value={lang}>
+      <Workspace
+        page={page}
+        setPage={(p) => {
+          setEditor(null);
+          setPage(p);
+          if (onboardMode === 'modal') setOnboardMode('minimized');
+        }}
+        mac={!!isMacElectron}
+        port={offline ? undefined : status?.port}
+        issue={!!(hasHealthIssue || takeover?.configInvalid)}
+        diagnose={() => setDiagOpen(true)}
+        lang={lang}
+        setLang={setLang}
+        theme={theme}
+        setTheme={setTheme}
+        onTray={openTray}
+        feedback={
+          !showGuide &&
+          !restartPrompt &&
+          !decision &&
+          !diagOpen && (
+            <NoticeBar>
+              {failure && toastEl}
+              {takeover?.configInvalid && (
+                <div key="config" className="notice-content" role="alert">
+                  <span>
+                    {lang === 'zh'
+                      ? '无法解析配置文件。请检查 JSON 或恢复已知可用的备份。'
+                      : 'Invalid JSON. Repair the file or restore a backup.'}
+                  </span>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => {
+                      openBackups((n) => n + 1);
+                      setPage('settings');
+                    }}
+                  >
+                    {lang === 'zh' ? '查看备份' : 'View backups'}
+                  </button>{' '}
+                  <button type="button" className="secondary-button" onClick={() => void refresh()}>
+                    {lang === 'zh' ? '重新检查' : 'Check again'}
+                  </button>
+                </div>
+              )}
+              {offline && (
+                <div key="offline" className="notice-content offline" role="alert">
+                  <span>
+                    {L(
+                      '网关连接异常，当前数据可能已过期。请检查服务或管理凭据。',
+                      'Gateway connection interrupted. Data may be stale. Check the service and admin credentials.',
+                    )}
+                  </span>
+                  <button className="secondary-button" onClick={() => void refresh()}>
+                    {L('重新连接', 'Reconnect')}
+                  </button>
+                </div>
+              )}
+              {requestFailure && (
+                <div key="request" className="notice-content request-problem" role="alert">
+                  <span>
+                    <strong>
+                      {requestFailure.upstreamName || requestFailure.slotId} · HTTP{' '}
+                      {requestFailure.statusCode}
+                    </strong>{' '}
+                    · {failureHint(requestFailure.statusCode, lang)}
+                  </span>
+                  <button
+                    className="secondary-button inspect-failure"
+                    onClick={() => {
+                      inspectRequest(requestFailure);
+                      setRequestFailure(null);
+                    }}
+                  >
+                    {L('查看请求', 'Inspect request')}
+                  </button>
+                  <button className="secondary-button" onClick={() => setPage('upstreams')}>
+                    {L('供应商', 'Providers')}
+                  </button>
+                  <button
+                    className="icon-button"
+                    aria-label={t.modal.close}
+                    onClick={() => setRequestFailure(null)}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              )}
+              {thoughtAlert && (
+                <div key="thought" className="notice-content" role="status">
+                  <span>
+                    <strong>
+                      {lang === 'zh'
+                        ? `思考守护介入 · ${thoughtAlert.model}`
+                        : `Thought Guard · ${thoughtAlert.model}`}
+                    </strong>{' '}
+                    —{' '}
+                    {lang === 'zh'
+                      ? '检测到重复推理，已请求模型给出最终答复。'
+                      : 'Repetitive reasoning detected. A final answer was requested.'}
+                  </span>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    style={{ padding: '4px 10px', fontSize: 11.5 }}
+                    onClick={() => {
+                      setInspectId(thoughtAlert.id);
+                      setPage('inspector');
+                      setThoughtAlert(null);
+                    }}
+                  >
+                    {lang === 'zh' ? '查看诊断' : 'Inspect'}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={t.modal.close}
+                    onClick={() => setThoughtAlert(null)}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
+              {imageAlert && (
+                <div key="image" className="notice-content" role="status">
+                  <span>
+                    <strong>
+                      {lang === 'zh'
+                        ? `生图未启用 · ${imageAlert}`
+                        : `Image generation unavailable · ${imageAlert}`}
+                    </strong>{' '}
+                    —{' '}
+                    {lang === 'zh'
+                      ? '请在扩展能力中选择生图模型。'
+                      : 'Choose an image model in Capabilities.'}
+                  </span>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    style={{ padding: '4px 10px', fontSize: 11.5 }}
+                    onClick={() => {
+                      openImage((n) => n + 1);
+                      setPage('capabilities');
+                      setImageAlert(null);
+                    }}
+                  >
+                    {lang === 'zh' ? '去配置生图' : 'Configure'}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={t.modal.close}
+                    onClick={() => setImageAlert(null)}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
+              {client &&
+                status &&
+                !restartDismissed &&
+                (restartReasons.length > 0 || restartFailed || restartingAgy) && (
+                  <div
+                    key="restart"
+                    data-kind="restart"
+                    className="notice-content"
+                    role={restartFailed ? 'alert' : 'status'}
+                  >
+                    <span>
+                      <strong>
+                        {restartFailed
+                          ? L(
+                              '重启未完成，请重试或手动重启 Antigravity',
+                              'Restart failed. Retry or restart Antigravity manually',
+                            )
+                          : restartingAgy
+                            ? L('正在重启 Antigravity…', 'Restarting Antigravity…')
+                            : manualRestart
+                              ? L(
+                                  '请手动重启 Antigravity 以应用更改',
+                                  'Restart Antigravity manually to apply changes',
+                                )
+                              : L('重启 Antigravity 以应用更改', 'Restart Antigravity to apply changes')}
+                      </strong>
+                      {restartReasons.length > 0 && (
+                        <small>{restartReasons.map((r) => restartLabels[r]).join(' · ')}</small>
+                      )}
+                    </span>
+                    {!manualRestart && !restartingAgy && (
+                      <button
+                        className="secondary-button restart-now"
+                        onClick={() => showRestartPrompt(true)}
+                      >
+                        {restartFailed ? L('重试', 'Retry') : L('立即重启', 'Restart now')}
+                      </button>
+                    )}
+                    {!restartingAgy && (
+                      <button
+                        className="text-button restart-later"
+                        onClick={() => {
+                          setRestartDismissed(true);
+                          setRestartFailed(false);
+                        }}
+                      >
+                        {restartReasons.length ? L('稍后', 'Later') : t.modal.close}
+                      </button>
+                    )}
+                  </div>
+                )}
+            </NoticeBar>
+          )
+        }
+        notice={
+          <>
+            {saving && <small>{L('保存中…', 'Saving…')}</small>}
+            {!restartPrompt && !decision && !diagOpen && restartDismissed && restartReasons.length > 0 && (
+              <button className="pending" onClick={() => setRestartDismissed(false)}>
+                {L('待重启', 'Restart pending')}
+              </button>
+            )}
+            {!routePage && status && !takeover?.configInvalid && (
+              <button className="gateway-shortcut" onClick={() => setPage('routing')}>
+                {gatewayLabel(takeover, lang)}
+              </button>
+            )}
+          </>
+        }
+      >
+        {!showGuide && (
+          <>
+            {(!client || (!status && offline)) && connectionBar(t.shell.connectTitle, t.shell.connectHint)}
+            {client && status && (
+              <div className="main-view-stage" key={page}>
+                {routePage && (
+                  <RouteHeader
+                    state={takeover}
+                    routes={routes}
+                    groups={page === 'orchestrator'}
+                    busy={switching || saving || offline}
+                    toggle={requestBridge}
+                    change={(g) => {
+                      setEditor(null);
+                      setPage(g ? 'orchestrator' : 'routing');
+                    }}
+                    create={newItem}
+                  />
+                )}
+                {page === 'routing' ? (
+                  <RoutingMatrix
+                    inspect={inspectRequest}
+                    selectedSlot={selectedSlot}
+                    selectSlot={setSelectedSlot}
+                    records={records}
+                    choose={selectPrimary}
+                    editor={editor}
+                    clearEditor={() => setEditor(null)}
+                    editGroup={(s) => {
+                      setEditor(s.slotId);
+                      setPage('orchestrator');
+                    }}
+                    addProvider={() => setPage('upstreams')}
+                    routes={routes}
+                    upstreams={upstreams}
+                    capabilities={capabilities}
+                    onSaveCapabilityOverride={async (payload) => {
+                      try {
+                        const saved = await client.setCapabilityOverride(payload);
+                        setCapabilities((prev) => [saved, ...prev.filter((x) => x.key !== saved.key)]);
+                      } catch {
+                        warn(
+                          L(
+                            '路由已保存，能力档案更新失败，请重新测试。',
+                            'Route saved, but capability profile update failed. Retest the model.',
+                          ),
+                        );
+                      }
+                    }}
+                    save={saveRoutes}
+                    onProbe={async (id) => {
+                      const res = await client.probe(id);
+                      if (res.persistedCapability) {
+                        const cap = res.persistedCapability;
+                        setCapabilities((prev) => [cap, ...prev.filter((x) => x.key !== cap.key)]);
+                      }
+                      return res;
+                    }}
+                    probe={async (id) => {
+                      const p = await client.probe(id);
+                      return fill(t.shell.probeOk, {
+                        ms: Math.round(p.totalMs),
+                        n: p.attempts.length,
+                      });
+                    }}
+                    onNavigate={(p) => setPage(p)}
+                  />
+                ) : page === 'orchestrator' ? (
+                  <OrchestratorDeck
+                    editor={editor}
+                    clearEditor={() => setEditor(null)}
+                    routes={routes}
+                    upstreams={upstreams}
+                    save={saveRoutes}
+                    probeSynergy={(id) => client.probeSynergy(id)}
+                  />
+                ) : page === 'capabilities' ? (
+                  <CapabilitiesDeck
+                    onError={warn}
+                    onRetry={() => setFailure('')}
+                    imageRequest={imageRequest}
+                    onImageOpened={() => openImage(0)}
+                    state={sidecars}
+                    routes={routes}
+                    upstreams={upstreams}
+                    capabilities={capabilities}
+                    onSaveSidecars={async (payload) => {
+                      const saved = await client.saveCapabilitySidecars(payload);
+                      setSidecars(saved);
+                      if (saved.effective.image.ready) setImageAlert(null);
+                      notify(
+                        lang === 'zh' ? '扩展能力配置已生效' : 'Capability settings saved & live immediately',
+                      );
+                    }}
+                    onSaveUpstreams={saveUpstreams}
+                    onTestSearch={(q) => client.testWebSearch(q)}
+                    onProbeSlot={async (id) => {
+                      const res = await client.probe(id);
+                      if (res.persistedCapability) {
+                        const cap = res.persistedCapability;
+                        setCapabilities((prev) => [cap, ...prev.filter((x) => x.key !== cap.key)]);
+                      }
+                      return res;
+                    }}
+                    onFetchModels={(p) => client.fetchModels(p)}
+                    onGetMcpStatus={() => client.mcpStatus()}
+                    onInstallMcp={async () => {
+                      const res = await client.installMcp();
+                      markRestartNeeded('mcp');
+                      return res;
+                    }}
+                    onGoUpstreams={() => setPage('upstreams')}
+                  />
+                ) : page === 'upstreams' ? (
+                  <UpstreamsVault
+                    upstreams={upstreams}
+                    save={saveUpstreams}
+                    routes={routes}
+                    onSaveRoutes={saveRoutes}
+                    fetchModels={(p) => client.fetchModels(p)}
+                    openCircuits={status.openCircuits}
+                    keyAlerts={status.keyAlerts}
+                    onResetCircuit={async (id) => {
+                      try {
+                        const res = await client.resetCircuit(id);
+                        setStatus((s) =>
+                          s
+                            ? {
+                                ...s,
+                                openCircuits: res.openCircuits,
+                                keyAlerts: res.keyAlerts,
+                              }
+                            : s,
+                        );
+                        setFailure('');
+                        notify(lang === 'zh' ? '已复位状态' : 'Status reset');
+                      } catch {
+                        warn(L('复位失败，请检查网关后重试。', 'Reset failed. Check the gateway and retry.'));
+                      }
+                    }}
+                    previewLocalApps={() => client.previewLocalApps()}
+                    applyLocalApps={async (ids) => {
+                      const res = await client.applyLocalApps(ids);
+                      setUpstreams(res.upstreams);
+                      notify(
+                        lang === 'zh'
+                          ? `已导入 ${res.imported} 个供应商`
+                          : `Imported ${res.imported} provider(s)`,
+                      );
+                      return res;
+                    }}
+                    parseImportText={(text) => client.parseImportText(text)}
+                    applyParsedImport={async (items) => {
+                      const res = await client.applyParsedImport(items);
+                      setUpstreams(res.upstreams);
+                      notify(
+                        lang === 'zh'
+                          ? `已智能导入 ${res.imported} 个供应商`
+                          : `Imported ${res.imported} provider(s)`,
+                      );
+                      return res;
+                    }}
+                  />
+                ) : page === 'inspector' ? (
+                  <LiveInspector
+                    inspectId={inspectId}
+                    onInspected={() => setInspectId('')}
+                    records={records}
+                    streaming={streaming}
+                    fetchStats={(period) => client.stats(period)}
+                    fetchErrorLogs={() => client.errorLogs().then((x) => x.entries)}
+                    clearErrorLogs={() => client.clearErrorLogs()}
+                    clear={(resetStats) =>
+                      void client
+                        .clearInspector(!!resetStats)
+                        .then(() => {
+                          setRecords([]);
+                          setRequestFailure(null);
+                          setThoughtAlert(null);
+                          notify(
+                            resetStats
+                              ? lang === 'zh'
+                                ? '已清空请求流并重置累计统计'
+                                : 'Cleared feed & reset cumulative stats'
+                              : t.shell.toast.recordsCleared,
+                          );
+                        })
+                        .catch(() =>
+                          warn(
+                            L(
+                              '操作失败，请检查本机服务后重试',
+                              'Operation failed. Check the local service and retry.',
+                            ),
+                          ),
+                        )
+                    }
+                  />
+                ) : page === 'ecosystem' ? (
+                  <EcosystemDeck
+                    getKey={() => client.clientKey()}
+                    status={status}
+                    routes={routes}
+                    ccSwitchDetected={takeover?.ccSwitchDetected}
+                  />
+                ) : page === 'settings' ? (
+                  <SettingsDeck
+                    appearance={
+                      <div className="panel appearance-controls">
+                        <label>
+                          {L('界面语言', 'Language')}
+                          <select value={lang} onChange={(e) => setLang(e.target.value as Lang)}>
+                            <option value="zh">简体中文</option>
+                            <option value="en">English</option>
+                          </select>
+                        </label>
+                        <label>
+                          {L('外观', 'Appearance')}
+                          <select value={theme} onChange={(e) => setTheme(e.target.value)}>
+                            <option value="dark">{L('深色', 'Dark')}</option>
+                            <option value="light">{L('浅色', 'Light')}</option>
+                          </select>
+                        </label>
+                      </div>
+                    }
+                    backupRequest={backupRequest}
+                    onBackupsOpened={() => openBackups(0)}
+                    status={status}
+                    takeover={takeover}
+                    preview={preview}
+                    records={records}
+                    onPreviewSource={loadPreview}
+                    onRestore={restore}
+                    onExportBundle={exportBundle}
+                    onImportBundle={importBundle}
+                    onOpenWelcome={() => setOnboardMode('floating')}
+                    connectionBar={connectionBar(t.v23.overrideTitle, t.v23.overrideDesc)}
+                  />
+                ) : null}
+              </div>
+            )}
+          </>
+        )}
+        {client && status && !takeover?.configInvalid && (
+          <WelcomeModal
+            mode={onboardMode}
+            onModeChange={setOnboardMode}
+            onDismissForever={dismissGuide}
+            onNavigate={setPage}
+            onEnableBridge={() => void requestBridge()}
+            progress={{
+              hasUpstreams: upstreams.length > 0,
+              hasSlots: routes.slots.length > 0,
+              isBridged: bridged,
+            }}
+          />
+        )}
+      </Workspace>
+      {restartPrompt && (
+        <Prompt
+          title={L('重启 Antigravity？', 'Restart Antigravity?')}
+          close={() => showRestartPrompt(false)}
+        >
+          <p>
+            {L(
+              '请先保存工作。重启可能中断正在运行的任务。',
+              'Save your work first. Restarting may interrupt active tasks.',
+            )}
+          </p>
+          <button className="secondary-button" onClick={() => showRestartPrompt(false)}>
+            {t.modal.cancel}
+          </button>
+          <button
+            className="primary-button confirm-restart"
+            disabled={!client || restartingAgy}
+            onClick={() => {
+              showRestartPrompt(false);
+              void restartAntigravity();
+            }}
+          >
+            {L('确认重启', 'Restart')}
+          </button>
+        </Prompt>
+      )}
+      {decision && (
+        <Prompt
+          title={
+            decision === 'restore'
+              ? L('恢复哪份配置？', 'Choose a configuration')
+              : L('接管 Antigravity', 'Enable the Antigravity bridge')
+          }
+          close={() => setDecision(null)}
+        >
+          {decision === 'restore' ? (
+            <>
+              <p>
+                {L(
+                  '写入前会自动备份。请确认恢复后请求发往哪里，重启客户端后生效。',
+                  'A backup will be made before saving. Verify the destination, then restart the client.',
+                )}
+              </p>
+              <button
+                className="secondary-button previous"
+                disabled={!prior}
+                onClick={() => void confirmMode('previous')}
+              >
+                {L('接管前配置', 'Previous configuration')} · {prior || L('暂不可用', 'Unavailable')}
+              </button>
+              <button className="secondary-button official" onClick={() => void confirmMode('official')}>
+                {L('官方直连 · 移除网关和自定义模型', 'Official direct · Remove gateway and custom models')}
+              </button>
+              <button
+                className="text-button"
+                onClick={() => {
+                  setDecision(null);
+                  openBackups((n) => n + 1);
+                  setPage('settings');
+                }}
+              >
+                {L('查看设置与历史备份', 'Settings and backups')}
+              </button>
+            </>
+          ) : (
+            <>
+              <p>
+                {gatewayLabel(takeover, lang)} {gatewayHost(takeover)} → {takeover?.bridgeUrl}
+              </p>
+              <p>
+                {L(
+                  '先备份当前配置，再写入本机网关和模型列表。重启 Antigravity 后生效。',
+                  'Back up the current configuration and write the local gateway and model list. Restart Antigravity to apply.',
+                )}
+              </p>
+              {routes.slots.length ? (
+                <button className="primary-button apply-bridge" onClick={() => void confirmMode()}>
+                  {L('备份并写入', 'Back up and apply')}
+                </button>
+              ) : (
+                <button
+                  className="primary-button"
+                  onClick={() => {
+                    setDecision(null);
+                    setPage('routing');
+                    setOnboardMode('minimized');
+                  }}
+                >
+                  {L('先创建模型槽位', 'Create a model slot first')}
+                </button>
+              )}
+            </>
+          )}
+        </Prompt>
+      )}
+      {diagOpen && client && (
+        <DiagnosticsModal
+          onClose={() => setDiagOpen(false)}
+          onRun={(deep) => client.runDiagnostics(deep)}
+          onAction={handleDiagnosticAction}
+        />
+      )}
+      <GlobalTooltip />
+      {!failure && !restartPrompt && !decision && !diagOpen && toastEl}
+    </I18nContext.Provider>
+  );
 }

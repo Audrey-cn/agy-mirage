@@ -129,7 +129,7 @@ describe("Capability Sidecars: Web Search Cascade, Image Soft-Degradation & PDF/
 
       // 1. Non-streaming GenAI request with googleSearch
       const res = await fetch(`${base}/v1beta/models/primary:generateContent`, {
-        method: "POST", headers: H,
+        method: "POST", headers: { ...H, "x-agy-bridge-token": mirage.bridgeToken },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: "What is new in Mirage?" }] }],
           tools: [{ googleSearch: {} }],
@@ -141,7 +141,7 @@ describe("Capability Sidecars: Web Search Cascade, Image Soft-Degradation & PDF/
 
       // 2. Streaming GenAI SSE request with googleSearch
       const sseText = await fetch(`${base}/v1beta/models/primary:streamGenerateContent?alt=sse`, {
-        method: "POST", headers: H,
+        method: "POST", headers: { ...H, "x-agy-bridge-token": mirage.bridgeToken },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: "Mirage release?" }] }],
           tools: [{ googleSearch: {} }],
@@ -153,7 +153,7 @@ describe("Capability Sidecars: Web Search Cascade, Image Soft-Degradation & PDF/
       // 3. Anthropic inbound /v1/messages with web_search_20250305 shares the same cascade
       seenSearchPrompt = false;
       const anthRes = await fetch(`${base}/v1/messages`, {
-        method: "POST", headers: H,
+        method: "POST", headers: { ...H, "x-agy-bridge-token": mirage.bridgeToken },
         body: JSON.stringify({
           model: "primary",
           max_tokens: 128,
@@ -196,7 +196,7 @@ describe("Capability Sidecars: Web Search Cascade, Image Soft-Degradation & PDF/
 
       // 1. No image upstream configured -> graceful HTTP 200 soft-degradation (even for unknown image model ID!)
       const softRes = await fetch(`${base}/v1beta/models/gemini-3.1-flash-lite-image:generateContent`, {
-        method: "POST", headers: H,
+        method: "POST", headers: { ...H, "x-agy-bridge-token": mirage.bridgeToken },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: "Draw a cat" }] }],
           generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
@@ -221,7 +221,7 @@ describe("Capability Sidecars: Web Search Cascade, Image Soft-Degradation & PDF/
       });
 
       const imgRes = await fetch(`${base}/v1beta/models/gemini-3.1-flash-lite-image:generateContent`, {
-        method: "POST", headers: H,
+        method: "POST", headers: { ...H, "x-agy-bridge-token": mirage.bridgeToken },
         body: JSON.stringify({
           contents: [{ role: "user", parts: [{ text: "Draw a blue cube" }] }],
           generationConfig: { responseModalities: ["IMAGE", "TEXT"] },

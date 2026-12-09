@@ -6,18 +6,18 @@
 *Turn any OpenAI, Anthropic, Responses, or Google-native LLM into a first-class Antigravity citizen — locally, privately, and with zero config residue.*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/badge/Release-v0.3.0-0ea5e9.svg)](https://github.com/Audrey-cn/agy-mirage/releases)
+[![Release](https://img.shields.io/github/v/release/Audrey-cn/agy-mirage?color=0ea5e9)](https://github.com/Audrey-cn/agy-mirage/releases)
 [![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux-10b981.svg)](https://github.com/Audrey-cn/agy-mirage/releases)
-[![Tests](https://img.shields.io/badge/Tests-156%2F156%20PASS%20(3%20OS)-16a34a.svg)](./.github/workflows/ci.yml)
+[![CI](https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml/badge.svg)](./.github/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/Node-%3E%3D22-6366f1.svg)](./package.json)
 
 [简体中文](./README.md) · **English** · [Contributing](./CONTRIBUTING.md) · [Download Releases](https://github.com/Audrey-cn/agy-mirage/releases)
 
 <br />
 
-<img src="./docs/assets/mirage-walkthrough.gif" alt="Mirage Live Control Deck Walkthrough" width="880" />
+<img src="./docs/assets/preview-routing-dark.png" alt="Mirage · Model routing" width="880" />
 
-<sub><i>Live Control Deck walkthrough: Providers → 1:1 Drag-and-Drop Model Slots → Synergy Orchestrator → Capability Completion → Live Inspector → Multi-Client Forwarding → Light/Dark Theme Morph</i></sub>
+<sub><i>Model routing in dark mode · Local test data</i></sub>
 
 </div>
 
@@ -75,6 +75,10 @@ flowchart LR
 
 ## Screenshots
 
+Start in **Providers** to add or import a model, then create and test your first slot under **Model routing**. For local API access alone, open **Clients** and skip the Antigravity bridge.
+
+**Model slots** and **Orchestration** share a page. Select a slot to change providers, edit fallbacks or inspect its latest request. Switch between English and Simplified Chinese or light and dark mode in the toolbar or under **Settings → General**. These desktop screenshots use a local test provider.
+
 <table>
   <tr>
     <td width="50%">
@@ -83,13 +87,13 @@ flowchart LR
     </td>
     <td width="50%">
       <img src="./docs/assets/preview-capabilities-dark.png" alt="Capabilities Deck Dark Mode" />
-      <p align="center"><b>Capability Completion (Dark)</b> — Web Search, MCP Image, Thought Guard, Direct/Proxy Benchmark &amp; Subagent Brain Routing</p>
+      <p align="center"><b>Capabilities (Dark)</b> — Web Search, MCP Image, Thought Guard, Direct/Proxy Benchmark &amp; Subagent Brain Routing</p>
     </td>
   </tr>
   <tr>
     <td colspan="2">
       <img src="./docs/assets/preview-inspector.png" alt="Live Inspector" />
-      <p align="center"><b>Live Inspector</b> — Real-time request feed, cache hit stats, silent-fix audit trail &amp; redacted diagnostic bundle</p>
+      <p align="center"><b>Requests</b> — Real-time request feed, cache hit stats, silent-fix audit trail &amp; redacted diagnostic bundle</p>
     </td>
   </tr>
 </table>
@@ -97,6 +101,12 @@ flowchart LR
 ---
 
 ## Quick Start
+
+### Local access and upgrades
+
+- Replace the old `mirage-local` placeholder in third-party clients and CC Switch with the local access key from Clients. CLI users can read `client.token` in their data directory. Use Bearer, `x-api-key` or `x-goog-api-key`. Share this key only with trusted clients. Admin, bridge and MCP credentials are separate.
+- If an older Antigravity setup returns 401, reapply the bridge or reinstall the image MCP integration and restart the client. Images use unique names in `generated-images`. Custom output paths are rejected. URL Context connects directly to validated public addresses.
+- The main restore action returns to the last pre-bridge snapshot. Settings also offers the original baseline and official mode. The development sandbox disables host application discovery and CC Switch import.
 
 ### Option 1: Download Prebuilt Desktop App (Recommended)
 Grab the installer for your OS from [**GitHub Releases**](https://github.com/Audrey-cn/agy-mirage/releases):
@@ -125,6 +135,12 @@ npm run dist:linux
 ```
 
 ---
+
+## Desktop updates
+
+Open Settings → About and choose Check for updates. Mirage contacts [GitHub Releases](https://github.com/Audrey-cn/agy-mirage/releases/latest) on demand and offers a matching installer only for a newer stable release. After verifying its size and SHA-256, Mirage reveals the download in your file manager. Save your work and quit Mirage before installing. This briefly interrupts an active bridge.
+
+The checksum manifest and installer come from the same release channel. Review the operating system’s signing prompts. Mirage never runs the installer silently.
 
 ## License & Upstream Contributions
 

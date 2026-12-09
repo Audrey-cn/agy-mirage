@@ -6,7 +6,7 @@ export type Lang='zh'|'en';
 const zh={
  shell:{
   subtitle:'Antigravity 专属网关',
-  nav:{routing:'模型槽位',orchestrator:'协同编排组',upstreams:'供应商',inspector:'实时观测',takeover:'配置接管'},
+  nav:{routing:'模型槽位',orchestrator:'协同编排组',upstreams:'供应商',inspector:'请求记录',takeover:'配置接管'},
   pageDesc:{
    routing:'编排模型槽位与上游路径。',
    orchestrator:'把多个模型合为单条协同入口。',
@@ -21,9 +21,8 @@ const zh={
   connectTitle:'连接 Mirage 网关',connectHint:'输入管理接口地址与令牌以打开控制台。',
   apiUrl:'管理接口地址',token:'管理令牌',tokenPlaceholder:'输入管理令牌',connect:'连接',
   toast:{
-   connectFailed:'连接失败：{e}',routesSaved:'路由已更新，无需重启',upstreamsSaved:'供应商配置已保存',
-   saveFailed:'保存失败：{e}',restored:'配置已还原',restoreFailed:'还原失败：{e}',
-   takenOver:'配置已接管',takeoverFailed:'接管失败：{e}',recordsCleared:'记录已清空'
+   saveFailed:'保存失败：{e}',restoreFailed:'还原失败：{e}',
+   takeoverFailed:'接管失败：{e}',recordsCleared:'记录已清空'
   },
   probeOk:'请求成功 · {ms} 毫秒 · {n} 次故障转移'
  },
@@ -38,7 +37,6 @@ const zh={
  routing:{
   slots:'模型槽位',addSlot:'添加槽位',deleteSlot:'删除槽位',newSlot:'新模型槽位',
   emptySlot:'点击配置槽位 {n}',addExtraSlot:'添加额外槽位',
-  foot:'模型槽位实时同步至网关，更改路由无需重启 Antigravity。',
   empty:'添加槽位以开始配置路由。',
   detailDesc:'定义模型能力，编排请求到上游的路径。',
   pipeline:'信号链路',live:'实时配置',
@@ -138,12 +136,12 @@ const zh={
   checklist:'自检清单',adminApi:'管理接口',connected:'已连接',configFile:'配置文件',found:'已找到',notFound:'未找到',
   ccSwitch:'CC Switch',detected:'已检测 {mode}',notDetected:'未检测到',currentProtocol:'当前协议',
   checklistNote:'端口可用性、客户端版本和路径权限未由此接口提供。',
-  recovery:'备份时间轴',restoreBaseline:'还原基线',restoreOfficial:'一键还原',backups:'历史备份快照',backupCount:'{n} 个备份',
+  recovery:'备份时间轴',restoreBaseline:'恢复首次快照',restoreOfficial:'恢复官方直连',backups:'历史备份快照',backupCount:'{n} 个备份',
   baseline:'基线',snapshot:'配置快照',restore:'还原',noBackups:'暂无备份快照。',
   takeoverOn:'Mirage 网关接管',takeoverOff:'还原官方登录',viewDiff:'查看配置差异',
   officialTag:'官方账号订阅',officialDesc:'直连 Antigravity 官方登录与订阅额度，不经过本地网关',
   officialActive:'当前已启用',officialEnable:'启用官方直连',
-  slotsTitle:'Mirage 模型槽位',bridgedHint:'已接管 · 热切换免重启',unmanagedHint:'未接管',enableTakeover:'启用接管',
+  slotsTitle:'Mirage 模型槽位',unmanagedHint:'未接管',enableTakeover:'启用接管',
   driftPill:'检测到外部修改 · 重新接管',driftAlert:'检测到外部配置变更（如 CC Switch），Mirage 接管已被覆盖。',reapply:'一键重新接管',
   backupsTip:'历史备份快照 ({n})'
  },
@@ -169,7 +167,7 @@ export type Dict=typeof zh;
 const en:Dict={
  shell:{
   subtitle:'For Antigravity',
-  nav:{routing:'Model Slots',orchestrator:'Orchestrator Groups',upstreams:'Providers',inspector:'Inspector',takeover:'Takeover'},
+  nav:{routing:'Model Slots',orchestrator:'Orchestrator Groups',upstreams:'Providers',inspector:'Requests',takeover:'Takeover'},
   pageDesc:{
    routing:'Compose model slots and upstream paths.',
    orchestrator:'Fuse several models into one synergy entry.',
@@ -184,9 +182,8 @@ const en:Dict={
   connectTitle:'Connect to Mirage',connectHint:'Enter the admin endpoint and token to open the console.',
   apiUrl:'Admin endpoint',token:'Admin token',tokenPlaceholder:'Enter admin token',connect:'Connect',
   toast:{
-   connectFailed:'Connection failed: {e}',routesSaved:'Routing updated, no restart needed',upstreamsSaved:'Provider settings saved',
-   saveFailed:'Save failed: {e}',restored:'Configuration restored',restoreFailed:'Restore failed: {e}',
-   takenOver:'Configuration taken over',takeoverFailed:'Takeover failed: {e}',recordsCleared:'Records cleared'
+   saveFailed:'Save failed: {e}',restoreFailed:'Restore failed: {e}',
+   takeoverFailed:'Takeover failed: {e}',recordsCleared:'Records cleared'
   },
   probeOk:'OK · {ms} ms · {n} failover attempts'
  },
@@ -201,7 +198,6 @@ const en:Dict={
  routing:{
   slots:'Model slots',addSlot:'Add slot',deleteSlot:'Delete slot',newSlot:'New model slot',
   emptySlot:'+ Click to configure slot {n}',addExtraSlot:'+ Add extra slot',
-  foot:'Slots sync to the gateway live; routing changes need no Antigravity restart.',
   empty:'Add a slot to start configuring routing.',
   detailDesc:'Define model capabilities and compose the path from client to upstream.',
   pipeline:'Signal pipeline',live:'Live config',
@@ -301,12 +297,12 @@ const en:Dict={
   checklist:'Doctor checklist',adminApi:'Admin API',connected:'Connected',configFile:'Config file',found:'Found',notFound:'Not found',
   ccSwitch:'CC Switch',detected:'Detected {mode}',notDetected:'Not detected',currentProtocol:'Current protocol',
   checklistNote:'Port availability, client version and path permissions are not provided by this API.',
-  recovery:'Backup timeline',restoreBaseline:'Restore baseline',restoreOfficial:'One-click restore',backups:'Backup snapshots',backupCount:'{n} backups',
+  recovery:'Backup timeline',restoreBaseline:'Restore baseline',restoreOfficial:'Restore official connection',backups:'Backup snapshots',backupCount:'{n} backups',
   baseline:'Baseline',snapshot:'Config snapshot',restore:'Restore',noBackups:'No backup snapshots yet.',
   takeoverOn:'Mirage gateway takeover',takeoverOff:'Restore official login',viewDiff:'View config diff',
   officialTag:'Official account subscription',officialDesc:'Direct Antigravity official login and subscription quota, bypassing the local gateway',
   officialActive:'Active',officialEnable:'Enable official direct',
-  slotsTitle:'Mirage model slots',bridgedHint:'Taken over · hot-swap without restart',unmanagedHint:'Not taken over',enableTakeover:'Enable takeover',
+  slotsTitle:'Mirage model slots',unmanagedHint:'Not taken over',enableTakeover:'Enable takeover',
   driftPill:'External change detected · Re-take over',driftAlert:'An external tool (e.g. CC Switch) changed the config and overwrote the Mirage takeover.',reapply:'Re-take over',
   backupsTip:'Backup snapshots ({n})'
  },

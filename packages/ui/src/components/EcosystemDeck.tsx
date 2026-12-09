@@ -4,6 +4,7 @@ import type {Routes} from '../api/client';
 import {useI18n} from '../i18n.js';
 
 export interface EcosystemDeckProps {
+  getKey: () => Promise<{key:string}>;
   status: {host: string; port: number} | null;
   routes: Routes;
   ccSwitchDetected?: boolean;
@@ -29,7 +30,7 @@ const CC_SWITCH_TARGETS: DeepLinkTarget[] = [
   {app: 'hermes', labelZh: 'Hermes', labelEn: 'Hermes', endpointType: 'openai'},
 ];
 
-export default function EcosystemDeck({status, routes, ccSwitchDetected}: EcosystemDeckProps) {
+export default function EcosystemDeck({getKey, status, routes, ccSwitchDetected}: EcosystemDeckProps) {
   const {lang} = useI18n();
   const L = (zh: string, en: string) => (lang === 'zh' ? zh : en);
   const [copied, setCopied] = useState('');
@@ -40,8 +41,14 @@ export default function EcosystemDeck({status, routes, ccSwitchDetected}: Ecosys
   const rootUrl = `http://${host}:${port}`;
   const fallbackModel = routes.defaultSlotId || routes.slots[0]?.slotId || 'deepseek-flash';
 
-  const copyText = (id: string, text: string) => {
-    void navigator.clipboard?.writeText(text);
+  const copyText = async (id: string, text: string) => {
+    try {
+      if (id === 'key' || id === 'env') text = text.replaceAll('<LOCAL_KEY>', (await getKey()).key);
+      await navigator.clipboard.writeText(text);
+    } catch {
+      setCopied('error');
+      return;
+    }
     setCopied(id);
     setTimeout(() => setCopied(c => (c === id ? '' : c)), 1800);
   };
@@ -53,7 +60,7 @@ export default function EcosystemDeck({status, routes, ccSwitchDetected}: Ecosys
       app: target.app,
       name: 'Mirage Local',
       endpoint,
-      apiKey: 'mirage-local',
+      apiKey: 'replace-with-local-key',
     });
     if (target.apiFormat) params.set('apiFormat', target.apiFormat);
     // CC Switch enforces a non-empty model parameter on Pi deep links.
@@ -65,12 +72,12 @@ export default function EcosystemDeck({status, routes, ccSwitchDetected}: Ecosys
     window.location.href = buildDeepLink(target);
   };
 
-  const envSnippet = `# Anthropic (Claude Code)\nexport ANTHROPIC_BASE_URL="${rootUrl}"\nexport ANTHROPIC_AUTH_TOKEN="mirage-local"\n\n# OpenAI Compatible\nexport OPENAI_BASE_URL="${openaiUrl}"\nexport OPENAI_API_KEY="mirage-local"`;
+  const envSnippet = `# Anthropic (Claude Code)\nexport ANTHROPIC_BASE_URL="${rootUrl}"\nexport ANTHROPIC_AUTH_TOKEN="<LOCAL_KEY>"\n\n# OpenAI Compatible\nexport OPENAI_BASE_URL="${openaiUrl}"\nexport OPENAI_API_KEY="<LOCAL_KEY>"`;
 
   const paramRows: Array<{id: string; label: string; hint?: string; value: string}> = [
     {id: 'oai', label: L('OpenAI / Responses 入口', 'OpenAI / Responses'), hint: L('同时支持 /v1/chat/completions 与 Codex /v1/responses', 'Supports both /v1/chat/completions & Codex /v1/responses'), value: openaiUrl},
     {id: 'root', label: L('Anthropic / Google 原生入口', 'Anthropic / Google Native'), hint: L('支持 Claude Code (/v1/messages + count_tokens) 与 Gemini CLI', 'Supports Claude Code (/v1/messages + count_tokens) & Gemini CLI'), value: rootUrl},
-    {id: 'key', label: L('API Key（占位符）', 'API Key (Placeholder)'), hint: L('真实密钥留在本机保险库，客户端填任意非空字符即可', 'Real keys stay in your local vault'), value: 'mirage-local'},
+    {id: 'key', label: L('本机接入密钥', 'Local access key'), hint: L('旧占位符已失效，请复制并更新客户端。仅交给可信应用。', 'Replace legacy placeholders. Share only with trusted apps.'), value: '<LOCAL_KEY>'},
     ...routes.slots.map(s => ({
       id: `slot-${s.slotId}`,
       label: L('Model ID', 'Model ID'),
@@ -83,7 +90,7 @@ export default function EcosystemDeck({status, routes, ccSwitchDetected}: Ecosys
     <div style={{display: 'grid', gap: 14}}>
       <div className="view-heading">
         <div>
-          <h2>{L('多端转发', 'Multi-Client Forwarding')}</h2>
+          <h2>{L('客户端接入', 'Client access')}</h2>
           <p style={{margin: '4px 0 0', fontSize: 12}}>
             {L(
               '无需开启顶部 Antigravity 接管，本机网关随时独立运行；任意客户端填入下方参数即可共享防断流、多 Key 池与自动缓存。',
@@ -100,6 +107,7 @@ export default function EcosystemDeck({status, routes, ccSwitchDetected}: Ecosys
           <span className="mini-tag green">{L('仅限 127.0.0.1 回环 · 零污染', '127.0.0.1 Loopback Only')}</span>
         </div>
 
+        {copied==='error'&&<div role="alert">{L('复制失败，请检查剪贴板权限','Copy failed. Check clipboard permissions.')}</div>}
         <div className="eco-param-table">
           {paramRows.map(row => (
             <div className="eco-param-row" key={row.id}>
@@ -107,7 +115,7 @@ export default function EcosystemDeck({status, routes, ccSwitchDetected}: Ecosys
                 <strong>{row.label}</strong>
                 {row.hint && <small className="muted">{row.hint}</small>}
               </div>
-              <code className="eco-param-value">{row.value}</code>
+              <code className="eco-param-value">{row.id==='key'?'••••••••':row.value}</code>
               <button
                 type="button"
                 className="secondary-button eco-param-copy"
@@ -131,8 +139,8 @@ export default function EcosystemDeck({status, routes, ccSwitchDetected}: Ecosys
 
         <p style={{margin: 0, fontSize: 12}}>
           {L(
-            '点击下方任意客户端，将通过 CC Switch 原生深链接（ccswitch://）直接跳转并自动预填 Mirage 入口与占位 Key，模型列表可在 CC Switch 内按需拉取或自由指定。',
-            'Click any client below to open CC Switch via native deep link (ccswitch://) with Mirage URL and placeholder key pre-filled. Configure or fetch models freely inside CC Switch.',
+            '打开 CC Switch 后，请用上方复制的本机接入密钥替换占位符，再保存。密钥不会写入跳转链接。',
+            'Replace the placeholder with your local access key in CC Switch before saving. Links never contain the key.',
           )}
         </p>
 

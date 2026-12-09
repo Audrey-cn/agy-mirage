@@ -429,6 +429,8 @@ export interface TakeoverStateReport {
   configPath: string;
   configExists: boolean;
   currentSha256?: string;
+  gatewayEnabled?: boolean;
+  configInvalid?: boolean;
   currentGatewayUrl?: string;
   currentWireProtocol?: string;
   bridgeUrl: string;

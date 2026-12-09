@@ -69,9 +69,10 @@ export class ConfigTakeoverManager {
   status(): TakeoverStateReport {
     const raw = this.readConfig();
     const hash = raw === undefined ? undefined : sha256(raw);
+    let configInvalid = false;
     let gateway: ReturnType<typeof gatewayView> = { url: undefined, enabled: false, wireProtocol: undefined };
     if (raw !== undefined) {
-      try { gateway = gatewayView(child(object(JSON.parse(raw)).gateway)); } catch { /* External file may be malformed. */ }
+      try { gateway = gatewayView(child(object(JSON.parse(raw)).gateway)); } catch { configInvalid = true; }
     }
     const managedHash = readOptional(this.statePath)?.trim();
     const ccSwitch = readOptional(this.ccSwitchLiveStatePath);
@@ -88,10 +89,21 @@ export class ConfigTakeoverManager {
       : pointedAtBridge ? "bridged" : "unmanaged";
     return {
       status, configPath: this.configPath ?? "", configExists: raw !== undefined,
-      currentSha256: hash, currentGatewayUrl: gateway.url, currentWireProtocol: gateway.wireProtocol,
+      configInvalid, gatewayEnabled: gateway.enabled, currentSha256: hash, currentGatewayUrl: gateway.url, currentWireProtocol: gateway.wireProtocol,
       bridgeUrl: this.bridgeUrl, ccSwitchDetected: ccSwitch !== undefined, ccSwitchAgyMode,
       backups: this.backups(),
     };
+  }
+
+  // Migrate only an intact configuration written by this installation.
+  previousBridgeKey(): string | undefined {
+    const hash = readOptional(this.statePath)?.trim();
+    if (!hash) return;
+    const raw = this.readConfig();
+    if (!raw || sha256(raw) !== hash) return;
+    const gateway = child(this.parseConfig(raw).gateway);
+    const token = child(gateway.customHeaders)["x-agy-bridge-token"];
+    return gateway.url === this.bridgeUrl && typeof token === "string" ? token : undefined;
   }
 
   getStatus(): TakeoverStateReport { return this.status(); }
@@ -108,7 +120,7 @@ export class ConfigTakeoverManager {
       },
     };
     if (source) {
-      const filename = source === "baseline" ? BASELINE : source;
+      const filename = source === "previous" ? this.previousSnapshot() : source === "baseline" ? BASELINE : source;
       if (filename !== BASELINE && !BACKUP_PATTERN.exec(filename)) throw new Error("Invalid backup filename");
       const backupPath = join(this.backupDir, filename);
       if (!lstatSync(backupPath).isFile()) throw new Error("Invalid backup file");
@@ -138,7 +150,10 @@ export class ConfigTakeoverManager {
     const raw = this.readConfig();
     const next = jsonText(this.bridgedConfig(this.parseConfig(raw), routes, bridgeToken));
     this.saveBaseline(raw ?? "{}\n");
-    if (raw !== undefined) this.backup(raw);
+    const previous = raw === undefined ? BASELINE : this.backup(raw);
+    if (this.status().status !== "bridged") {
+      atomicWrite(join(this.backupDir, "previous.ref"), previous);
+    }
     atomicWrite(path, next);
     atomicWrite(this.statePath, sha256(next) + "\n");
     return this.status();
@@ -158,7 +173,8 @@ export class ConfigTakeoverManager {
     const next = jsonText(this.bridgedConfig(current, routes, bridgeToken));
     if (next === raw) return report;
     atomicWrite(path, next);
-    atomicWrite(this.statePath, sha256(next) + "\n");
+    try { atomicWrite(this.statePath, sha256(next) + "\n"); }
+    catch (error) { if (raw !== undefined) atomicWrite(path, raw); throw error; }
     return this.status();
   }
 
@@ -172,7 +188,7 @@ export class ConfigTakeoverManager {
       delete config.models;
       restored = jsonText(config);
     } else {
-      const filename = source === "baseline" ? BASELINE : source;
+      const filename = source === "previous" ? this.previousSnapshot() : source === "baseline" ? BASELINE : source;
       const match = BACKUP_PATTERN.exec(filename);
       if (filename !== BASELINE && !match) throw new Error("Invalid backup filename");
       const backupPath = join(this.backupDir, filename);
@@ -190,6 +206,10 @@ export class ConfigTakeoverManager {
       rmSync(this.statePath, { force: true });
     }
     return this.status();
+  }
+
+  private previousSnapshot() {
+    return readOptional(join(this.backupDir, "previous.ref")) ?? BASELINE;
   }
 
   private get backupDir() { return join(this.dataDir, "backups"); }
@@ -260,9 +280,10 @@ export class ConfigTakeoverManager {
     }
   }
 
-  private backup(raw: string): void {
+  private backup(raw: string): string {
     const filename = new Date().toISOString().replace(/:/g, "-") + "-" + sha256(raw) + "-" + randomUUID() + ".json";
     atomicWrite(join(this.backupDir, filename), raw, true);
+    return filename;
   }
 
   private summarizeConfig(raw: string): ConfigBackupEntry["summary"] {

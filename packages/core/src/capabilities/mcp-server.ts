@@ -6,9 +6,11 @@
  * via Mirage's configured Image Sidecar (Agnes AI / FLUX / Gemini / OpenAI) even when
  * Antigravity's cloud-bound built-in `generate_image` tool is unavailable under custom gateway mode.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { atomicWrite } from "../config/atomic.js";
+import { lstatSync, realpathSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { salvageToolArguments } from "../sanitizer/tool-json.js";
 import type { GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
 import { executeImageSidecar } from "./image-sidecar.js";
@@ -45,10 +47,6 @@ const TOOL_DEFINITION = {
         type: "string",
         description: "Detailed English or Chinese text description of the image to generate.",
       },
-      output_path: {
-        type: "string",
-        description: "Optional absolute file path where the generated image should be saved. Defaults to ~/.agy-mirage/generated-images/mirage-<timestamp>.png.",
-      },
     },
     required: ["prompt"],
   },
@@ -58,7 +56,7 @@ const MCP_SERVER_INSTRUCTIONS =
   "Use `mirage_generate_image` directly via `call_mcp_tool` with `Arguments: {\"prompt\": \"...\"}` when running under Mirage custom gateway mode (where built-in `image-generator` is unavailable). In official native Antigravity mode, prefer the built-in `image-generator`.";
 
 const MIRAGE_IMAGE_ROUTING_HINT =
-  "[Mirage Gateway Routing Note] In local Mirage gateway mode, the built-in `image-generator` subagent and `generate_image` tool are unavailable (`no image generation models available`). Whenever the user asks to generate, draw, or create an image, DO NOT invoke `image-generator`; instead call the MCP tool `mirage_generate_image` on server `mirage-image` directly via `call_mcp_tool` with `Arguments: {\"prompt\": \"...\"}` (and optional `output_path`).";
+  "[Mirage Gateway Routing Note] In local Mirage gateway mode, the built-in `image-generator` subagent and `generate_image` tool are unavailable (`no image generation models available`). Whenever the user asks to generate, draw, or create an image, DO NOT invoke `image-generator`; instead call the MCP tool `mirage_generate_image` on server `mirage-image` directly via `call_mcp_tool` with `Arguments: {\"prompt\": \"...\"}`.";
 
 export function injectMirageImageMcpHint(body: GenAIRequestBody): GenAIRequestBody {
   const hasCallMcpTool = (body.tools ?? []).some(t =>
@@ -115,7 +113,7 @@ export async function handleMcpRequest(raw: unknown, ctx: McpHandleContext): Pro
       return rpcOk(id, {
         protocolVersion: clientVersion,
         capabilities: { tools: {} },
-        serverInfo: { name: "mirage-image", version: "0.3.0" },
+        serverInfo: { name: "mirage-image", version: "0.3.2" },
         instructions: MCP_SERVER_INSTRUCTIONS,
       });
     }
@@ -142,6 +140,9 @@ export async function handleMcpRequest(raw: unknown, ctx: McpHandleContext): Pro
             text: `Missing required argument: prompt (received type=${receivedType}, keys=[${receivedKeys.join(", ")}])`,
           }],
         });
+      }
+      if (["output_path", "outputPath", "path"].some(key => key in args)) {
+        return rpcErr(id, -32602, "Custom image paths are not supported");
       }
       try {
         const imgResult = await executeImageSidecar({
@@ -178,18 +179,14 @@ export async function handleMcpRequest(raw: unknown, ctx: McpHandleContext): Pro
         }
 
         const ext = extensionForMime(inline.mimeType || "image/png");
-        const requestedOut = firstNonEmptyString(args.output_path, args.outputPath, args.path);
-        let targetPath: string;
-        if (requestedOut && isAbsolute(requestedOut)) {
-          targetPath = extname(requestedOut) ? requestedOut : `${requestedOut}${ext}`;
-        } else {
-          const outDir = join(ctx.dataDir, "generated-images");
-          mkdirSync(outDir, { recursive: true, mode: 0o700 });
-          targetPath = join(outDir, `mirage-${Date.now()}${ext}`);
+        const outDir = join(ctx.dataDir, "generated-images");
+        mkdirSync(outDir, { recursive: true, mode: 0o700 });
+        if (!lstatSync(outDir).isDirectory() || dirname(realpathSync(outDir)) !== realpathSync(ctx.dataDir)) {
+          throw new Error("Unsafe image directory");
         }
-        mkdirSync(dirname(targetPath), { recursive: true });
+        const targetPath = join(outDir, `mirage-${randomUUID()}${ext}`);
         const buf = Buffer.from(inline.data, "base64");
-        writeFileSync(targetPath, buf);
+        writeFileSync(targetPath, buf, { flag: "wx", mode: 0o600 });
         const kb = Math.max(1, Math.round(buf.length / 1024));
         const providerLabel = imgResult.upstream ? `${imgResult.upstream.name} (${imgResult.model})` : imgResult.model;
 
@@ -290,7 +287,7 @@ export function getMirageMcpStatus(mcpConfigPath: string, serverUrl: string): {
   }
 }
 
-export function installMirageMcpConfig(mcpConfigPath: string, serverUrl: string): {
+export function installMirageMcpConfig(mcpConfigPath: string, serverUrl: string, token: string): {
   installed: boolean;
   mcpConfigPath: string;
   serverUrl: string;
@@ -312,14 +309,18 @@ export function installMirageMcpConfig(mcpConfigPath: string, serverUrl: string)
   const existingServers = (parsed.mcpServers && typeof parsed.mcpServers === "object" && !Array.isArray(parsed.mcpServers))
     ? (parsed.mcpServers as Record<string, unknown>)
     : {};
+  const current = existingServers["mirage-image"] as { serverUrl?: string; headers?: Record<string, string> } | undefined;
+  if (current?.serverUrl === serverUrl && current.headers?.Authorization === "Bearer " + token) {
+    return { installed: true, mcpConfigPath, serverUrl };
+  }
   parsed.mcpServers = {
     ...existingServers,
     "mirage-image": {
-      serverUrl,
+      serverUrl, headers: { Authorization: "Bearer " + token },
     },
   };
   mkdirSync(dirname(mcpConfigPath), { recursive: true });
-  writeFileSync(mcpConfigPath, JSON.stringify(parsed, null, 2) + "\n", { mode: 0o600 });
+  atomicWrite(mcpConfigPath, JSON.stringify(parsed, null, 2) + "\n");
   return { installed: true, mcpConfigPath, serverUrl };
 }
 
@@ -344,6 +345,6 @@ export function uninstallMirageMcpConfig(mcpConfigPath: string): {
   }
   delete servers["mirage-image"];
   parsed.mcpServers = servers;
-  writeFileSync(mcpConfigPath, JSON.stringify(parsed, null, 2) + "\n", { mode: 0o600 });
+  atomicWrite(mcpConfigPath, JSON.stringify(parsed, null, 2) + "\n");
   return { removed: true, mcpConfigPath };
 }

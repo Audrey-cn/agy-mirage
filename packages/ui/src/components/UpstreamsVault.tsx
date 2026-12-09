@@ -8,8 +8,9 @@ const protocols:Protocol[]=['openai','openai-responses','anthropic','google-nati
 const flagKeys=['sanitizeSchema','extractInlineThinkTags','normalizeRoleSequence','adaptiveStreamOptions','downgradeImagesToText','salvageMalformedToolJson','autoPromptCaching'] as const;
 type FetchPayload={upstreamId?:string;protocol?:Protocol;baseUrl?:string;apiKey?:string;networkMode?:NetworkMode};
 
-export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetchModels,openCircuits,keyAlerts,onResetCircuit,previewLocalApps,applyLocalApps,parseImportText,applyParsedImport}:{upstreams:Upstream[];save:(u:Upstream[])=>Promise<void>;routes:Routes;onSaveRoutes:(r:Routes)=>Promise<void>;fetchModels:(p:FetchPayload)=>Promise<FetchModelsResult>;openCircuits?:OpenCircuit[];keyAlerts?:StickyKeyAlert[];onResetCircuit?:(upstreamId:string)=>Promise<void>;previewLocalApps?:()=>Promise<LocalAppsPreview>;applyLocalApps?:(sourceIds:string[])=>Promise<{imported:number;skipped:number;upstreams:Upstream[]}>;parseImportText?:(text:string)=>Promise<{candidates:ParsedPasteCandidate[]}>;applyParsedImport?:(items:{name:string;protocol:Protocol;baseUrl:string;apiKey:string;defaultModel?:string;enabledModels?:string[]}[])=>Promise<{imported:number;skipped:number;upstreams:Upstream[]}>}) {
+export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetchModels,openCircuits,keyAlerts,onResetCircuit,previewLocalApps,applyLocalApps,parseImportText,applyParsedImport}:{upstreams:Upstream[];save:(u:Upstream[])=>Promise<boolean>;routes:Routes;onSaveRoutes:(r:Routes)=>Promise<boolean>;fetchModels:(p:FetchPayload)=>Promise<FetchModelsResult>;openCircuits?:OpenCircuit[];keyAlerts?:StickyKeyAlert[];onResetCircuit?:(upstreamId:string)=>Promise<void>;previewLocalApps?:()=>Promise<LocalAppsPreview>;applyLocalApps?:(sourceIds:string[])=>Promise<{imported:number;skipped:number;upstreams:Upstream[]}>;parseImportText?:(text:string)=>Promise<{candidates:ParsedPasteCandidate[]}>;applyParsedImport?:(items:{name:string;protocol:Protocol;baseUrl:string;apiKey:string;defaultModel?:string;enabledModels?:string[]}[])=>Promise<{imported:number;skipped:number;upstreams:Upstream[]}>}) {
  const {t,lang}=useI18n();
+ const [committing,setCommitting]=useState(false);
  const [draft,setDraft]=useState<Upstream|null>(null);
  const [tab,setTab]=useState<'config'|'compat'>('config');
  const [preset,setPreset]=useState('');
@@ -24,8 +25,11 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
  const [importModal,setImportModal]=useState<{tab:'paste'|'apps';loadingApps:boolean;appsData?:LocalAppsPreview;appsSelected:Set<string>;pasteText:string;parsing:boolean;parsed:ParsedPasteCandidate[];pasteSelected:Set<string>;error?:string;importing?:boolean}|null>(null);
  const L=(zh:string,en:string)=>lang==='zh'?zh:en;
  const openImport=async()=>{
-  setImportModal({tab:'paste',loadingApps:Boolean(previewLocalApps),appsSelected:new Set(),pasteText:'',parsing:false,parsed:[],pasteSelected:new Set()});
+  setImportModal({tab:'paste',loadingApps:false,appsSelected:new Set(),pasteText:'',parsing:false,parsed:[],pasteSelected:new Set()});
+ };
+ const scanApps=async()=>{
   if(previewLocalApps){
+   setImportModal(m=>m?{...m,loadingApps:true,error:undefined}:null);
    try{
     const appsData=await previewLocalApps();
     const preselect=new Set(appsData.candidates.filter(c=>!c.alreadyExists).map(c=>c.sourceId));
@@ -90,14 +94,13 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
   if(r.ok){setModels(r.models);setLatency(r.latencyMs)}else if(r.unsupportedListing)setUnsupported(true);else setError(fill(t.upstreams.fetchFailed,{e:r.error||''}));
  }catch(e){setError(fill(t.upstreams.fetchFailed,{e:e instanceof Error?e.message:String(e)}))}finally{setBusy(false)}};
  // Save enrolled models purely on this provider (so Model Slots & Orchestrator dropdowns pick from them cleanly).
- const commit=()=>{if(!draft)return;
+ const commit=async()=>{if(!draft||committing)return;setCommitting(true);try{
   const enrolled=Object.keys(picked);
   const nextDraft:Upstream={...draft,enabledModels:enrolled.length?enrolled:undefined,defaultModel:enrolled[0]??draft.defaultModel};
-  void save(upstreams.some(u=>u.id===nextDraft.id)?upstreams.map(u=>u.id===nextDraft.id?nextDraft:u):[...upstreams,nextDraft]);
-  setDraft(null);
+  if(await save(upstreams.some(u=>u.id===nextDraft.id)?upstreams.map(u=>u.id===nextDraft.id?nextDraft:u):[...upstreams,nextDraft]))setDraft(null);
+  }finally{setCommitting(false)}
  };
- const removeUpstream=(u:Upstream)=>{
-  void save(upstreams.filter(x=>x.id!==u.id));
+ const removeUpstream=async(u:Upstream)=>{
   const slots=routes.slots.flatMap(s=>{
    const isOrch=s.kind==='orchestrator'||!!s.synergy?.enabled;
    const nextTargets=s.targets.filter(x=>x.upstreamId!==u.id);
@@ -107,9 +110,9 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
   });
   const nextDefault=slots.some(s=>s.slotId===routes.defaultSlotId)?routes.defaultSlotId:(slots[0]?.slotId||'');
   if(JSON.stringify(slots)!==JSON.stringify(routes.slots)||nextDefault!==routes.defaultSlotId){
-   void onSaveRoutes({...routes,defaultSlotId:nextDefault,slots});
+   if(!await onSaveRoutes({...routes,defaultSlotId:nextDefault,slots})) return;
   }
-  setConfirmDelete(null);
+  if(await save(upstreams.filter(x=>x.id!==u.id)))setConfirmDelete(null);
  };
  const toggle=(id:string)=>setPicked(p=>{const next={...p};if(id in next)delete next[id];else next[id]='';return next});
  const addManual=()=>{const id=manualId.trim();if(!id)return;setManual([...manual,id]);setPicked({...picked,[id]:''});setManualId('')};
@@ -159,10 +162,10 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
    <div className="modal-body">{tab==='config'?<>
     <div className="form-grid">
      <label className="full">{t.upstreams.presetLabel}<select value={preset} onChange={e=>applyPreset(e.target.value)}><option value="">{t.upstreams.presetDesc}</option>
-      <optgroup label={L('订阅 · Token Plan / Coding Plan','Subscription · Token / Coding Plan')}>{PROVIDER_PRESETS.filter(p=>p.planType==='plan').map(p=><option key={p.id} value={p.id}>{lang==='zh'?p.nameZh:p.nameEn} · {p.tagZh}</option>)}</optgroup>
-      <optgroup label={L('官方按量 API','Official Pay-as-you-go API')}>{PROVIDER_PRESETS.filter(p=>p.planType==='api').map(p=><option key={p.id} value={p.id}>{lang==='zh'?p.nameZh:p.nameEn} · {p.tagZh}</option>)}</optgroup>
-      <optgroup label={L('聚合中转 / 自建网关','Aggregators & Gateways')}>{PROVIDER_PRESETS.filter(p=>p.planType==='aggregator').map(p=><option key={p.id} value={p.id}>{lang==='zh'?p.nameZh:p.nameEn} · {p.tagZh}</option>)}</optgroup>
-      <optgroup label={L('本地服务与自定义','Local & Custom')}>{PROVIDER_PRESETS.filter(p=>p.planType==='local'||p.planType==='custom').map(p=><option key={p.id} value={p.id}>{lang==='zh'?p.nameZh:p.nameEn} · {p.tagZh}</option>)}</optgroup>
+      <optgroup label={L('订阅 · Token Plan / Coding Plan','Subscription · Token / Coding Plan')}>{PROVIDER_PRESETS.filter(p=>p.planType==='plan').map(p=><option key={p.id} value={p.id}>{lang==='zh'?p.nameZh:p.nameEn} · {lang==='zh'?p.tagZh:p.tagEn}</option>)}</optgroup>
+      <optgroup label={L('官方按量 API','Official Pay-as-you-go API')}>{PROVIDER_PRESETS.filter(p=>p.planType==='api').map(p=><option key={p.id} value={p.id}>{lang==='zh'?p.nameZh:p.nameEn} · {lang==='zh'?p.tagZh:p.tagEn}</option>)}</optgroup>
+      <optgroup label={L('聚合中转 / 自建网关','Aggregators & Gateways')}>{PROVIDER_PRESETS.filter(p=>p.planType==='aggregator').map(p=><option key={p.id} value={p.id}>{lang==='zh'?p.nameZh:p.nameEn} · {lang==='zh'?p.tagZh:p.tagEn}</option>)}</optgroup>
+      <optgroup label={L('本地服务与自定义','Local & Custom')}>{PROVIDER_PRESETS.filter(p=>p.planType==='local'||p.planType==='custom').map(p=><option key={p.id} value={p.id}>{lang==='zh'?p.nameZh:p.nameEn} · {lang==='zh'?p.tagZh:p.tagEn}</option>)}</optgroup>
      </select></label>
      <label>{t.upstreams.name}<input value={draft.name} onChange={e=>setDraft({...draft,name:e.target.value})}/></label>
      <label>{t.upstreams.protocol}<select value={draft.protocol} onChange={e=>setDraft({...draft,protocol:e.target.value as Protocol})}>{protocols.map(p=><option key={p} value={p}>{protocolLabel(t,p)}</option>)}</select></label>
@@ -187,7 +190,7 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
      <label>{L('保留近期图片数（0 不限）','Max recent images (0 = all)')}<input type="number" min="0" placeholder="4" value={draft.sanitizer.maxHistoryImages??4} onChange={e=>setDraft({...draft,sanitizer:{...draft.sanitizer,maxHistoryImages:e.target.value===''?undefined:Math.max(0,+e.target.value)}})}/></label>
      <label>{L('出站网络模式','Outbound network mode')}<select value={draft.networkMode||'auto'} onChange={e=>setDraft({...draft,networkMode:e.target.value as NetworkMode})}><option value="auto">{L('自动（默认）','Auto (default)')}</option><option value="direct">{L('直连（绕过代理）','Direct (bypass proxy)')}</option><option value="system-proxy">{L('本机系统代理','OS system proxy')}</option></select></label></div>
    </>}</div>
-   <div className="modal-footer"><button className="secondary-button" onClick={()=>setDraft(null)}>{t.modal.cancel}</button><button className="primary-button" onClick={commit}>{t.modal.save}</button></div>
+   <div className="modal-footer"><button className="secondary-button" onClick={()=>setDraft(null)}>{t.modal.cancel}</button><button className="primary-button" disabled={committing} onClick={commit}>{t.modal.save}</button></div>
   </div></div>}
   {confirmDelete&&<div className="modal-backdrop" onClick={()=>setConfirmDelete(null)}><div className="modal-card" role="dialog" aria-modal="true" style={{maxWidth:420}} onClick={e=>e.stopPropagation()}>
    <div className="modal-header"><h3>{t.upstreams.deleteUpstream}</h3><button className="icon-button" title={t.modal.close} aria-label={t.modal.close} onClick={()=>setConfirmDelete(null)}><X size={16}/></button></div>
@@ -225,7 +228,11 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
      </label>)}</div>:<small className="muted">{L('粘贴后将自动识别 Base URL、协议、API Key 与模型 ID。','URLs, protocols, API keys, and model IDs are detected automatically on paste.')}</small>}
     </>:<>
      {importModal.loadingApps?<p className="muted">{L('正在只读扫描本机 CC Switch / Claude Code / Codex / Gemini / OpenCode…','Scanning CC Switch, Claude Code, Codex, Gemini, OpenCode read-only…')}</p>
-      :!importModal.appsData?.candidates.length?<p className="muted">{L('未在本机检测到可导入的外部供应商（已自动跳过本地回环代理）。','No importable providers detected in local apps.')}</p>
+      :!importModal.appsData?<div className="panel">
+        <p>{L('仅在点击扫描后读取 CC Switch、Claude Code、Codex、Gemini 和 OpenCode 的本机配置。密钥以掩码显示，确认导入前不会写入。','Scan local CC Switch, Claude Code, Codex, Gemini and OpenCode settings only when requested. Keys are masked. Nothing is saved until you confirm the import.')}</p>
+        <button type="button" className="secondary-button scan-local" disabled={!previewLocalApps} onClick={()=>void scanApps()}>{L('扫描本机应用','Scan local apps')}</button>
+      </div>
+      :!importModal.appsData.candidates.length?<p className="muted">{L('未在本机检测到可导入的外部供应商（已自动跳过本地回环代理）。','No importable providers detected in local apps.')}</p>
       :<>
        <div style={{display:'flex',alignItems:'center',gap:6,flexWrap:'wrap'}}>
         <small className="muted">{L('严格只读，绝不改写原软件配置：','Strictly read-only:')}</small>

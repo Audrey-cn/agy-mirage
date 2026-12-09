@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, watch, type FSWatcher } from "node:fs";
+import { rmSync, mkdirSync, readFileSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { atomicWrite, isMissing, jsonText, object } from "../config/atomic.js";
@@ -222,6 +222,7 @@ export class BridgeStore {
 
   constructor(options: BridgeStoreOptions = {}) {
     this.dataDir = options.dataDir ?? DEFAULT_DATA_DIR;
+    this.recoverImport();
     this.reload();
     if (options.watch) this.watch();
   }
@@ -244,6 +245,55 @@ export class BridgeStore {
         };
       }),
     };
+  }
+
+  // A crash before the commit marker (journal removal) restores the exact previous bytes.
+  private recoverImport(): void {
+    const path = join(this.dataDir, ".import-rollback.json");
+    let previous: Record<string, unknown>;
+    try { previous = object(JSON.parse(readFileSync(path, "utf8"))); }
+    catch (error) { if (isMissing(error)) return; throw error; }
+    for (const name of ["routes.json", "upstreams.json"]) {
+      const content = previous[name];
+      const file = join(this.dataDir, name);
+      if (content === null) rmSync(file, { force: true });
+      else if (typeof content === "string") atomicWrite(file, content);
+      else throw new Error("Invalid import recovery record");
+    }
+    rmSync(path);
+  }
+
+  importBundle(upstreams: unknown, routes: unknown, sync: (routes: RoutesConfig) => void): void {
+    const next = upstreams === undefined ? this.upstreams : validateUpstreams(upstreams, this.upstreams);
+    const routing = routes === undefined ? this.routes : structuredClone(validateRoutes(routes));
+    const ids = new Set(next.upstreams.map(u => u.id));
+    for (const slot of routing.slots) {
+      const extra = slot.synergy;
+      for (const target of [...slot.targets, extra?.executorTarget, extra?.visionTarget,
+        ...(extra?.auxiliaryRoles ?? []).map(role => role.target)]) {
+        if (target && !ids.has(target.upstreamId)) throw new Error("Unknown upstream in import");
+      }
+    }
+    const snapshot: Record<string, string | null> = {};
+    for (const name of ["upstreams.json", "routes.json"]) {
+      try { snapshot[name] = readFileSync(join(this.dataDir, name), "utf8"); }
+      catch (error) { if (!isMissing(error)) throw error; snapshot[name] = null; }
+    }
+    const journal = join(this.dataDir, ".import-rollback.json");
+    atomicWrite(journal, jsonText(snapshot), true);
+    try {
+      if (upstreams !== undefined) atomicWrite(join(this.dataDir, "upstreams.json"), jsonText(next));
+      if (routes !== undefined) {
+        atomicWrite(join(this.dataDir, "routes.json"), jsonText(routing));
+        sync(routing);
+      }
+      rmSync(journal);
+      this.upstreams = next;
+      this.routes = routing;
+    } catch (error) {
+      this.recoverImport();
+      throw error;
+    }
   }
 
   setRoutes(value: unknown): RoutesConfig {

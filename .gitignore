@@ -4,6 +4,7 @@ dist/
 dist-electron/
 release/
 out/
+/output/
 build/
 target/
 .vite/

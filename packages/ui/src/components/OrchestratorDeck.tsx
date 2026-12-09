@@ -1,3 +1,4 @@
+import {useEffect} from 'react';
 import {useState} from 'react';
 import {Brain, Plus, SlidersHorizontal, Trash2, X, Zap} from 'lucide-react';
 import type {AuxiliaryRole, AuxiliaryRoleKind, Effort, Routes, Slot, SynergyProbeResult, Target, Upstream} from '../api/client';
@@ -16,8 +17,9 @@ const auxOf=(s:Slot):AuxiliaryRole[]=>{
  if(s.synergy?.executorTarget)roles.push({id:'executor',kind:'executor',target:s.synergy.executorTarget});
  return roles;
 };
-export default function OrchestratorDeck({routes,upstreams,save,probeSynergy,onProbeSynergy}:{routes:Routes;upstreams:Upstream[];save:(r:Routes)=>Promise<void>;probeSynergy:Probe;onProbeSynergy?:Probe}) {
+export default function OrchestratorDeck({editor,clearEditor,routes,upstreams,save,probeSynergy,onProbeSynergy}:{editor:string|null;clearEditor:()=>void;routes:Routes;upstreams:Upstream[];save:(r:Routes)=>Promise<boolean>;probeSynergy:Probe;onProbeSynergy?:Probe}) {
  const {t,lang}=useI18n();
+ const [committing,setCommitting]=useState(false);
  const [draft,setDraft]=useState<Slot|null>(null);
  const [origin,setOrigin]=useState('');
  const [results,setResults]=useState<Record<string,SynergyProbeResult>>({});
@@ -40,6 +42,7 @@ export default function OrchestratorDeck({routes,upstreams,save,probeSynergy,onP
  const badgeOf=(k:AuxiliaryRoleKind)=>k==='executor'?t.orchestrator.roles.executor:k==='vision'?t.orchestrator.roles.vision:k==='frontend'?L('前端','Frontend'):L('自定义','Custom');
  const roleName=(r:ProbeRow)=>r.kind==='orchestrator'||!r.kind?t.orchestrator.roles.orchestrator:(t.v23.roleKinds[r.kind as AuxiliaryRoleKind]??r.label??r.roleId??r.role??'');
  const slots=routes.slots.filter(s=>s.kind==='orchestrator'||s.synergy?.enabled);
+ useEffect(()=>{if(editor!==null){open(slots.find(s=>s.slotId===editor));clearEditor()}},[editor]);
  const shown=results[testing];const shownError=errors[testing];
  const testName=routes.slots.find(s=>s.slotId===testing)?.displayName;
  return <div>
@@ -54,9 +57,9 @@ export default function OrchestratorDeck({routes,upstreams,save,probeSynergy,onP
      {!aux.length&&<small className="muted">{L('暂未添加辅助位','No auxiliary roles yet')}</small>}</div>
    </div>
    <div className="icon-actions">
-    <button className="icon-button" data-tooltip={L('测试各协同链路','Test every synergy chain')} aria-label={L('测试各协同链路','Test every synergy chain')} disabled={busy===s.slotId} onClick={e=>{e.stopPropagation();setTesting(s.slotId);void runProbe(s.slotId)}}><Zap size={14}/></button>
+    <button className="icon-button" data-tooltip={L('测试各协同链路','Test every synergy chain')} aria-label={L('测试各协同链路','Test every synergy chain')} disabled={busy===s.slotId} onClick={e=>{e.stopPropagation();if(!window.confirm(L('将测试多个协同模型，可能产生多次调用费用。继续吗？','Test all models in this group? Multiple requests may incur charges.')))return;setTesting(s.slotId);void runProbe(s.slotId)}}><Zap size={14}/></button>
     <button className="icon-button" data-tooltip={L('配置协同编排','Configure orchestration')} aria-label={L('配置协同编排','Configure orchestration')} onClick={e=>{e.stopPropagation();open(s)}}><SlidersHorizontal size={14}/></button>
-    <button className="icon-button danger" data-tooltip={t.orchestrator.delete} aria-label={t.orchestrator.delete} onClick={e=>{e.stopPropagation();remove(s)}}><Trash2 size={14}/></button>
+    <button className="icon-button danger" data-tooltip={t.orchestrator.delete} aria-label={t.orchestrator.delete} onClick={e=>{e.stopPropagation();if(window.confirm(t.orchestrator.delete+" · "+s.displayName+"?"))remove(s)}}><Trash2 size={14}/></button>
    </div>
   </div>})}<button className="dashed-slot-card" onClick={()=>open()}><Plus size={14}/> {slots.length?t.orchestrator.addMore:t.orchestrator.createFirst}</button></div>
 
@@ -88,7 +91,7 @@ export default function OrchestratorDeck({routes,upstreams,save,probeSynergy,onP
      <small className="muted" style={{margin:0,fontSize:11}}>{L('勾选后将在 Antigravity 输入框中自动折叠为单个模型的思考等级下拉菜单（不重复显示）。','Selected tiers collapse into one single model row with Antigravity’s native thinking-level picker.')}</small>
     </div>})()}
    </div>
-   <div className="modal-footer"><button className="secondary-button" onClick={()=>setDraft(null)}>{t.modal.cancel}</button><button className="primary-button" disabled={!draft.slotId||!draft.targets[0]?.upstreamId} onClick={()=>{void commit({...draft,kind:'orchestrator',synergy:{enabled:true,auxiliaryRoles:auxOf(draft)}});setDraft(null)}}>{t.modal.save}</button></div>
+   <div className="modal-footer"><button className="secondary-button" onClick={()=>setDraft(null)}>{t.modal.cancel}</button><button className="primary-button" disabled={committing||!draft.slotId||!draft.targets[0]?.upstreamId} onClick={async()=>{if(committing)return;setCommitting(true);try{if(await commit({...draft,kind:'orchestrator',synergy:{enabled:true,auxiliaryRoles:auxOf(draft)}}))setDraft(null)}finally{setCommitting(false)}}}>{t.modal.save}</button></div>
   </div></div>}
 
   {testing&&<div className="modal-backdrop" onClick={()=>setTesting('')}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>

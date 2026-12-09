@@ -1,11 +1,12 @@
-import { execFile } from "node:child_process";
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { localAccessKey, matchesToken } from "./config/access.js";
+import { restartDesktop } from "./config/restart.js";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { promisify } from "node:util";
+
 import { estimateGenAITokens, executeGoogleNative, UpstreamError } from "./adapters/index.js";
 import {
   anthropicToGenAI, createAnthropicSseTranslator, createOpenAIResponsesSseTranslator, createOpenAISseTranslator,
@@ -101,6 +102,7 @@ export interface MirageServerOptions {
   watch?: boolean;
   adminToken?: string;
   bridgeToken?: string;
+  sandbox?: boolean;
   retryBaseMs?: number;
   maxTransientRetries?: number;
   circuitBreaker?: CircuitBreakerOptions;
@@ -229,7 +231,6 @@ function statelessProfile(req: IncomingMessage): UpstreamProfile | undefined {
 export function createMirageServer(options: MirageServerOptions = {}) {
   const port = options.port ?? DEFAULT_PORT;
   const adminToken = options.adminToken || randomBytes(32).toString("hex");
-  const bridgeToken = options.bridgeToken || randomBytes(24).toString("hex");
   const store = new BridgeStore({ dataDir: options.dataDir });
   const inspector = new InspectorRingBuffer();
   const usageStats = new UsageStatsStore(store.dataDir);
@@ -240,6 +241,9 @@ export function createMirageServer(options: MirageServerOptions = {}) {
     dataDir: store.dataDir, configPath: options.configPath,
     ccSwitchLiveStatePath: options.ccSwitchLiveStatePath, bridgeUrl: "http://" + HOST + ":" + port,
   });
+  const bridgeToken = options.bridgeToken || localAccessKey(store.dataDir, "bridge", takeover.previousBridgeKey());
+  const mcpToken = localAccessKey(store.dataDir, "mcp");
+  const clientToken = localAccessKey(store.dataDir, "client");
   const pipeline = new DirectSlotPipeline();
   const circuitBreaker = new UpstreamCircuitBreaker(options.circuitBreaker);
   const keyPool = new UpstreamKeyPool({ dataDir: store.dataDir });
@@ -564,10 +568,20 @@ export function createMirageServer(options: MirageServerOptions = {}) {
     }
   }
 
+  function routesView() {
+    const routes = store.getRoutes();
+    const revision = createHash("sha256").update(JSON.stringify(routes)).digest("hex");
+    return { ...routes, revision };
+  }
+
   async function admin(req: IncomingMessage, res: ServerResponse, url: URL, signal: AbortSignal): Promise<void> {
+    if (options.sandbox && /^\/admin\/import\/(local-apps|cc-switch)\//.test(url.pathname)) {
+      throw new UpstreamError(403, "Host imports are disabled in the sandbox");
+    }
     if (!authorized(req, adminToken, url)) throw new UpstreamError(401, "Admin authorization required");
     const path = url.pathname;
     switch (req.method + " " + path) {
+      case "GET /admin/client-key": return json(res, 200, { key: clientToken });
       case "GET /admin/status":
         return json(res, 200, {
           status: "ok", host: HOST, port: listeningPort(),
@@ -575,11 +589,28 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           openCircuits: circuitBreaker.snapshot(),
           keyAlerts: keyPool.getStickyAlerts(),
         });
-      case "GET /admin/routes": return json(res, 200, store.getRoutes());
+      case "GET /admin/routes": return json(res, 200, url.searchParams.has("versioned") ? routesView() : store.getRoutes());
       case "PUT /admin/routes": {
-        const saved = store.setRoutes(await readBody(req));
-        try { takeover.syncBridgedModels(saved, bridgeToken); } catch { /* isolated or unmanaged */ }
-        return json(res, 200, saved);
+        const { revision, ...routes } = object(await readBody(req));
+        if (revision !== undefined && revision !== routesView().revision) throw new UpstreamError(409, "Routes changed");
+        const saved = store.setRoutes(routes);
+        takeover.syncBridgedModels(saved, bridgeToken);
+        return json(res, 200, revision !== undefined ? routesView() : saved);
+      }
+      case "POST /admin/routes/primary": {
+        const { slotId, upstreamId, previous } = object(await readBody(req));
+        const routes = store.getRoutes();
+        const slot = routes.slots.find(s => s.slotId === slotId);
+        if (!slot || JSON.stringify(slot.targets) !== JSON.stringify(previous)) {
+          throw new UpstreamError(409, "Slot changed");
+        }
+        const upstream = typeof upstreamId === "string" && store.getUpstream(upstreamId);
+        if (!upstream || !upstream.enabled) throw new UpstreamError(409, "Upstream unavailable");
+        const target = slot.targets.find(t => t.upstreamId === upstream.id) ??
+          { upstreamId: upstream.id, model: upstream.defaultModel || slot.targets[0]?.model || slot.slotId };
+        slot.targets = [target, ...slot.targets.filter(t => t.upstreamId !== upstream.id)];
+        store.setRoutes(routes);
+        return json(res, 200, routesView());
       }
       case "POST /admin/circuits/reset": {
         const body = object(await readBody(req));
@@ -650,6 +681,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       case "POST /admin/config/import": {
         const bundle = object(await readBody(req));
         if (bundle.version !== 1) throw new Error("Unsupported config bundle version");
+        let imported: unknown;
         if (bundle.upstreams !== undefined) {
           if (!Array.isArray(bundle.upstreams)) throw new Error("Invalid upstreams in bundle");
           const existingById = new Map(store.getUpstreams().upstreams.map(u => [u.id, u]));
@@ -661,15 +693,12 @@ export function createMirageServer(options: MirageServerOptions = {}) {
             const { apiKeyMasked: _m, hasApiKey: _h, ...rest } = raw;
             return { ...rest, ...(rawKey !== undefined ? { apiKey: rawKey } : prev ? {} : { apiKey: "" }) };
           });
-          store.setUpstreams({ version: 1, upstreams: sanitized });
+          imported = { version: 1, upstreams: sanitized };
         }
-        if (bundle.routes !== undefined) {
-          const savedRoutes = store.setRoutes(bundle.routes);
-          try { takeover.syncBridgedModels(savedRoutes, bridgeToken); } catch { /* isolated or unmanaged */ }
-        }
+        store.importBundle(imported, bundle.routes, routes => { takeover.syncBridgedModels(routes, bridgeToken); });
         return json(res, 200, {
           upstreams: store.getMaskedUpstreams().upstreams,
-          routes: store.getRoutes(),
+          routes: routesView(),
         });
       }
       case "POST /admin/upstreams/fetch-models": {
@@ -730,7 +759,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       case "POST /admin/mcp/install": {
         const mcpPath = resolveAntigravityMcpConfigPath(options.configPath);
         const mcpUrl = `http://${HOST}:${listeningPort()}/mcp`;
-        const installed = installMirageMcpConfig(mcpPath, mcpUrl);
+        const installed = installMirageMcpConfig(mcpPath, mcpUrl, mcpToken);
         try {
           mkdirSync(store.dataDir, { recursive: true, mode: 0o700 });
           writeFileSync(join(store.dataDir, "mcp-image-auto.flag"), "1\n", { mode: 0o600 });
@@ -753,19 +782,11 @@ export function createMirageServer(options: MirageServerOptions = {}) {
             message: "Auto-restart is currently supported on macOS; please restart Antigravity Desktop manually.",
           });
         }
-        const execFileAsync = promisify(execFile);
         try {
-          await execFileAsync("osascript", ["-e", 'tell application "Antigravity" to quit'], { timeout: 5000 }).catch(() => {});
-          for (let i = 0; i < 16; i++) {
-            await new Promise(r => setTimeout(r, 250));
-            const stillRunning = await execFileAsync("pgrep", ["-x", "Antigravity"]).then(() => true, () => false);
-            if (!stillRunning) break;
-          }
-          await execFileAsync("open", ["-a", "Antigravity"], { timeout: 8000 });
+          await restartDesktop();
           return json(res, 200, { restarted: true, message: "Antigravity Desktop 已重新启动" });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          throw new UpstreamError(500, `Failed to restart Antigravity Desktop: ${msg}`);
+        } catch {
+          throw new UpstreamError(500, "Restart not confirmed. Check Antigravity and restart manually.");
         }
       }
       case "POST /admin/diagnostics/run": {
@@ -810,7 +831,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           try {
             const mcpPath = resolveAntigravityMcpConfigPath(options.configPath);
             const mcpUrl = `http://${HOST}:${listeningPort()}/mcp`;
-            installMirageMcpConfig(mcpPath, mcpUrl);
+            installMirageMcpConfig(mcpPath, mcpUrl, mcpToken);
           } catch { /* best-effort auto-reattach */ }
         }
         return json(res, 200, report);
@@ -984,6 +1005,9 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       if (path.startsWith("/admin/")) return await admin(req, res, parsedUrl, signal);
       if (req.method === "GET" && path === "/health") return json(res, 200, { status: "ok" });
       if (path === "/mcp" || path === "/mcp/") {
+        if (req.headers.origin === "null" || !matchesToken(header(req, "authorization")?.replace(/^Bearer +/i, ""), mcpToken)) {
+          throw new UpstreamError(401, "MCP authorization required");
+        }
         if (req.method === "DELETE") {
           res.writeHead(204).end();
           return;
@@ -1003,6 +1027,15 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           return;
         }
         return json(res, mcpOut.status, mcpOut.body);
+      }
+      if (/^\/v1(?:beta)?\//.test(path)) {
+        const bridge = header(req, "x-agy-bridge-token");
+        const client = header(req, "x-api-key") ?? header(req, "x-goog-api-key") ??
+          /^Bearer +(.+)$/i.exec(header(req, "authorization") ?? "")?.[1] ?? parsedUrl.searchParams.get("key") ?? undefined;
+        if (req.headers.origin === "null" || !(bridge !== undefined
+          ? matchesToken(bridge, bridgeToken) : matchesToken(client, clientToken))) {
+          throw new UpstreamError(401, "Local model access key required");
+        }
       }
       if (req.method === "GET" && (path === "/v1beta/models" || path === "/v1/models")) {
         const expanded = store.getRoutes().slots.flatMap(expandSlotToAntigravityModels);
@@ -1086,7 +1119,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
 
   const server = createServer((req, res) => { void handle(req, res); });
   return {
-    server, store, inspector, takeover, adminToken, bridgeToken, host: HOST,
+    server, store, inspector, takeover, adminToken, bridgeToken, mcpToken, clientToken, host: HOST,
     get port() { return listeningPort(); },
     async start(): Promise<void> {
       if (server.listening) return;
@@ -1094,6 +1127,13 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       server.listen(port, HOST);
       await ready;
       takeover.setBridgeUrl("http://" + HOST + ":" + listeningPort());
+      if (options.configPath) {
+        const file = resolveAntigravityMcpConfigPath(options.configPath);
+        const url = "http://" + HOST + ":" + listeningPort() + "/mcp";
+        try {
+          if (getMirageMcpStatus(file, url).installed) installMirageMcpConfig(file, url, mcpToken);
+        } catch { console.warn("Mirage MCP credentials need to be updated. Reinstall the integration in Capabilities."); }
+      }
       if (options.watch) store.watch();
     },
     async stop(): Promise<void> {

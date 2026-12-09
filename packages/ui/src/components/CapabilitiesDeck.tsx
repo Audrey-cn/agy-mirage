@@ -34,12 +34,14 @@ import type {
 import { useI18n } from '../i18n';
 
 interface Props {
+  onError:(message:string)=>void;onRetry:()=>void;
+  imageRequest?:number;onImageOpened?:()=>void;
   state: CapabilitySidecarsState | null;
   routes: Routes;
   upstreams: Upstream[];
   capabilities: ModelCapabilityRecord[];
   onSaveSidecars: (payload: Record<string, unknown>) => Promise<void>;
-  onSaveUpstreams: (upstreams: Upstream[]) => Promise<void>;
+  onSaveUpstreams: (upstreams: Upstream[]) => Promise<boolean>;
   onTestSearch: (query?: string) => Promise<WebSearchTestResult>;
   onProbeSlot: (slotId: string) => Promise<ProbeResult>;
   onFetchModels: (payload: { upstreamId: string; networkMode?: NetworkMode }) => Promise<FetchModelsResult>;
@@ -85,7 +87,7 @@ const GUARD_PRESETS = [
   { id: 'off', zh: '关闭', en: 'Off', chars: 0, sec: 0, tipZh: '不拦截' },
 ] as const;
 
-export default function CapabilitiesDeck({
+export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOpened,
   state,
   routes,
   upstreams,
@@ -104,6 +106,8 @@ export default function CapabilitiesDeck({
 
   // Accordion: collapsed by default so all 4 capabilities fit cleanly at a glance
   const [openKey, setOpenKey] = useState<SectionKey | null>(null);
+  const showSaveError=()=>onError(zh?'保存失败，请检查配置和写入权限后重试。':'Could not save. Check configuration and write permissions, then retry.');
+  useEffect(()=>{if(imageRequest){setOpenKey('image');onImageOpened?.();document.getElementById('image-tools')?.scrollIntoView({block:'start'})}},[imageRequest,onImageOpened]);
   const toggle = (k: SectionKey) => setOpenKey(prev => (prev === k ? null : k));
 
   const [searchMode, setSearchMode] = useState(state?.search.mode ?? 'auto');
@@ -136,11 +140,11 @@ export default function CapabilitiesDeck({
 
   const handleInstallMcp = async () => {
     if (!onInstallMcp) return;
-    setMcpInstalling(true);
+    onRetry();setMcpInstalling(true);
     try {
       const res = await onInstallMcp();
       setMcpInstalled(Boolean(res.installed));
-    } finally {
+    } catch{showSaveError()} finally {
       setMcpInstalling(false);
     }
   };
@@ -206,7 +210,7 @@ export default function CapabilitiesDeck({
   const enabledUpstreams = upstreams.filter(u => u.enabled);
 
   const handleSaveSidecars = async () => {
-    setSaving(true);
+    onRetry();setSaving(true);
     try {
       await onSaveSidecars({
         version: 1,
@@ -240,7 +244,7 @@ export default function CapabilitiesDeck({
           },
         },
       });
-    } finally {
+    } catch{showSaveError()} finally {
       setSaving(false);
     }
   };
@@ -264,6 +268,7 @@ export default function CapabilitiesDeck({
   };
 
   const handleTestSearch = async () => {
+    if(!window.confirm(zh ? '将向搜索服务发送“TypeScript 官网”，可能消耗搜索额度。继续吗？' : 'Send “TypeScript official site” to the search service? This may use your search quota.')) return;
     setTestingSearch(true);
     try {
       const res = await onTestSearch(zh ? 'TypeScript 官网' : 'TypeScript official site');
@@ -303,7 +308,7 @@ export default function CapabilitiesDeck({
   };
 
   const handleSetNetworkMode = async (upstreamId: string, mode: NetworkMode) => {
-    await onSaveUpstreams(upstreams.map(u => (u.id === upstreamId ? { ...u, networkMode: mode } : u)));
+    if(!await onSaveUpstreams(upstreams.map(u => (u.id === upstreamId ? { ...u, networkMode: mode } : u))))return;
     const target = upstreams.find(u => u.id === upstreamId);
     if (!target) return;
     setNetRowBusy(prev => ({ ...prev, [upstreamId]: true }));
@@ -324,11 +329,12 @@ export default function CapabilitiesDeck({
   };
 
   const handleProbeSlot = async () => {
-    if (!probeSlotId) return;
+    if (!probeSlotId || !window.confirm(zh ? '将发起真实模型请求，可能产生费用。继续吗？' : 'Send live model requests? Charges may apply.')) return;
     setProbingSlot(true);
     setProbeMsg('');
     try {
       const res = await onProbeSlot(probeSlotId);
+      if(!res.ok){setProbeMsg(zh ? '测试未通过，请查看请求记录。' : 'Probe failed. Check Requests for details.');return;}
       setProbeMsg(
         zh
           ? `实测完成（${Math.round(res.totalMs)}ms），能力档案已更新并持久化。`
@@ -343,6 +349,7 @@ export default function CapabilitiesDeck({
 
   return (
     <div style={{ display: 'grid', gap: 10 }}>
+      <h1>{zh ? '扩展能力' : 'Capabilities'}</h1>
       <p className="muted" style={{ margin: '0 0 4px' }}>
         {zh
           ? '帮 DeepSeek / MiMo / Claude 等第三方主力模型补齐 Antigravity 原生工具能力。默认全自动生效，点击任意条目展开精细配置。'
@@ -358,7 +365,10 @@ export default function CapabilitiesDeck({
             <small>{zh ? '修复非 Gemini 模型调用 search_web 失效，自动合成引用卡片' : 'Fixes search_web on non-Gemini models with synthesized citations'}</small>
           </div>
           <span className={'mini-tag ' + (eff?.search.activeTier === 'off' ? 'amber' : eff?.search.activeTier === 'bing-rss' ? 'amber' : 'green')}>
-            {eff ? eff.search.activeLabel : zh ? '自动瀑布流' : 'Auto Cascade'}
+            {eff ? (zh ? eff.search.activeLabel : ({
+              'off':'Off','bing-rss':'Bing CN RSS · No key required','gemini-reuse':'Gemini '+(eff.search.activeLabel.match(/[(].+[)]/)?.[0] ?? ''),
+              'tavily':'Tavily Search','bocha':'Bocha AI Search','brave':'Brave Search','searxng':'Self-hosted SearXNG','native-auto':'Automatic'
+            } as Record<string,string>)[eff.search.activeTier] ?? eff.search.activeTier) : zh ? '自动瀑布流' : 'Auto Cascade'}
           </span>
           <button
             type="button"
@@ -411,7 +421,7 @@ export default function CapabilitiesDeck({
               <div className="cap-links-row">
                 <span className="muted" style={{ fontSize: 11.5 }}>{zh ? '获取免费额度：' : 'Get free quota:'}</span>
                 <a className="ext-pill" href="https://app.tavily.com" target="_blank" rel="noreferrer">
-                  <span>Tavily · 1000次/月免费</span>
+                  <span>Tavily Search API</span>
                   <ExternalLink size={11} />
                 </a>
                 <a className="ext-pill" href="https://open.bochaai.com" target="_blank" rel="noreferrer">
@@ -435,7 +445,7 @@ export default function CapabilitiesDeck({
 
       {/* ── 2. Image Generation ── */}
       <section className="cap-accordion">
-        <div className="cap-accordion-head" onClick={() => toggle('image')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('image'); }}>
+        <div id="image-tools" className="cap-accordion-head" onClick={() => toggle('image')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('image'); }}>
           <div className="cap-icon-box"><IconImageGen size={17} /></div>
           <div className="cap-head-text">
             <strong>{zh ? '图片生成（Image Generation / generate_image）' : 'Image Generation (generate_image)'}</strong>
@@ -904,7 +914,7 @@ export default function CapabilitiesDeck({
                   <div className="muted" style={{ fontSize: 11 }}>{zh ? '识别 webview_browser 工具指纹，100% 保留原生浏览器窗格与人工接管，推荐绑定「快 + 原生视觉」模型' : 'Matches webview_browser fingerprint; keeps native webview pane — recommend fast Vision model'}</div>
                 </div>
                 <span className={'mini-tag ' + (eff?.subagents?.browser?.ready ? 'green' : '')}>
-                  {eff?.subagents?.browser?.ready ? eff.subagents.browser.activeLabel : (zh ? '视觉推荐' : 'Vision')}
+                  {eff?.subagents?.browser?.ready ? (zh ? eff.subagents.browser.activeLabel : eff.subagents.browser.activeLabel.replace(/^已启用/, 'Enabled')) : (zh ? '视觉推荐' : 'Vision')}
                 </span>
               </div>
               <div className="form-grid">
@@ -959,7 +969,7 @@ export default function CapabilitiesDeck({
                   <div className="muted" style={{ fontSize: 11 }}>{zh ? '仅匹配只读检索沙箱子代理（绝不误伤主代理和写代码子代理），推荐绑定「低价长上下文」模型省旗舰额度' : 'Matches read-only research subagents only (never coding turns) — recommend cheap long-context model'}</div>
                 </div>
                 <span className={'mini-tag ' + (eff?.subagents?.research?.ready ? 'green' : '')}>
-                  {eff?.subagents?.research?.ready ? eff.subagents.research.activeLabel : (zh ? '长上下文省额度' : 'Long Context')}
+                  {eff?.subagents?.research?.ready ? (zh ? eff.subagents.research.activeLabel : eff.subagents.research.activeLabel.replace(/^已启用/, 'Enabled')) : (zh ? '长上下文省额度' : 'Long Context')}
                 </span>
               </div>
               <div className="form-grid">
@@ -1009,7 +1019,7 @@ export default function CapabilitiesDeck({
                   <div className="muted" style={{ fontSize: 11 }}>{zh ? '起对话标题、/compact 压缩等无工具轻量请求自动分流至高速廉价通道' : 'Offloads title generation & compaction (no tools/images) to a fast cheap model'}</div>
                 </div>
                 <span className={'mini-tag ' + (eff?.fast?.ready ? 'green' : '')}>
-                  {eff?.fast?.ready ? eff.fast.activeLabel : (zh ? '标题 / 压缩' : 'Utility')}
+                  {eff?.fast?.ready ? (zh ? eff.fast.activeLabel : eff.fast.activeLabel.replace(/^已启用/, 'Enabled')) : (zh ? '标题 / 压缩' : 'Utility')}
                 </span>
               </div>
               <div className="form-grid">
