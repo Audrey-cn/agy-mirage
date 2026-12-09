@@ -4,7 +4,7 @@ import type { GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile 
 import {
   type AdapterContext, type AdapterOptions, type AdapterResult, UpstreamError,
   createSseWriter, endpoint, events, finishReason, formatUpstreamHttpError, frame, historyToolIds, imagePlaceholder, isContextOverflowText,
-  maxTokens, parseArguments, post, readJson, requireOk, systemText, tokenUsage,
+  maxTokens, normalizeImageMime, parseArguments, post, readJson, requireOk, systemText, tokenUsage,
 } from "./shared.js";
 
 type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
@@ -59,9 +59,10 @@ export function buildOpenAIRequest(
       audits.push({ rule: "attachment_downgraded", detail: `Downgraded non-image ${mimeType} attachment for OpenAI Chat` });
       return { type: "text", text: `[Mirage: ${mimeType} attachment omitted — OpenAI Chat only accepts image/* inlineData]` };
     }
+    const actualMime = normalizeImageMime(mimeType, data);
     return flags.downgradeImagesToText
-      ? { type: "text", text: imagePlaceholder(mimeType, audits) }
-      : { type: "image_url", image_url: { url: "data:" + mimeType + ";base64," + data } };
+      ? { type: "text", text: imagePlaceholder(actualMime, audits) }
+      : { type: "image_url", image_url: { url: "data:" + actualMime + ";base64," + data } };
   }
   function fileRef({ mimeType, fileUri }: NonNullable<GenAIPart["fileData"]>): ContentPart {
     const lower = (mimeType ?? "").toLowerCase();
@@ -96,6 +97,7 @@ export function buildOpenAIRequest(
         else parts.push({ type: "text", text: "Tool result (" + name + "): " + content });
         for (const attachment of attachments ?? []) {
           if (attachment.inlineData) parts.push(image(attachment.inlineData));
+          else if (attachment.text) parts.push({ type: "text", text: attachment.text });
         }
       }
     }

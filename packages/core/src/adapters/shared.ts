@@ -236,6 +236,19 @@ export function finishReason(reason: string): string {
   return "OTHER";
 }
 
+/**
+ * Sniff actual image MIME type from base64 magic bytes so mislabeled uploads
+ * (e.g. Antigravity labeling a JPEG `/9j/...` file as `image/png`) never fail strict vision decoders.
+ */
+export function normalizeImageMime(declaredMime: string, base64Data: string): string {
+  const head = base64Data.trimStart().slice(0, 16);
+  if (head.startsWith("iVBORw0KGgo")) return "image/png";
+  if (head.startsWith("/9j/")) return "image/jpeg";
+  if (head.startsWith("R0lGOD")) return "image/gif";
+  if (head.startsWith("UklGR")) return "image/webp";
+  return declaredMime;
+}
+
 export function systemText(body: GenAIRequestBody): string {
   return [
     ...(body.systemInstruction ?? body.system_instruction)?.parts ?? [],

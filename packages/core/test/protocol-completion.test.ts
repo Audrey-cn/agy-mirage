@@ -29,7 +29,7 @@ import {
 import {
   anthropicToGenAI, createAnthropicSseTranslator, openaiResponsesToGenAI, openaiToGenAI,
 } from "../src/adapters/inbound.js";
-import { formatUpstreamHttpError, historyToolIds } from "../src/adapters/shared.js";
+import { formatUpstreamHttpError, historyToolIds, normalizeImageMime } from "../src/adapters/shared.js";
 
 const sampleTools: GenAIRequestBody["tools"] = [{
   functionDeclarations: [
@@ -1218,5 +1218,43 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
       mock.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("sniffs actual image MIME from base64 magic bytes and preserves text inside functionResponse.parts", () => {
+    assert.equal(normalizeImageMime("image/png", "/9j/4AAQSkZJRgABAQ=="), "image/jpeg");
+    assert.equal(normalizeImageMime("image/jpeg", "iVBORw0KGgoAAAANSUhEUg=="), "image/png");
+    assert.equal(normalizeImageMime("image/png", "UklGRh4AAABXRUJQ"), "image/webp");
+
+    const anth = buildAnthropicRequest(
+      "claude-sonnet-4",
+      {
+        contents: [
+          { role: "model", parts: [{ functionCall: { id: "c1", name: "read_file", args: {} } }] },
+          {
+            role: "user",
+            parts: [{
+              functionResponse: {
+                id: "c1",
+                name: "read_file",
+                response: { ok: true },
+                parts: [
+                  { text: "Relayed tool image description" },
+                  { inlineData: { mimeType: "image/png", data: "/9j/4AAQSkZJRgABAQ==" } },
+                ],
+              },
+            }],
+          },
+        ],
+      },
+      false,
+      { ...baseUpstream, protocol: "anthropic" },
+      {},
+      [],
+    );
+    const msgs = anth.messages as Array<{ role: string; content: Array<{ type: string; content?: Array<Record<string, unknown>> }> }>;
+    const toolResContent = msgs[1]?.content[0]?.content ?? [];
+    assert.equal(toolResContent.some(b => b.type === "text" && b.text === "Relayed tool image description"), true);
+    const imgBlk = toolResContent.find(b => b.type === "image") as { source?: { media_type?: string } } | undefined;
+    assert.equal(imgBlk?.source?.media_type, "image/jpeg");
   });
 });

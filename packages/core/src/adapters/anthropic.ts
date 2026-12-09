@@ -4,7 +4,7 @@ import type { GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile 
 import {
   type AdapterContext, type AdapterOptions, type AdapterResult, UpstreamError,
   createSseWriter, endpoint, events, finishReason, formatUpstreamHttpError, frame, historyToolIds, imagePlaceholder, isContextOverflowText,
-  maxTokens, parseArguments, post, readJson, requireOk, systemText, tokenUsage,
+  maxTokens, normalizeImageMime, parseArguments, post, readJson, requireOk, systemText, tokenUsage,
 } from "./shared.js";
 
 interface AnthropicBlock {
@@ -35,9 +35,10 @@ export function buildAnthropicRequest(
       audits.push({ rule: "attachment_downgraded", detail: `Downgraded unsupported ${mimeType} attachment for Anthropic` });
       return { type: "text", text: `[Mirage: ${mimeType} attachment omitted — unsupported by Anthropic Messages API]` };
     }
+    const actualMime = normalizeImageMime(mimeType, data);
     return flags.downgradeImagesToText
-      ? { type: "text", text: imagePlaceholder(mimeType, audits) }
-      : { type: "image", source: { type: "base64", media_type: mimeType, data } };
+      ? { type: "text", text: imagePlaceholder(actualMime, audits) }
+      : { type: "image", source: { type: "base64", media_type: actualMime, data } };
   }
 
   function fileRef({ mimeType, fileUri }: NonNullable<GenAIPart["fileData"]>): Record<string, unknown> {
@@ -81,14 +82,18 @@ export function buildAnthropicRequest(
         const { name, id, response, parts: attachments } = part.functionResponse;
         const idForResult = ids.resolve(name, id);
         const result = typeof response === "string" ? response : JSON.stringify(response ?? null);
-        const images = (attachments ?? []).flatMap(part => part.inlineData ? [attachment(part.inlineData)] : []);
+        const extraParts = (attachments ?? []).flatMap(part => {
+          if (part.inlineData) return [attachment(part.inlineData)];
+          if (part.text) return [{ type: "text", text: part.text }];
+          return [];
+        });
         if (idForResult) {
           results.push({
             type: "tool_result", tool_use_id: idForResult,
-            content: images.length ? [{ type: "text", text: result }, ...images] : result,
+            content: extraParts.length ? [{ type: "text", text: result }, ...extraParts] : result,
           });
         } else {
-          content.push({ type: "text", text: "Tool result (" + name + "): " + result }, ...images);
+          content.push({ type: "text", text: "Tool result (" + name + "): " + result }, ...extraParts);
         }
       }
     }
@@ -311,37 +316,49 @@ export async function executeAnthropic(ctx: AdapterContext): Promise<AdapterResu
   headers.set("anthropic-version", ctx.upstream.anthropicVersion ?? "2023-06-01");
   const url = endpoint(ctx.upstream.baseUrl, "/messages", "v1", true);
   let response = await post(ctx, url, headers, request);
-  if (response.status === 400 && injectedCache) {
+  // Auto-heal DeepSeek/MiMo/Ark Anthropic endpoints that reject assistant tool_use turns missing a leading thinking block
+  // BEFORE stripping cache_control, so prompt caching stays intact!
+  const patchMissingThinkingBlocks = (reqObj: Record<string, unknown>): boolean => {
+    if (!Array.isArray(reqObj.messages)) return false;
+    const msgs = reqObj.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    let patched = false;
+    for (const m of msgs) {
+      if (m.role === "assistant" && Array.isArray(m.content) &&
+          m.content.some(b => b.type === "tool_use") &&
+          !m.content.some(b => b.type === "thinking")) {
+        m.content.unshift({ type: "thinking", thinking: "" });
+        patched = true;
+      }
+    }
+    return patched;
+  };
+  if (response.status === 400) {
     const errorText = await response.text();
     if (isContextOverflowText(errorText)) {
       throw new UpstreamError(400, formatUpstreamHttpError(400, errorText), undefined, true);
     }
-    request = buildAnthropicRequest(ctx.model, ctx.body, ctx.isStream, ctx.upstream, ctx.options, [], false);
-    ctx.audits.push({ rule: "prompt_cache_downgraded", detail: "Retried Anthropic request without cache_control after HTTP 400" });
-    response = await post(ctx, url, headers, request);
-  }
-  // Auto-heal DeepSeek/MiMo/Ark Anthropic endpoints that reject assistant tool_use turns missing a leading thinking block.
-  if (response.status === 400 && Array.isArray(request.messages)) {
-    const msgs = request.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
-    const needsThinkingPatch = msgs.some(
-      m => m.role === "assistant" && Array.isArray(m.content) &&
-        m.content.some(b => b.type === "tool_use") &&
-        !m.content.some(b => b.type === "thinking"),
-    );
-    if (needsThinkingPatch) {
-      const errorText = await response.text();
-      if (isContextOverflowText(errorText)) {
-        throw new UpstreamError(400, "Upstream returned HTTP 400", undefined, true);
-      }
-      for (const m of msgs) {
-        if (m.role === "assistant" && Array.isArray(m.content) &&
-            m.content.some(b => b.type === "tool_use") &&
-            !m.content.some(b => b.type === "thinking")) {
-          m.content.unshift({ type: "thinking", thinking: "" });
-        }
+    let retried = false;
+    if (/thinking|reasoning_content/i.test(errorText) && patchMissingThinkingBlocks(request)) {
+      ctx.audits.push({ rule: "role_normalized", detail: "Injected empty thinking block on assistant tool_use turn after HTTP 400" });
+      response = await post(ctx, url, headers, request);
+      retried = true;
+    } else if (injectedCache) {
+      request = buildAnthropicRequest(ctx.model, ctx.body, ctx.isStream, ctx.upstream, ctx.options, [], false);
+      ctx.audits.push({ rule: "prompt_cache_downgraded", detail: "Retried Anthropic request without cache_control after HTTP 400" });
+      response = await post(ctx, url, headers, request);
+      retried = true;
+    }
+    if (response.status === 400 && patchMissingThinkingBlocks(request)) {
+      const err2 = await response.text();
+      if (isContextOverflowText(err2)) {
+        throw new UpstreamError(400, formatUpstreamHttpError(400, err2), undefined, true);
       }
       ctx.audits.push({ rule: "role_normalized", detail: "Injected empty thinking block on assistant tool_use turn after HTTP 400" });
       response = await post(ctx, url, headers, request);
+      retried = true;
+    }
+    if (!retried) {
+      throw new UpstreamError(400, formatUpstreamHttpError(400, errorText), undefined, false);
     }
   }
   await requireOk(response);

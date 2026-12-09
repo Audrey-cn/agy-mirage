@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { executeAdapter, UpstreamError, type AdapterContext, type AdapterResult } from "../adapters/index.js";
 import {
   buildThoughtContinuationBody,
@@ -211,17 +212,15 @@ export function emergencyCompactForOverflow(
   return { body: afterImages, compacted: true };
 }
 
+const VISION_RELAY_CACHE = new Map<string, string>();
+const MAX_VISION_CACHE_ENTRIES = 64;
+
 function stripImagesWithRelay(turns: GenAIContent[], relayText: string): GenAIContent[] {
-  let injected = false;
   let imageIdx = 0;
   function mapPart(part: GenAIPart): GenAIPart {
     if (part.inlineData?.mimeType.toLowerCase().startsWith("image/")) {
       imageIdx++;
-      if (!injected) {
-        injected = true;
-        return { text: relayText };
-      }
-      return { text: `[Image #${imageIdx} described in Mirage Vision Relay above]` };
+      return { text: `[Image #${imageIdx} — described in Mirage Vision Relay below]` };
     }
     if (part.functionResponse?.parts?.some(hasImage)) {
       return {
@@ -234,7 +233,16 @@ function stripImagesWithRelay(turns: GenAIContent[], relayText: string): GenAICo
     }
     return part;
   }
-  return turns.map(turn => ({ ...turn, parts: turn.parts.map(mapPart) }));
+  const stripped = turns.map(turn => ({ ...turn, parts: turn.parts.map(mapPart) }));
+  // Inject relayText directly as a top-level text part in the latest user turn (NEVER buried inside functionResponse.parts)
+  for (let i = stripped.length - 1; i >= 0; i--) {
+    const turn = stripped[i];
+    if (turn && (!turn.role || turn.role === "user")) {
+      stripped[i] = { ...turn, parts: [{ text: relayText }, ...turn.parts] };
+      return stripped;
+    }
+  }
+  return [...stripped, { role: "user", parts: [{ text: relayText }] }];
 }
 
 async function runVisionRelay(
@@ -250,6 +258,27 @@ async function runVisionRelay(
     for (const part of turn.parts) collectImages(part, images);
   }
   if (!images.length) return undefined;
+
+  const hasher = createHash("sha256");
+  hasher.update(`${auxiliary.upstream.id}:${auxiliary.model}:`);
+  for (const img of images) {
+    hasher.update(img.inlineData?.data ?? "");
+    hasher.update("|");
+  }
+  const cacheKey = hasher.digest("hex");
+  const cached = VISION_RELAY_CACHE.get(cacheKey);
+  if (cached) {
+    const header = `[Mirage Vision Relay · ${auxiliary.model} · ${images.length} image(s) · cached]\n${cached}`;
+    ctx.audits.push({
+      rule: "vision_relayed",
+      detail: `Relayed ${images.length} image(s) via ${auxiliary.model} (cache hit, 0ms)`,
+      count: images.length,
+    });
+    return {
+      ...ctx.body,
+      contents: stripImagesWithRelay(turns, header),
+    };
+  }
 
   const relayBody: GenAIRequestBody = {
     systemInstruction: {
@@ -289,6 +318,11 @@ async function runVisionRelay(
       .join("\n")
       .trim();
     if (!description) return undefined;
+    if (VISION_RELAY_CACHE.size >= MAX_VISION_CACHE_ENTRIES) {
+      const oldest = VISION_RELAY_CACHE.keys().next().value;
+      if (oldest) VISION_RELAY_CACHE.delete(oldest);
+    }
+    VISION_RELAY_CACHE.set(cacheKey, description);
     const header = `[Mirage Vision Relay · ${auxiliary.model} · ${images.length} image(s)]\n${description}`;
     ctx.audits.push({
       rule: "vision_relayed",
