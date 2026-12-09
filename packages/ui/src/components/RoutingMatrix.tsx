@@ -1,5 +1,6 @@
 import {useState} from 'react';
 import {ArrowDown, ArrowUp, Brain, Image, Plus, Shield, SlidersHorizontal, Trash2, X, Zap} from 'lucide-react';
+import {IconSparkTip} from './MirageIcons';
 import type {Effort, ModelCapabilityRecord, ProbeResult, Routes, Slot, Takeover, Upstream} from '../api/client';
 import {fill, useI18n} from '../i18n.js';
 import {lookupModelDefaults} from '../model-defaults';
@@ -69,7 +70,7 @@ export default function RoutingMatrix({routes,upstreams,capabilities=[],onSaveCa
    </div>
   </div>})}{Array.from({length:Math.max(1,MIN_POSITIONS-slots.length)},(_,i)=><button key={i} className="dashed-slot-card" onClick={()=>open()}><Plus size={14}/> {fill(t.routing.emptySlot,{n:slots.length+i+1})}</button>)}</div>
   {!nudgeDismissed&&onNavigate&&slots.length>0&&<div className="slot-nudge">
-   <span>{lang==='zh'?'💡 想让纯文本主力模型也能联网搜索、视觉看图或自动防空转？':'💡 Want Web Search, vision relay, or runaway-thinking guard on text models?'}</span>
+   <span style={{display:'inline-flex',alignItems:'center',gap:7}}><IconSparkTip size={15} style={{color:'var(--accent)',flex:'none'}}/><span>{lang==='zh'?'想让纯文本主力模型也能联网搜索、视觉看图或自动防空转？':'Want Web Search, vision relay, or runaway-thinking guard on text models?'}</span></span>
    <div style={{display:'flex',alignItems:'center',gap:8}}>
     <button type="button" className="text-button" onClick={()=>onNavigate('capabilities')}>{lang==='zh'?'前往能力补齐 →':'Capabilities →'}</button>
     <button type="button" className="text-button" onClick={()=>onNavigate('orchestrator')}>{lang==='zh'?'协同编排 →':'Orchestrator →'}</button>

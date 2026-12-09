@@ -2,20 +2,23 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowRight,
-  Brain,
   CheckCircle2,
   ChevronDown,
   ExternalLink,
-  FileText,
   Globe,
-  Image,
-  Network,
   ShieldAlert,
   Sparkles,
   X,
   XCircle,
   Zap,
 } from 'lucide-react';
+import {
+  IconAttachments,
+  IconImageGen,
+  IconNetworkRoute,
+  IconThoughtGuard,
+  IconWebSearch,
+} from './MirageIcons';
 import type {
   CapabilitySidecarsState,
   FetchModelsResult,
@@ -273,7 +276,7 @@ export default function CapabilitiesDeck({
       {/* ── 1. Web Search ── */}
       <section className="cap-accordion">
         <div className="cap-accordion-head" onClick={() => toggle('search')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('search'); }}>
-          <div className="cap-icon-box"><Globe size={16} /></div>
+          <div className="cap-icon-box"><IconWebSearch size={17} /></div>
           <div className="cap-head-text">
             <strong>{zh ? '联网搜索（Web Search / googleSearch）' : 'Web Search (googleSearch)'}</strong>
             <small>{zh ? '修复非 Gemini 模型调用 search_web 失效，自动合成引用卡片' : 'Fixes search_web on non-Gemini models with synthesized citations'}</small>
@@ -357,7 +360,7 @@ export default function CapabilitiesDeck({
       {/* ── 2. Image Generation ── */}
       <section className="cap-accordion">
         <div className="cap-accordion-head" onClick={() => toggle('image')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('image'); }}>
-          <div className="cap-icon-box"><Image size={16} /></div>
+          <div className="cap-icon-box"><IconImageGen size={17} /></div>
           <div className="cap-head-text">
             <strong>{zh ? '图片生成（Image Generation / generate_image）' : 'Image Generation (generate_image)'}</strong>
             <small>{zh ? '自动分流生图请求；无生图渠道时安全软降级，防止纯文本模型报错' : 'Routes image requests or gracefully soft-degrades when unconfigured'}</small>
@@ -454,7 +457,7 @@ export default function CapabilitiesDeck({
       {/* ── 3. Thought Guard & Stream Idle Watchdog ── */}
       <section className="cap-accordion">
         <div className="cap-accordion-head" onClick={() => toggle('guard')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('guard'); }}>
-          <div className="cap-icon-box"><Brain size={16} /></div>
+          <div className="cap-icon-box"><IconThoughtGuard size={17} /></div>
           <div className="cap-head-text">
             <strong>{zh ? '思考防空转 & 断流守护（Thought Guard & Watchdog）' : 'Thought Guard & Stream Watchdog'}</strong>
             <small>{zh ? '拦截纯思考超限/复读并触发「思考接续收敛」保智抢救，防止流式假死' : 'Intercepts runaway thinking & stalled streams automatically'}</small>
@@ -609,7 +612,7 @@ export default function CapabilitiesDeck({
       {/* ── 4. Outbound Network & Proxy Routing (Direct vs System Proxy) ── */}
       <section className="cap-accordion">
         <div className="cap-accordion-head" onClick={() => toggle('network')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('network'); }}>
-          <div className="cap-icon-box"><Network size={16} /></div>
+          <div className="cap-icon-box"><IconNetworkRoute size={17} /></div>
           <div className="cap-head-text">
             <strong>{zh ? '出站网络与代理分流（直连 / 系统代理）' : 'Outbound Network & Proxy Routing'}</strong>
             <small>{zh ? '国内厂商强制直连防代理拖慢/拦截，海外厂商走本机系统代理（无需开 TUN）' : 'Force Direct for domestic providers or System Proxy for overseas endpoints without TUN'}</small>
@@ -758,7 +761,7 @@ export default function CapabilitiesDeck({
       {/* ── 5. Multimodal Attachments & Verified Model Capabilities ── */}
       <section className="cap-accordion">
         <div className="cap-accordion-head" onClick={() => toggle('attachments')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('attachments'); }}>
-          <div className="cap-icon-box"><FileText size={16} /></div>
+          <div className="cap-icon-box"><IconAttachments size={17} /></div>
           <div className="cap-head-text">
             <strong>{zh ? '多模态附件兼容 & 模型能力实测档案' : 'Attachments & Model Capability Profiles'}</strong>
             <small>{zh ? 'PDF 原生块映射、非图片防 400 降级，以及各模型实测能力持久化记录' : 'PDF native blocks, non-image safety & persisted probe profiles'}</small>

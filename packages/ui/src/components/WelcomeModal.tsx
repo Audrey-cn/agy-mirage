@@ -11,6 +11,7 @@ import {
   Stethoscope,
   X,
 } from 'lucide-react';
+import { IconSparkTip } from './MirageIcons';
 import { useI18n } from '../i18n';
 
 export type OnboardingMode = 'hidden' | 'modal' | 'floating' | 'minimized';
@@ -102,8 +103,8 @@ export default function WelcomeModal({
         onClick={() => onModeChange('floating')}
         data-tooltip={zh ? '展开新手引导进度清单' : 'Expand setup checklist'}
       >
-        <Sparkles size={13} style={{ color: 'var(--accent)' }} />
-        <span>{allDone ? (zh ? '🎉 引导已完成' : '🎉 All Set') : (zh ? `新手进度 ${doneCount}/${steps.length}` : `Setup ${doneCount}/${steps.length}`)}</span>
+        <IconSparkTip size={14} style={{ color: 'var(--accent)' }} />
+        <span>{allDone ? (zh ? '引导已完成' : 'All Set') : (zh ? `新手进度 ${doneCount}/${steps.length}` : `Setup ${doneCount}/${steps.length}`)}</span>
         <ChevronUp size={13} />
       </button>,
       document.body,
@@ -116,9 +117,9 @@ export default function WelcomeModal({
       <aside className="onboard-dock" aria-label={zh ? '新手引导进度' : 'Setup Checklist'}>
         <div className="onboard-dock-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <Sparkles size={14} style={{ color: 'var(--accent)' }} />
+            <IconSparkTip size={15} style={{ color: allDone ? '#10b981' : 'var(--accent)' }} />
             <strong style={{ fontSize: 12.5 }}>
-              {allDone ? (zh ? '🎉 全部配置就绪' : '🎉 Ready to Go') : (zh ? `新手引导 (${doneCount}/${steps.length})` : `Quick Setup (${doneCount}/${steps.length})`)}
+              {allDone ? (zh ? '全部配置就绪' : 'Ready to Go') : (zh ? `新手引导 (${doneCount}/${steps.length})` : `Quick Setup (${doneCount}/${steps.length})`)}
             </strong>
           </div>
           <div style={{ display: 'flex', gap: 2 }}>

@@ -273,12 +273,12 @@ input,select{background:var(--input);border-color:transparent}
 .fix-pill.amber,.fix-pill.warn{color:#ae791d;background:color-mix(in srgb,#F59E0B 16%,transparent)}
 /* V2.6 — Proposal 1: full-width spanning poster topbar, single dynamic logo, borderless Antigravity icon */
 .app-shell{height:100vh;min-height:100vh;display:flex;flex-direction:column;overflow:hidden}
-.morph-topbar{flex:none;width:100%;height:76px;padding:0 28px;z-index:5}
-.app-shell.is-electron .morph-topbar{padding-left:84px}
+.morph-topbar{flex:none;width:100%;height:76px;padding:0 var(--page-gutter-x,32px);z-index:5}
+.app-shell.is-electron .morph-topbar{padding-left:84px;padding-right:var(--page-gutter-x,32px)}
 .app-body{flex:1;min-height:0;display:flex;overflow:hidden}
 .sidebar{position:static;inset:auto;width:208px;flex:none;padding:16px 12px 16px;overflow-y:auto}
 main{margin-left:0;width:auto;flex:1;min-width:0;overflow-y:auto}
-.main-content{padding:24px 36px 64px}
+.main-content{padding:24px var(--page-gutter-x,32px) 64px}
 .official-emblem-img{display:block;width:34px;height:34px;object-fit:contain;filter:drop-shadow(0 2px 6px rgba(15,23,42,.22))}
 :root[data-theme=dark] .official-emblem-img{filter:drop-shadow(0 3px 10px rgba(0,0,0,.58))}
 .row-card .cap-badges,.row-card .icon-actions{flex:0 0 auto}
@@ -738,6 +738,7 @@ select::picker-icon{display:none!important}
 
 /* Global surface & radius tokens — unified across all decks, sub-cards & lists */
 :root{
+  --page-gutter-x:32px;
   --radius-card:12px;
   --radius-sub:9px;
   --radius-control:8px;
