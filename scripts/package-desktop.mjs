@@ -39,7 +39,7 @@ try {
   console.log(`[mirage-pack] Running electron-builder (${builderFlags.join(" ")})...`);
   execFileSync(
     npxCmd,
-    ["--yes", "electron-builder", ...builderFlags, "--projectDir", "apps/desktop"],
+    ["--yes", "electron-builder", ...builderFlags, "--publish", "never", "--projectDir", "apps/desktop"],
     { cwd: root, stdio: "inherit" },
   );
 } finally {

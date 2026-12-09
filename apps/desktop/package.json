@@ -52,6 +52,7 @@
       ]
     },
     "linux": {
+      "executableName": "mirage",
       "category": "Development",
       "target": [
         "AppImage",
