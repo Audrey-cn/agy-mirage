@@ -581,7 +581,7 @@ if (!hasSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
-    if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(windowIcon);
+    if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(join(brandingDir, "MirageDock.png"));
     const resolvedConfigPath =
       process.env.MIRAGE_CONFIG_PATH ??
       (app.isPackaged ? join(homedir(), ".gemini", "config", "config.json") : undefined);

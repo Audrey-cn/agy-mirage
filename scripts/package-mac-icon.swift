@@ -21,7 +21,12 @@ for size in [16, 32, 128, 256, 512] {
         NSGraphicsContext.restoreGraphicsState()
         precondition(bitmap.colorAt(x: 0, y: 0)!.alphaComponent == 0)
         let name = "icon_\(size)x\(size)" + (scale == 2 ? "@2x" : "") + ".png"
-        try bitmap.representation(using: .png, properties: [:])!.write(to: set.appendingPathComponent(name))
+        let png = bitmap.representation(using: .png, properties: [:])!
+        try png.write(to: set.appendingPathComponent(name))
+        // Electron's development Dock icon needs the same inset as the packaged ICNS.
+        if size == 256 && scale == 2 {
+            try png.write(to: base.appendingPathComponent("MirageDock.png"))
+        }
     }
 }
 let tool = Process()

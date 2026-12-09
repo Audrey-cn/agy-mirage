@@ -995,3 +995,19 @@ body:has(.guide-pill, .guide.compact) .toast:not(.failure-toast) {
     max-width: calc(100vw - 24px);
   }
 }
+
+.workspace .update-buttons {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 10px;
+}
+.workspace .update-buttons button {
+  min-width: 106px;
+  min-height: 36px;
+  justify-content: center;
+  white-space: nowrap;
+}
+.workspace .update-buttons:lang(en) button {
+  min-width: 148px;
+}

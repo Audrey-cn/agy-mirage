@@ -373,17 +373,20 @@ export default function SettingsDeck({
           </div>
           {desktop?.checkUpdate && (
             <div className="actions" style={{flexWrap:'wrap',gap:10}}>
-              <button className="secondary-button check-update" disabled={busyUpdate} onClick={checkUpdate}>
-                {phase==='checking' ? L('正在检查…','Checking…') : L('检查更新','Check for updates')}
-              </button>
-              {update?.available && phase!=='saved' && (
-                <button className="primary-button download-update" disabled={busyUpdate} onClick={getUpdate}>
-                  {phase==='downloading' ? L('下载并校验中…','Downloading and verifying…') : L('下载安装包','Download installer')+' v'+update.latest}
+              <div className="update-buttons">
+                <button className="secondary-button check-update" disabled={busyUpdate} onClick={checkUpdate}>
+                  {phase==='checking' ? L('正在检查…','Checking…') : L('检查更新','Check for updates')}
                 </button>
-              )}
+                {update?.available && phase!=='saved' && (
+                  <button className="primary-button download-update" disabled={busyUpdate} onClick={getUpdate}>
+                    {phase==='downloading' ? L('下载中…','Downloading…') : L('下载安装包','Download installer')}
+                  </button>
+                )}
+              </div>
               <span className="update-status" role={phase==='failed'?'alert':'status'}>
                 {phase==='failed' ? L('更新检查、下载或校验失败。请检查网络后重试。','Update check, download or verification failed. Check your network and retry.')
                   : phase==='saved' ? L('已校验安装包。请在下载目录中打开并完成安装。','Verified. Open the installer in Downloads to finish.')
+                  : phase==='downloading' && update ? L('下载并校验','Downloading and verifying')+' v'+update.latest+'…'
                   : update ? L('GitHub 正式版','GitHub release')+' v'+update.latest+(update.available?'':L(' · 无需更新',' · No update needed'))
                   : L('仅在点击后连接 GitHub。','Connects to GitHub only when requested.')}
               </span>
