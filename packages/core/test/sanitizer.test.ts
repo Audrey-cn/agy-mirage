@@ -205,8 +205,8 @@ describe("expandSlotToAntigravityModels", () => {
     ],
   };
 
-  it("emits the base model entry with the window invariant enforced", () => {
-    const [base] = expandSlotToAntigravityModels(slot);
+  it("emits the base model entry when no effortVariants are configured, with window invariant enforced", () => {
+    const [base] = expandSlotToAntigravityModels({ ...slot, effortVariants: undefined });
     expect(base).toMatchObject({
       modelId: "deepseek-flash",
       displayName: "DeepSeek Flash",
@@ -217,27 +217,26 @@ describe("expandSlotToAntigravityModels", () => {
     });
   });
 
-  it("expands effort variants into @effort model entries", () => {
+  it("expands effort variants without duplicating the bare base entry in Antigravity picker", () => {
     const entries = expandSlotToAntigravityModels(slot);
-    expect(entries).toHaveLength(4);
+    expect(entries).toHaveLength(3);
     expect(entries.map((e) => e["modelId"])).toEqual([
-      "deepseek-flash",
       "deepseek-flash@effort-low",
       "deepseek-flash@effort-high",
       "deepseek-flash@effort-max",
     ]);
-    expect(entries[1]).toMatchObject({
+    expect(entries[0]).toMatchObject({
       displayName: "DeepSeek Flash (Low)",
       supportsThinking: true,
       thinkingLevel: "low",
       maxTokens: 2000,
     });
-    expect(entries[2]).toMatchObject({
+    expect(entries[1]).toMatchObject({
       displayName: "DeepSeek Flash (Fast High)",
       thinkingLevel: "high",
       thinkingBudget: 9000,
     });
-    expect(entries[3]).toMatchObject({ thinkingLevel: "xhigh" });
+    expect(entries[2]).toMatchObject({ thinkingLevel: "xhigh" });
   });
 });
 

@@ -2,6 +2,7 @@ import {useState} from 'react';
 import {Brain, Plus, SlidersHorizontal, Trash2, X, Zap} from 'lucide-react';
 import type {AuxiliaryRole, AuxiliaryRoleKind, Effort, Routes, Slot, SynergyProbeResult, Target, Upstream} from '../api/client';
 import {useI18n} from '../i18n.js';
+import {resolveAutoThinkingTiers} from '../model-defaults';
 import {PROVIDER_PRESETS} from '../presets';
 type Probe=(slotId:string,live?:boolean)=>Promise<SynergyProbeResult>;
 type ProbeRow=SynergyProbeResult['results'][number];
@@ -80,14 +81,14 @@ export default function OrchestratorDeck({routes,upstreams,save,probeSynergy,onP
      </div>})}
      <div className="picker-toolbar"><span className="muted">{L('+ 添加协同位','+ Add auxiliary role')}</span>{kinds.map(k=><button key={k} className="chip" onClick={()=>setDraft(addAux(draft,k))}>+ {t.v23.roleKinds[k]}</button>)}</div>
     </div>
-    <div style={{display:'grid',gap:6,marginTop:8}}>
+    {(()=>{const primaryModel=draft.targets[0]?.model||'';const autoTiers=resolveAutoThinkingTiers(primaryModel);const modeLabel=autoTiers.mode==='levels'?L('多档预算','Multi-tier'):autoTiers.mode==='toggle'?L('轻/深两档','2-tier'):L('无思考链','None');return <div style={{display:'grid',gap:6,marginTop:8}}>
      <div className="efforts">
       <span>{t.routing.efforts}</span>
       {efforts.map(e=><button key={e} type="button" className={'chip '+(draft.effortVariants?.some(v=>v.effort===e)?'active':'')} onClick={()=>{const exists=draft.effortVariants?.some(v=>v.effort===e);const next=exists?draft.effortVariants!.filter(v=>v.effort!==e):[...(draft.effortVariants||[]),{effort:e}];setDraft({...draft,supportsThinking:next.length>0?true:draft.supportsThinking,effortVariants:next})}}>@{t.routing.effort[e]}</button>)}
-      <button type="button" className="text-button" style={{fontSize:11,marginLeft:'auto'}} onClick={()=>{const preset:Effort[]=['low','medium','high'];const hasAll=preset.every(e=>draft.effortVariants?.some(v=>v.effort===e));setDraft({...draft,supportsThinking:hasAll?draft.supportsThinking:true,effortVariants:hasAll?[]:preset.map(effort=>({effort}))})}}>{L((['low','medium','high'].every(e=>draft.effortVariants?.some(v=>v.effort===e))?'清空档位':'一键选低/中/高'),(['low','medium','high'].every(e=>draft.effortVariants?.some(v=>v.effort===e))?'Clear':'Low/Med/High'))}</button>
+      <button type="button" className="text-button" style={{fontSize:11,marginLeft:'auto'}} onClick={()=>{setDraft({...draft,supportsThinking:autoTiers.supportsThinking,effortVariants:autoTiers.efforts.map(effort=>({effort}))})}}>{L(`自动适配 (${modeLabel})`,`Auto (${modeLabel})`)}</button>
      </div>
-     <small className="muted" style={{margin:0,fontSize:11}}>{L('勾选后将在 Antigravity 输入框模型列表中展开对应的 (Low) / (Medium) / (High) 思考等级选项。','Selected tiers expand into (Low)/(Medium)/(High) entries in the Antigravity composer picker.')}</small>
-    </div>
+     <small className="muted" style={{margin:0,fontSize:11}}>{L('勾选后将在 Antigravity 输入框中自动折叠为单个模型的思考等级下拉菜单（不重复显示）。','Selected tiers collapse into one single model row with Antigravity’s native thinking-level picker.')}</small>
+    </div>})()}
    </div>
    <div className="modal-footer"><button className="secondary-button" onClick={()=>setDraft(null)}>{t.modal.cancel}</button><button className="primary-button" disabled={!draft.slotId||!draft.targets[0]?.upstreamId} onClick={()=>{void commit({...draft,kind:'orchestrator',synergy:{enabled:true,auxiliaryRoles:auxOf(draft)}});setDraft(null)}}>{t.modal.save}</button></div>
   </div></div>}

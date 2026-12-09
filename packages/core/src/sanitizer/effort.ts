@@ -53,25 +53,26 @@ export function enforceContextWindowInvariant(
 }
 
 export function expandSlotToAntigravityModels(slot: ModelSlot): Array<Record<string, unknown>> {
-  const entries: Array<Record<string, unknown>> = [
-    buildEntry(slot, slot.slotId, slot.displayName, slot.supportsThinking, slot.thinkingLevel, slot.thinkingBudget),
-  ];
-
-  for (const variant of slot.effortVariants ?? []) {
-    const level = variant.thinkingLevel ?? (variant.effort === "max" ? "xhigh" : variant.effort);
-    entries.push(
-      buildEntry(
+  const variants = slot.effortVariants ?? [];
+  // When effortVariants are configured, emit ONLY the @effort-* entries so Antigravity Desktop
+  // groups them cleanly into ONE model item with a collapsible thinking-level picker (no 2x duplicate).
+  if (variants.length > 0) {
+    return variants.map((variant) => {
+      const level = variant.thinkingLevel ?? (variant.effort === "max" ? "xhigh" : variant.effort);
+      return buildEntry(
         slot,
         `${slot.slotId}@effort-${variant.effort}`,
         `${slot.displayName} (${variant.label ?? capitalize(variant.effort)})`,
         true,
         level,
         variant.thinkingBudget,
-      ),
-    );
+      );
+    });
   }
 
-  return entries;
+  return [
+    buildEntry(slot, slot.slotId, slot.displayName, slot.supportsThinking, slot.thinkingLevel, slot.thinkingBudget),
+  ];
 }
 
 function buildEntry(

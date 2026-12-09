@@ -44,7 +44,7 @@ it("previews, takes over atomically with 0600, preserves settings and expands va
   const diff = manager.previewTakeoverDiff(routes, "fixture-token");
   expect(JSON.stringify(diff)).not.toContain("fixture-not-a-real-key");
   expect(JSON.stringify(diff)).not.toContain("fixture-token");
-  expect(diff.after.models.list.map(model => model.modelId)).toEqual(["fixture-model", "fixture-model@effort-low", "fixture-model@effort-max"]);
+  expect(diff.after.models.list.map(model => model.modelId)).toEqual(["fixture-model@effort-low", "fixture-model@effort-max"]);
   expect(readFileSync(configPath, "utf8")).toBe(raw);
   const status = manager.takeover(routes, "fixture-token");
   expect(status).toMatchObject({ status: "bridged", currentGatewayUrl: bridgeUrl });

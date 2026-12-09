@@ -234,6 +234,12 @@ export class ConfigTakeoverManager {
 
   private bridgedConfig(current: Record<string, unknown>, routes: RoutesConfig, token: string) {
     const config = validateRoutes(routes);
+    const defaultSlot = config.slots.find(s => s.slotId === config.defaultSlotId) ?? config.slots[0];
+    let defaultModelId = config.defaultSlotId;
+    if (defaultSlot?.effortVariants?.length) {
+      const preferred = defaultSlot.effortVariants.find(v => v.effort === "medium") ?? defaultSlot.effortVariants[0]!;
+      defaultModelId = `${defaultSlot.slotId}@effort-${preferred.effort}`;
+    }
     return {
       ...current,
       gateway: {
@@ -241,7 +247,7 @@ export class ConfigTakeoverManager {
         customHeaders: { "x-agy-bridge-token": token },
       },
       models: {
-        defaultModelId: config.defaultSlotId,
+        defaultModelId,
         list: config.slots.flatMap(expandSlotToAntigravityModels),
       },
     };

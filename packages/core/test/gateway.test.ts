@@ -285,7 +285,7 @@ describe("Mirage gateway", () => {
     expect(parts(await frames(await generate(multimodal)))).toMatchObject([{ text: "secondary" }]);
     expect(primaryRequests).toBe(1);
     const models = await (await fetch(url + "/v1beta/models")).json();
-    expect(models).toMatchObject({ models: [{ name: "models/mirage" }, { name: "models/mirage@effort-high" }] });
+    expect(models).toMatchObject({ models: [{ name: "models/mirage@effort-high" }] });
   });
 
   it("cancels stalled first-chunk fetches and never falls back after a client frame", async () => {
@@ -1499,7 +1499,7 @@ describe("CC Switch read-only importer & redacted config migration (M6)", () => 
     expect(listRes.status).toBe(200);
     expect(await listRes.json()).toMatchObject({
       object: "list",
-      data: expect.arrayContaining([expect.objectContaining({ id: "mirage", owned_by: "mirage" })]),
+      data: expect.arrayContaining([expect.objectContaining({ id: "mirage@effort-high", owned_by: "mirage" })]),
     });
 
     // 2. POST /v1/chat/completions (non-streaming + streaming)
