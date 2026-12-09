@@ -100,15 +100,21 @@ export async function fetchUpstreamModels(input: DiscoveryInput, signal?: AbortS
     if (google) headers.set("x-goog-api-key", input.apiKey);
     else if (anthropic) {
       headers.set("x-api-key", input.apiKey);
+      headers.set("authorization", "Bearer " + input.apiKey);
       headers.set("anthropic-version", input.anthropicVersion ?? "2023-06-01");
     } else headers.set("authorization", "Bearer " + input.apiKey);
 
     let models: DiscoveryResult["models"];
+    let usedCuratedFallback = false;
     try {
       models = await fetchList(url, headers, google, anthropic);
     } catch (primaryErr) {
-      const isListingUnsupported = primaryErr instanceof UpstreamError &&
-        (primaryErr.statusCode === 404 || primaryErr.statusCode === 405 || primaryErr.statusCode === 501);
+      const curated = getCuratedModelsForHost(input.baseUrl);
+      const statusCode = primaryErr instanceof UpstreamError ? primaryErr.statusCode : undefined;
+      const isListingUnsupported =
+        statusCode === 404 || statusCode === 405 || statusCode === 501 ||
+        // Coding/Token-Plan hosts (e.g. Volcengine Ark /api/compatible, MiMo, MiniMax) often return 400/401/403 on GET /v1/models even when chat/messages works
+        (curated.length > 0 && (statusCode === 400 || statusCode === 401 || statusCode === 403));
       if (!isListingUnsupported) throw primaryErr;
 
       // Fallback 1: For Anthropic-compat endpoints like api.deepseek.com/anthropic, try sibling OpenAI /v1/models
@@ -127,9 +133,9 @@ export async function fetchUpstreamModels(input: DiscoveryInput, signal?: AbortS
       }
 
       // Fallback 2: Curated official model list for Token-Plan / Coding-Plan hosts that omit /models
-      if (!recovered || !recovered.length) {
-        const curated = getCuratedModelsForHost(input.baseUrl);
-        if (curated.length) recovered = curated;
+      if ((!recovered || !recovered.length) && curated.length) {
+        recovered = curated;
+        usedCuratedFallback = true;
       }
 
       if (!recovered || !recovered.length) throw primaryErr;
@@ -140,6 +146,7 @@ export async function fetchUpstreamModels(input: DiscoveryInput, signal?: AbortS
     return {
       ok: true, latencyMs: elapsed(), models, totalCount: models.length,
       filteredNoiseCount: models.filter(model => model.isNoise).length,
+      ...(usedCuratedFallback ? { unsupportedListing: true } : {}),
       ...(networkAdvice ? { networkAdvice } : {}),
     };
   } catch (error) {

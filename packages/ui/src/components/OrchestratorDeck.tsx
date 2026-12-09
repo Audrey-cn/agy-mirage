@@ -3,7 +3,7 @@ import {Brain, Plus, SlidersHorizontal, Trash2, X, Zap} from 'lucide-react';
 import type {AuxiliaryRole, AuxiliaryRoleKind, Effort, Routes, Slot, SynergyProbeResult, Target, Upstream} from '../api/client';
 import {useI18n} from '../i18n.js';
 import {resolveAutoThinkingTiers} from '../model-defaults';
-import {PROVIDER_PRESETS} from '../presets';
+import ModelSelect, {inferDefaultModelForUpstream} from './ModelSelect';
 type Probe=(slotId:string,live?:boolean)=>Promise<SynergyProbeResult>;
 type ProbeRow=SynergyProbeResult['results'][number];
 const kinds=['executor','vision','frontend','custom'] as const;
@@ -29,14 +29,12 @@ export default function OrchestratorDeck({routes,upstreams,save,probeSynergy,onP
  const commit=(s:Slot)=>save({...routes,defaultSlotId:routes.defaultSlotId===origin?s.slotId:(routes.defaultSlotId||s.slotId),slots:origin?routes.slots.map(x=>x.slotId===origin?s:x):[...routes.slots,s]});
  const remove=(s:Slot)=>{const slots=routes.slots.filter(x=>x.slotId!==s.slotId);void save({...routes,slots,defaultSlotId:routes.defaultSlotId===s.slotId?(slots[0]?.slotId||''):routes.defaultSlotId});setDraft(null)};
  const runProbe=async(id:string)=>{setBusy(id);try{const res=await (onProbeSynergy??probeSynergy)(id,true);setResults(r=>({...r,[id]:res}));setErrors(e=>({...e,[id]:''}))}catch(err){setErrors(e=>({...e,[id]:String(err)}))}finally{setBusy('')}};
- const setPrimary=(s:Slot,upstreamId:string)=>{if(!upstreamId)return s;const target=s.targets.find(x=>x.upstreamId===upstreamId)||{upstreamId,model:''};return {...s,targets:[target,...s.targets.filter(x=>x.upstreamId!==upstreamId)]}};
+ const setPrimary=(s:Slot,upstreamId:string)=>{if(!upstreamId)return s;const existing=s.targets.find(x=>x.upstreamId===upstreamId);const model=existing?.model||inferDefaultModelForUpstream(upstreamId,upstreams,routes,'general');const target={upstreamId,model};return {...s,targets:[target,...s.targets.filter(x=>x.upstreamId!==upstreamId)]}};
  const setAux=(s:Slot,id:string,patch:Partial<AuxiliaryRole>)=>({...s,synergy:{enabled:true,auxiliaryRoles:auxOf(s).map(r=>r.id===id?{...r,...patch}:r)}});
  const delAux=(s:Slot,id:string)=>({...s,synergy:{enabled:true,auxiliaryRoles:auxOf(s).filter(r=>r.id!==id)}});
- const addAux=(s:Slot,kind:AuxiliaryRoleKind)=>({...s,synergy:{enabled:true,auxiliaryRoles:[...auxOf(s),{id:`${kind}-${Date.now().toString(36)}`,kind,target:{upstreamId:'',model:''}}]}});
+ const addAux=(s:Slot,kind:AuxiliaryRoleKind)=>{const uid=upstreams[0]?.id||'';const defM=uid?inferDefaultModelForUpstream(uid,upstreams,routes,kind==='vision'?'vision':'general'):'';return {...s,synergy:{enabled:true,auxiliaryRoles:[...auxOf(s),{id:`${kind}-${Date.now().toString(36)}`,kind,target:{upstreamId:uid,model:defM}}]}}};
  const upstreamOptions=(current:string)=><>{!upstreams.some(u=>u.id===current)&&<option value={current}>{current||t.routing.chooseUpstream}</option>}{upstreams.map(u=><option key={u.id} value={u.id}>{u.name}{u.enabled?'':t.routing.disabled}</option>)}</>;
- // Model dropdown: enrolled provider models first + preset suggestions + defaultModel + routed models; still free text.
- const modelOptions=(upstreamId:string)=>{const u=upstreams.find(x=>x.id===upstreamId);const preset=PROVIDER_PRESETS.find(p=>!!p.baseUrl&&u?.baseUrl.replace(/\/$/,'')===p.baseUrl);return [...new Set([...(u?.enabledModels??[]),...(preset?.suggestedModels??[]),u?.defaultModel,...routes.slots.flatMap(s=>s.targets).filter(x=>x.upstreamId===upstreamId).map(x=>x.model)])].filter((m):m is string=>!!m)};
- const modelInput=(listId:string,upstreamId:string,value:string,onChange:(v:string)=>void)=><><input list={listId} aria-label={t.routing.targetModel} placeholder={t.routing.modelPlaceholder} value={value} onChange={e=>onChange(e.target.value)}/><datalist id={listId}>{modelOptions(upstreamId).map(m=><option key={m} value={m}/>)}</datalist></>;
+ const modelInput=(_listId:string,upstreamId:string,value:string,onChange:(v:string)=>void)=><ModelSelect ariaLabel={t.routing.targetModel} upstreamId={upstreamId} upstreams={upstreams} routes={routes} value={value} onChange={onChange} placeholder={t.routing.modelPlaceholder} zh={lang==='zh'}/>;
  const nameOf=(x?:Target)=>x?(x.model||upstreams.find(u=>u.id===x.upstreamId)?.name||x.upstreamId||'—'):'—';
  const providerOf=(x?:Target)=>upstreams.find(u=>u.id===x?.upstreamId)?.name;
  const badgeOf=(k:AuxiliaryRoleKind)=>k==='executor'?t.orchestrator.roles.executor:k==='vision'?t.orchestrator.roles.vision:k==='frontend'?L('前端','Frontend'):L('自定义','Custom');
@@ -73,7 +71,7 @@ export default function OrchestratorDeck({routes,upstreams,save,probeSynergy,onP
     <div className="target-list"><small className="muted">{L('协同辅助位','Auxiliary roles')}</small>
      {auxOf(draft).map(r=>{const kindName=t.v23.roleKinds[r.kind];return <div className="target" key={r.id}>
       <span className="mini-tag">{kindName}</span>
-      <select aria-label={kindName} value={r.target.upstreamId} onChange={e=>setDraft(setAux(draft,r.id,{target:{...r.target,upstreamId:e.target.value}}))}>{upstreamOptions(r.target.upstreamId)}</select>
+      <select aria-label={kindName} value={r.target.upstreamId} onChange={e=>{const nextUid=e.target.value;const nextModel=inferDefaultModelForUpstream(nextUid,upstreams,routes,r.kind==='vision'?'vision':'general');setDraft(setAux(draft,r.id,{target:{upstreamId:nextUid,model:nextModel}}))}}>{upstreamOptions(r.target.upstreamId)}</select>
       {modelInput(`aux-${r.id}`,r.target.upstreamId,r.target.model,v=>setDraft(setAux(draft,r.id,{target:{...r.target,model:v}})))}
       {(r.kind==='frontend'||r.kind==='custom')&&<input aria-label={L('关键词','Keywords')} placeholder={L('关键词，逗号分隔（前端可留空）','Keywords, comma separated (optional for frontend)')} value={(r.matchKeywords||[]).join(', ')} onChange={e=>{const kw=e.target.value.split(',').map(k=>k.trim()).filter(Boolean);setDraft(setAux(draft,r.id,{matchKeywords:kw.length?kw:undefined}))}}/>}
       {r.kind==='vision'&&<><select aria-label={t.orchestrator.visionScope} value={r.visionScope||'any'} onChange={e=>setDraft(setAux(draft,r.id,{visionScope:e.target.value as 'latest'|'any'}))}><option value="latest">{t.orchestrator.scopeLatest}</option><option value="any">{t.orchestrator.scopeAny}</option></select><select aria-label={L('视觉模式','Vision mode')} value={r.visionMode||'route'} onChange={e=>setDraft(setAux(draft,r.id,{visionMode:e.target.value as 'route'|'relay'}))}><option value="route">{L('直接分流','Direct route')}</option><option value="relay">{L('视觉接力（图转文回灌主脑）','Vision relay (to primary)')}</option></select></>}

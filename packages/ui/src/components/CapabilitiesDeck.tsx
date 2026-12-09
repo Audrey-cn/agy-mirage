@@ -19,6 +19,7 @@ import {
   IconThoughtGuard,
   IconWebSearch,
 } from './MirageIcons';
+import ModelSelect, { inferDefaultModelForUpstream } from './ModelSelect';
 import type {
   CapabilitySidecarsState,
   FetchModelsResult,
@@ -41,7 +42,7 @@ interface Props {
   onSaveUpstreams: (upstreams: Upstream[]) => Promise<void>;
   onTestSearch: (query?: string) => Promise<WebSearchTestResult>;
   onProbeSlot: (slotId: string) => Promise<ProbeResult>;
-  onFetchModels: (payload: { upstreamId: string }) => Promise<FetchModelsResult>;
+  onFetchModels: (payload: { upstreamId: string; networkMode?: NetworkMode }) => Promise<FetchModelsResult>;
   onGetMcpStatus?: () => Promise<{ installed: boolean; mcpConfigPath: string; serverUrl: string }>;
   onInstallMcp?: () => Promise<{ installed: boolean; mcpConfigPath: string; serverUrl: string }>;
   onGoUpstreams: () => void;
@@ -153,7 +154,8 @@ export default function CapabilitiesDeck({
 
   // Network Direct vs System Proxy benchmark state
   const [netBenchmarking, setNetBenchmarking] = useState(false);
-  const [netResults, setNetResults] = useState<Record<string, { ok: boolean; latencyMs: number; advice?: NetworkAdvice; error?: string }>>({});
+  const [netRowBusy, setNetRowBusy] = useState<Record<string, boolean>>({});
+  const [netResults, setNetResults] = useState<Record<string, { ok: boolean; latencyMs: number; advice?: NetworkAdvice; error?: string; note?: string }>>({});
 
   // Slot capability probe right inside Card 4
   const probeableSlots = routes.slots.filter(s => s.targets.length > 0);
@@ -273,18 +275,26 @@ export default function CapabilitiesDeck({
     }
   };
 
+  const probeOneNetwork = async (u: Upstream, overrideMode?: NetworkMode) => {
+    try {
+      const r = await onFetchModels({ upstreamId: u.id, networkMode: overrideMode ?? u.networkMode ?? 'auto' });
+      const netReachable = Boolean(r.ok || r.unsupportedListing || r.networkAdvice?.directOk || r.networkAdvice?.proxyOk);
+      const note = !r.ok && netReachable
+        ? (zh ? '网络已连通（该端点不支持 /models 列表接口，不影响正常对话）' : 'Network reachable (/models listing not supported by host)')
+        : r.unsupportedListing
+          ? (zh ? '网络已连通（使用内置官方模型目录）' : 'Network reachable (curated catalog)')
+          : undefined;
+      return { ok: netReachable, latencyMs: Math.round(r.latencyMs), advice: r.networkAdvice, error: netReachable ? undefined : r.error, note };
+    } catch (e) {
+      return { ok: false, latencyMs: 0, error: e instanceof Error ? e.message : String(e) };
+    }
+  };
+
   const handleNetBenchmarkAll = async () => {
     setNetBenchmarking(true);
     try {
       const entries = await Promise.all(
-        enabledUpstreams.map(async u => {
-          try {
-            const r = await onFetchModels({ upstreamId: u.id });
-            return [u.id, { ok: r.ok || !!r.unsupportedListing, latencyMs: Math.round(r.latencyMs), advice: r.networkAdvice, error: r.error }] as const;
-          } catch (e) {
-            return [u.id, { ok: false, latencyMs: 0, error: e instanceof Error ? e.message : String(e) }] as const;
-          }
-        }),
+        enabledUpstreams.map(async u => [u.id, await probeOneNetwork(u)] as const),
       );
       setNetResults(Object.fromEntries(entries));
     } finally {
@@ -294,6 +304,15 @@ export default function CapabilitiesDeck({
 
   const handleSetNetworkMode = async (upstreamId: string, mode: NetworkMode) => {
     await onSaveUpstreams(upstreams.map(u => (u.id === upstreamId ? { ...u, networkMode: mode } : u)));
+    const target = upstreams.find(u => u.id === upstreamId);
+    if (!target) return;
+    setNetRowBusy(prev => ({ ...prev, [upstreamId]: true }));
+    try {
+      const updated = await probeOneNetwork(target, mode);
+      setNetResults(prev => ({ ...prev, [upstreamId]: updated }));
+    } finally {
+      setNetRowBusy(prev => ({ ...prev, [upstreamId]: false }));
+    }
   };
 
   const handleApplyAllRecommendedNet = async () => {
@@ -484,14 +503,28 @@ export default function CapabilitiesDeck({
                 <>
                   <label>
                     {zh ? '选择已添加的供应商' : 'Select Provider'}
-                    <select value={imageUpstreamId} onChange={e => setImageUpstreamId(e.target.value)}>
+                    <select value={imageUpstreamId} onChange={e => {
+                      const uid = e.target.value;
+                      setImageUpstreamId(uid);
+                      setImageModel(inferDefaultModelForUpstream(uid, upstreams, routes, 'image', capabilities));
+                    }}>
                       <option value="">{zh ? '请选择供应商' : 'Select provider'}</option>
                       {enabledUpstreams.map(u => <option key={u.id} value={u.id}>{u.name} ({u.protocol})</option>)}
                     </select>
                   </label>
                   <label className="full">
-                    {zh ? '生图模型 ID（留空则按供应商自动匹配默认生图模型）' : 'Image Model ID (auto if empty)'}
-                    <input placeholder="black-forest-labs/FLUX.1-schnell / gpt-image-1 / gemini-3.1-flash-lite-image" value={imageModel} onChange={e => setImageModel(e.target.value)} />
+                    {zh ? '生图模型' : 'Image Model'}
+                    <ModelSelect
+                      upstreamId={imageUpstreamId}
+                      upstreams={upstreams}
+                      routes={routes}
+                      value={imageModel}
+                      onChange={setImageModel}
+                      allowEmptyDefault
+                      emptyDefaultLabel={zh ? '自动匹配该供应商默认生图模型' : 'Auto default image model'}
+                      placeholder="agnes-image-2.1-flash / black-forest-labs/FLUX.1-schnell / gpt-image-1"
+                      zh={zh}
+                    />
                   </label>
                 </>
               )}
@@ -793,7 +826,9 @@ export default function CapabilitiesDeck({
                         </span>
 
                         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                          {needsSwitch && adv ? (
+                          {netRowBusy[u.id] ? (
+                            <span className="mini-tag">{zh ? '重测中…' : 'Testing…'}</span>
+                          ) : needsSwitch && adv ? (
                             <button
                               type="button"
                               className="primary-button"
@@ -803,8 +838,11 @@ export default function CapabilitiesDeck({
                               {adv.recommended === 'direct' ? (zh ? '切直连' : 'Direct') : (zh ? '切代理' : 'Proxy')}
                             </button>
                           ) : res ? (
-                            <span className={'mini-tag ' + (res.ok ? 'green' : 'error')}>
-                              {res.ok ? (zh ? '正常' : 'OK') : (zh ? '异常' : 'Error')}
+                            <span
+                              className={'mini-tag ' + (res.ok ? 'green' : 'error')}
+                              data-tooltip={res.note || res.error || (res.ok ? (zh ? '当前链路连通正常' : 'Network reachable') : (zh ? '当前网络不可达，请尝试切换直连或系统代理并核对地址/密钥' : 'Unreachable — try switching direct/proxy or check URL/key'))}
+                            >
+                              {res.ok ? (zh ? '正常' : 'OK') : (zh ? '不可达' : 'Unreachable')}
                             </span>
                           ) : (
                             <span className="muted" style={{ fontSize: 11 }}>—</span>
@@ -881,14 +919,27 @@ export default function CapabilitiesDeck({
                   <>
                     <label>
                       {zh ? '供应商' : 'Provider'}
-                      <select value={browserUpstreamId} onChange={e => setBrowserUpstreamId(e.target.value)}>
+                      <select value={browserUpstreamId} onChange={e => {
+                        const uid = e.target.value;
+                        setBrowserUpstreamId(uid);
+                        setBrowserModel(inferDefaultModelForUpstream(uid, upstreams, routes, 'vision', capabilities));
+                      }}>
                         <option value="">{zh ? '请选择已启用的供应商' : 'Select provider'}</option>
                         {enabledUpstreams.map(u => <option key={u.id} value={u.id}>{u.name} ({u.protocol})</option>)}
                       </select>
                     </label>
                     <label className="full">
-                      {zh ? '视觉模型 ID（留空则用该供应商默认模型）' : 'Vision Model ID (optional)'}
-                      <input placeholder="mimo-v2.6-pro / gemini-2.5-flash / gpt-4o" value={browserModel} onChange={e => setBrowserModel(e.target.value)} />
+                      {zh ? '视觉模型' : 'Vision Model'}
+                      <ModelSelect
+                        upstreamId={browserUpstreamId}
+                        upstreams={upstreams}
+                        routes={routes}
+                        value={browserModel}
+                        onChange={setBrowserModel}
+                        allowEmptyDefault
+                        placeholder="mimo-v2.6-pro / gemini-2.5-flash / gpt-4o"
+                        zh={zh}
+                      />
                     </label>
                   </>
                 )}
@@ -923,14 +974,27 @@ export default function CapabilitiesDeck({
                   <>
                     <label>
                       {zh ? '供应商' : 'Provider'}
-                      <select value={researchUpstreamId} onChange={e => setResearchUpstreamId(e.target.value)}>
+                      <select value={researchUpstreamId} onChange={e => {
+                        const uid = e.target.value;
+                        setResearchUpstreamId(uid);
+                        setResearchModel(inferDefaultModelForUpstream(uid, upstreams, routes, 'research', capabilities));
+                      }}>
                         <option value="">{zh ? '请选择已启用的供应商' : 'Select provider'}</option>
                         {enabledUpstreams.map(u => <option key={u.id} value={u.id}>{u.name} ({u.protocol})</option>)}
                       </select>
                     </label>
                     <label className="full">
-                      {zh ? '调研模型 ID（留空则用该供应商默认模型）' : 'Research Model ID (optional)'}
-                      <input placeholder="deepseek-v4-1-flash-economy-261017 / mimo-v2.6-pro" value={researchModel} onChange={e => setResearchModel(e.target.value)} />
+                      {zh ? '调研模型' : 'Research Model'}
+                      <ModelSelect
+                        upstreamId={researchUpstreamId}
+                        upstreams={upstreams}
+                        routes={routes}
+                        value={researchModel}
+                        onChange={setResearchModel}
+                        allowEmptyDefault
+                        placeholder="deepseek-v4-1-flash-economy-261017 / mimo-v2.6-pro"
+                        zh={zh}
+                      />
                     </label>
                   </>
                 )}
@@ -960,14 +1024,27 @@ export default function CapabilitiesDeck({
                   <>
                     <label>
                       {zh ? '供应商' : 'Provider'}
-                      <select value={fastUpstreamId} onChange={e => setFastUpstreamId(e.target.value)}>
+                      <select value={fastUpstreamId} onChange={e => {
+                        const uid = e.target.value;
+                        setFastUpstreamId(uid);
+                        setFastModel(inferDefaultModelForUpstream(uid, upstreams, routes, 'fast', capabilities));
+                      }}>
                         <option value="">{zh ? '请选择已启用的供应商' : 'Select provider'}</option>
                         {enabledUpstreams.map(u => <option key={u.id} value={u.id}>{u.name} ({u.protocol})</option>)}
                       </select>
                     </label>
                     <label className="full">
-                      {zh ? '快速模型 ID（留空则使用该供应商默认模型）' : 'Fast Model ID (optional)'}
-                      <input placeholder="mimo-v2.6-pro / deepseek-chat / gemini-2.5-flash" value={fastModel} onChange={e => setFastModel(e.target.value)} />
+                      {zh ? '快速模型' : 'Fast Model'}
+                      <ModelSelect
+                        upstreamId={fastUpstreamId}
+                        upstreams={upstreams}
+                        routes={routes}
+                        value={fastModel}
+                        onChange={setFastModel}
+                        allowEmptyDefault
+                        placeholder="mimo-v2.6-pro / deepseek-chat / gemini-2.5-flash"
+                        zh={zh}
+                      />
                     </label>
                   </>
                 )}

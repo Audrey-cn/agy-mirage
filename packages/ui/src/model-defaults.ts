@@ -37,7 +37,7 @@ const FAMILIES: [string[], Omit<ModelDefaults, 'matched'>][] = [
   [['gpt-5', 'o1', 'o3', 'o4'], { maxTokens: 400000, maxOutputTokens: 65536, supportsImages: true, supportsThinking: true, thinkingMode: 'levels', recommendedEfforts: LEVELS_3 }],
   // Toggle / 2-tier thinking families (DeepSeek / MiMo / MiniMax / Doubao / Qwen3 / GLM / Kimi)
   [['deepseek-v4.1', 'deepseek-v4-1'], { maxTokens: 1048576, maxOutputTokens: 131072, supportsImages: true, supportsThinking: true, thinkingMode: 'toggle', recommendedEfforts: TOGGLE_2 }],
-  [['deepseek-v4', 'deepseek-flash'], { maxTokens: 1048576, maxOutputTokens: 65536, supportsImages: false, supportsThinking: true, thinkingMode: 'toggle', recommendedEfforts: TOGGLE_2 }],
+  [['deepseek-v4', 'deepseek-flash'], { maxTokens: 1048576, maxOutputTokens: 65536, supportsImages: true, supportsThinking: true, thinkingMode: 'toggle', recommendedEfforts: TOGGLE_2 }],
   [['deepseek-r1', 'deepseek-reasoner'], { maxTokens: 131072, maxOutputTokens: 32768, supportsImages: false, supportsThinking: true, thinkingMode: 'toggle', recommendedEfforts: TOGGLE_2 }],
   [['deepseek-chat', 'deepseek-v3'], { maxTokens: 131072, maxOutputTokens: 8192, supportsImages: false, supportsThinking: false, thinkingMode: 'none', recommendedEfforts: NONE_0 }],
   [['deepseek'], { maxTokens: 131072, maxOutputTokens: 8192, supportsImages: false, supportsThinking: true, thinkingMode: 'toggle', recommendedEfforts: TOGGLE_2 }],
