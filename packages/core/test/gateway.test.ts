@@ -1551,3 +1551,26 @@ describe("CC Switch read-only importer & redacted config migration (M6)", () => 
     expect(gateway.inspector.list()).toHaveLength(4);
   });
 });
+
+it("lets updates proceed with an open inspector but waits for model requests", async () => {
+  let release!: () => void;
+  let started!: () => void;
+  const waiting = new Promise<void>(done => { release = done; });
+  const received = new Promise<void>(done => { started = done; });
+  const upstream = await mock(async (_req, res) => {
+    started();
+    await waiting;
+    emit(res, [openAIAnswer("done")]);
+  });
+  const {gateway, admin, generate} = await setup([profile("chat", "openai", upstream)]);
+  const stream = await admin("inspector/stream");
+  expect(stream.status).toBe(200);
+  expect(gateway.activeRequests).toBe(0);
+  const request = generate({contents:[{role:"user",parts:[{text:"hi"}]}]});
+  await received;
+  expect(gateway.activeRequests).toBe(1);
+  release();
+  await (await request).text();
+  expect(gateway.activeRequests).toBe(0);
+  await stream.body?.cancel();
+});

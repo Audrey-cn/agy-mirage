@@ -248,6 +248,9 @@ export function createMirageServer(options: MirageServerOptions = {}) {
   const circuitBreaker = new UpstreamCircuitBreaker(options.circuitBreaker);
   const keyPool = new UpstreamKeyPool({ dataDir: store.dataDir });
   const active = new Set<AbortController>();
+  // The desktop keeps a read-only inspector stream open for its entire lifetime.
+  // Only model calls, probes and mutations should block an update.
+  let pendingWork = 0;
 
   function listeningPort(): number {
     const address = server.address();
@@ -985,9 +988,12 @@ export function createMirageServer(options: MirageServerOptions = {}) {
     const controller = new AbortController();
     const { signal } = controller;
     active.add(controller);
+    const blocksRestart = req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS";
+    if (blocksRestart) pendingWork++;
     req.once("close", () => { if (!req.complete) controller.abort(); });
     res.once("close", () => {
       active.delete(controller);
+      if (blocksRestart) pendingWork--;
       if (!res.writableFinished) controller.abort();
     });
     try {
@@ -1120,7 +1126,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
   const server = createServer((req, res) => { void handle(req, res); });
   return {
     server, store, inspector, takeover, adminToken, bridgeToken, mcpToken, clientToken, host: HOST,
-    get activeRequests() { return active.size; },
+    get activeRequests() { return pendingWork; },
     get port() { return listeningPort(); },
     async start(): Promise<void> {
       if (server.listening) return;
