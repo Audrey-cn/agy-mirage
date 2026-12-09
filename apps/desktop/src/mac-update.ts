@@ -42,7 +42,9 @@ async function validateBundle(bundle:string,version:string,arch:string) {
   const {stdout}=await run('/usr/bin/file',['-b',exe]);
   if(!stdout.includes('Mach-O') || !stdout.includes(arch==='arm64'?'arm64':'x86_64')) throw Error('Architecture mismatch');
   await access(exe,constants.X_OK);
-  await access(join(bundle,'Contents/Resources/app.asar'));
+  // Electron's fs hooks open ASAR archives and keep the DMG busy until exit.
+  // Check the regular file outside Electron so hdiutil can unmount it.
+  await run('/bin/test',['-s',join(bundle,'Contents/Resources/app.asar')]);
 }
 
 export async function stageUpdate(download:VerifiedDownload, current:string, bundle:string) {
