@@ -74,7 +74,6 @@ export default function TrayPopover({
           </strong>
           <small className="brand-tag">{bridged ? L('幻影网关已接管', 'Mirage gateway active') : L('官方原生态', 'Official direct')}</small>
         </div>
-        <span className="tray-port">:{port || '—'}</span>
       </header>
       <div className="tray-body">
         <div className="section-heading">
