@@ -155,9 +155,16 @@ export function buildOpenAIRequest(
   for (const key of ["temperature", "top_p", "stop"] as const) {
     if (sampling[key] !== undefined && !flags.omitParams?.includes(key)) request[key] = sampling[key];
   }
-  if (effort) {
+  if (effort && !opts.disableThinking) {
     request.reasoning_effort = mapEffortToOpenAI(effort);
     audits.push({ rule: "thinking_effort_mapped", detail: "Mapped OpenAI effort to " + request.reasoning_effort });
+  } else if (opts.disableThinking) {
+    const host = upstream.baseUrl.toLowerCase();
+    if (host.includes("volces.com") || host.includes("bigmodel.cn")) {
+      request.thinking = { type: "disabled" };
+    } else if (host.includes("dashscope.aliyuncs.com")) {
+      request.enable_thinking = false;
+    }
   }
   const wantsJson = generation?.responseMimeType?.toLowerCase() === "application/json" || Boolean(generation?.responseSchema);
   if (wantsJson) {
@@ -247,7 +254,11 @@ class ChoiceState {
       const index = tool.index ?? offset;
       const entry = this.tools.get(index) ?? { name: "", args: "" };
       if (tool.id) entry.id = tool.id;
-      if (tool.function?.name) entry.name += tool.function.name;
+      if (tool.function?.name) {
+        const incoming = tool.function.name;
+        if (!entry.name) entry.name = incoming;
+        else if (incoming !== entry.name && !entry.name.endsWith(incoming)) entry.name += incoming;
+      }
       entry.args += tool.function?.arguments ?? "";
       this.tools.set(index, entry);
     }
@@ -281,12 +292,23 @@ export async function executeOpenAI(ctx: AdapterContext): Promise<AdapterResult>
   headers.set("authorization", "Bearer " + ctx.upstream.apiKey);
   const url = endpoint(ctx.upstream.baseUrl, "/chat/completions", "v1");
   let response = await post(ctx, url, headers, request);
-  if (response.status === 400 && (request.stream_options || request.response_format)) {
+  if (response.status === 400 && (request.stream_options || request.response_format || request.max_tokens !== undefined || request.thinking !== undefined || request.enable_thinking !== undefined)) {
     const error = await response.text();
     let retried = false;
     if (request.stream_options && ctx.upstream.sanitizer.adaptiveStreamOptions && /stream_options|include_usage/i.test(error)) {
       delete request.stream_options;
       ctx.audits.push({ rule: "stream_options_downgraded", detail: "Retried without stream_options" });
+      retried = true;
+    }
+    if (request.max_tokens !== undefined && /max_completion_tokens/i.test(error)) {
+      request.max_completion_tokens = request.max_tokens;
+      delete request.max_tokens;
+      ctx.audits.push({ rule: "max_tokens_clamped", detail: "Auto-switched max_tokens -> max_completion_tokens on HTTP 400" });
+      retried = true;
+    }
+    if ((request.thinking !== undefined || request.enable_thinking !== undefined) && /thinking|enable_thinking|unknown|unrecognized|extra_forbidden/i.test(error)) {
+      delete request.thinking;
+      delete request.enable_thinking;
       retried = true;
     }
     const rf = request.response_format as { type?: string; json_schema?: { schema?: unknown } } | undefined;
@@ -315,7 +337,8 @@ export async function executeOpenAI(ctx: AdapterContext): Promise<AdapterResult>
     if (!result.choices?.length) throw new UpstreamError(502, "Upstream response has no choices");
     const candidates = result.choices.flatMap((choice, index) => {
       const state = new ChoiceState(ctx);
-      const parts = [...state.add(choice.message ?? {}), ...state.flush()];
+      const truncated = choice.finish_reason === "length";
+      const parts = [...state.add(choice.message ?? {}), ...state.flush(!truncated)];
       return frame(parts, finishReason(choice.finish_reason ?? "stop"), undefined, choice.index ?? index).candidates ?? [];
     });
     return { response: { candidates, usageMetadata: usage }, usage };
@@ -325,6 +348,7 @@ export async function executeOpenAI(ctx: AdapterContext): Promise<AdapterResult>
   const states = new Map<number, ChoiceState>();
   let usage: AdapterResult["usage"];
   let emitted = false;
+  let terminated = false;
   for await (const event of events<OpenAIResponse>(response)) {
     for (const [index, choice] of (event.choices ?? []).entries()) {
       const id = choice.index ?? index;
@@ -332,8 +356,10 @@ export async function executeOpenAI(ctx: AdapterContext): Promise<AdapterResult>
       states.set(id, state);
       const parts = state.add(choice.delta ?? {});
       if (choice.finish_reason) {
-        parts.push(...state.flush());
+        const truncated = choice.finish_reason === "length";
+        parts.push(...state.flush(!truncated));
         states.delete(id);
+        terminated = true;
       }
       if (parts.length || choice.finish_reason) {
         await write(frame(parts, choice.finish_reason ? finishReason(choice.finish_reason) : undefined, undefined, id));
@@ -351,8 +377,12 @@ export async function executeOpenAI(ctx: AdapterContext): Promise<AdapterResult>
     // Premature EOF without a terminal finish_reason: flush buffered text only, never emit truncated tool calls.
     const parts = state.flush(false);
     if (!parts.length) continue;
-    await write(frame(parts, undefined, undefined, index));
+    await write(frame(parts, "OTHER", undefined, index));
     emitted = true;
+    terminated = true;
+  }
+  if (emitted && !terminated) {
+    await write(frame([], "OTHER", usage));
   }
   if (!emitted) throw new UpstreamError(502, "Upstream sent no SSE frames");
   return { usage };

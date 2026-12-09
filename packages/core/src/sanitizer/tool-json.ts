@@ -10,9 +10,12 @@ export function salvageToolArguments(raw: string, audits: SanitizerAuditEvent[])
   const fenced = stripCodeFences(raw);
   const candidates = new Set<string>();
   for (const base of [raw, fenced]) {
-    addCandidate(candidates, base);
-    addCandidate(candidates, extractBalancedObject(base));
-    addCandidate(candidates, closeUnclosedJson(base));
+    const cleaned = stripTrailingCommas(escapeControlCharsInStrings(base));
+    for (const variant of [base, cleaned]) {
+      addCandidate(candidates, variant);
+      addCandidate(candidates, extractBalancedObject(variant));
+      addCandidate(candidates, closeUnclosedJson(variant));
+    }
   }
 
   for (const candidate of candidates) {
@@ -128,7 +131,71 @@ function closeUnclosedJson(text: string): string {
   let closed = text.slice(start);
   if (inString) closed += '"';
   while (stack.length > 0) closed += stack.pop() ?? "";
-  return closed;
+  return stripTrailingCommas(closed);
+}
+
+/** Escape raw unescaped newlines/tabs inside JSON string literals (common in DeepSeek/MiMo code arguments). */
+function escapeControlCharsInStrings(text: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        out += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = false;
+        out += ch;
+        continue;
+      }
+      if (ch === "\n") { out += "\\n"; continue; }
+      if (ch === "\r") { out += "\\r"; continue; }
+      if (ch === "\t") { out += "\\t"; continue; }
+      out += ch;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    out += ch;
+  }
+  return out;
+}
+
+/** Remove trailing commas before `}` or `]` outside of string literals (common in Qwen/MiniMax/Doubao). */
+function stripTrailingCommas(text: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j]!)) j++;
+      if (text[j] === "}" || text[j] === "]") continue;
+    }
+    out += ch;
+  }
+  return out;
 }
 
 function fnv1a(value: string): number {

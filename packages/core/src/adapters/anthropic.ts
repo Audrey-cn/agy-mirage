@@ -92,7 +92,8 @@ export function buildAnthropicRequest(
         }
       }
     }
-    if (thought && role === "assistant" && flags.preserveReasoningContent !== "strip") {
+    const isOfficialAnthropic = /anthropic\.com/i.test(upstream.baseUrl);
+    if (thought && role === "assistant" && flags.preserveReasoningContent !== "strip" && !isOfficialAnthropic) {
       const hasToolUse = content.some(block => block.type === "tool_use");
       if (hasToolUse || flags.preserveReasoningContent === "always") {
         content.unshift({ type: "thinking", thinking: thought });
@@ -324,6 +325,7 @@ export async function executeAnthropic(ctx: AdapterContext): Promise<AdapterResu
   let cacheCreate: number | undefined;
   let usage: AdapterResult["usage"];
   let emitted = false;
+  let terminated = false;
   for await (const event of events<AnthropicEvent>(response)) {
     const index = event.index ?? 0;
     const delta = event.delta;
@@ -365,6 +367,7 @@ export async function executeAnthropic(ctx: AdapterContext): Promise<AdapterResu
         cacheCreate = event.usage?.cache_creation_input_tokens ?? cacheCreate;
         usage = anthropicUsage(input, output, cacheRead, cacheCreate) ?? usage;
         if (delta?.stop_reason || usage) {
+          if (delta?.stop_reason) terminated = true;
           await write(frame([], delta?.stop_reason ? finishReason(delta.stop_reason) : undefined, usage));
           emitted = true;
         }
@@ -376,6 +379,9 @@ export async function executeAnthropic(ctx: AdapterContext): Promise<AdapterResu
       await write(frame([part]));
       emitted = true;
     }
+  }
+  if (emitted && !terminated) {
+    await write(frame([], "OTHER", usage ?? anthropicUsage(input, output, cacheRead, cacheCreate)));
   }
   if (!emitted) throw new UpstreamError(502, "Upstream sent no SSE frames");
   return { usage: usage ?? anthropicUsage(input, output, cacheRead, cacheCreate) };

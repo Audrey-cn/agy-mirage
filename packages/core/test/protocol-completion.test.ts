@@ -17,7 +17,9 @@ import {
   extractUrlsFromLatestUserTurn,
   foldHistoricalToolOutputs,
   htmlToCleanText,
+  InlineThinkSplitter,
   isPublicHttpUrl,
+  salvageToolArguments,
   type GenAIRequestBody,
   type SanitizerAuditEvent,
   type UpstreamProfile,
@@ -673,6 +675,167 @@ describe("P0-2: Context Overflow Self-Rescue & Upstream Error Passthrough", () =
       assert.ok(requestSizes[1]! < requestSizes[0]!);
       const records = mirage.inspector.list();
       assert.equal(records.at(-1)?.sanitizations.some(s => s.rule === "context_overflow_compacted"), true);
+    } finally {
+      await mirage.stop();
+      mock.closeAllConnections();
+      mock.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("P0-3: Tool-Call & Thinking-Chain Protocol Hardening", () => {
+  it("salvages trailing commas and raw unescaped newlines inside JSON string arguments", () => {
+    const audits: SanitizerAuditEvent[] = [];
+    const trailing = salvageToolArguments('{"path":"src/app.ts", "lines":[1, 2,],}', audits);
+    assert.deepEqual(trailing, { path: "src/app.ts", lines: [1, 2] });
+
+    const multiline = salvageToolArguments('{"code":"const a = 1;\nconst b = 2;\n"}', audits);
+    assert.deepEqual(multiline, { code: "const a = 1;\nconst b = 2;\n" });
+    assert.equal(audits.length, 2);
+  });
+
+  it("splits <thinking>, <thought>, and orphan </think> tags cleanly without leaking reasoning into answer", () => {
+    const s1 = new InlineThinkSplitter();
+    const segs1 = [...s1.push("<thinking>deep plan</thinking>Final answer"), ...s1.flush()];
+    assert.deepEqual(segs1, [
+      { text: "deep plan", thought: true },
+      { text: "Final answer", thought: false },
+    ]);
+
+    const s2 = new InlineThinkSplitter();
+    const segs2 = [...s2.push("prefilled reasoning</think>Clean reply"), ...s2.flush()];
+    assert.deepEqual(segs2, [
+      { text: "prefilled reasoning", thought: true },
+      { text: "Clean reply", thought: false },
+    ]);
+  });
+
+  it("honors disableThinking on OpenAI adapters and omits unsigned thinking blocks on official api.anthropic.com", () => {
+    const audits: SanitizerAuditEvent[] = [];
+    const arkReq = buildOpenAIRequest(
+      "doubao-seed",
+      { contents: [{ role: "user", parts: [{ text: "Hi" }] }], generationConfig: { thinkingConfig: { thinkingLevel: "high" } } },
+      false,
+      { ...baseUpstream, baseUrl: "https://ark.cn-beijing.volces.com/api/v3" },
+      { disableThinking: true },
+      audits,
+    );
+    assert.equal(arkReq.reasoning_effort, undefined);
+    assert.deepEqual(arkReq.thinking, { type: "disabled" });
+
+    const anthReq = buildAnthropicRequest(
+      "claude-sonnet-4",
+      {
+        contents: [
+          { role: "user", parts: [{ text: "Hi" }] },
+          { role: "model", parts: [{ text: "DeepSeek unsigned thought", thought: true }, { functionCall: { id: "c1", name: "read_file", args: {} } }] },
+          { role: "user", parts: [{ functionResponse: { id: "c1", name: "read_file", response: { ok: true } } }] },
+        ],
+      },
+      false,
+      { ...baseUpstream, protocol: "anthropic", baseUrl: "https://api.anthropic.com/v1" },
+      {},
+      audits,
+    );
+    const msgs = anthReq.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    assert.equal(msgs[1]?.content.some(b => b.type === "thinking"), false);
+  });
+
+  it("heals max_completion_tokens 400, deduplicates repeated tool names, suppresses truncated length tool calls, and terminates premature EOF", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mirage-p03-"));
+    const agyConfig = join(dir, "agy.json");
+    writeFileSync(agyConfig, JSON.stringify({ gateway: { enabled: false } }));
+
+    let reqIndex = 0;
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const mock = createServer((req, res) => {
+      let raw = "";
+      req.on("data", c => { raw += c; });
+      req.on("end", () => {
+        const parsed = JSON.parse(raw || "{}") as Record<string, unknown>;
+        seenBodies.push(parsed);
+        reqIndex++;
+        if (reqIndex === 1 && parsed.max_tokens !== undefined) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead." } }));
+          return;
+        }
+        if (reqIndex === 2) {
+          // Repeated function.name chunks in SSE + normal stop
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_dup", function: { name: "read_file", arguments: '{"path":' } }] } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { name: "read_file", arguments: '"a.ts"}' } }] }, finish_reason: "tool_calls" }] })}\n\n`);
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        }
+        if (reqIndex === 3) {
+          // finish_reason === "length" with half-written tool arguments -> MUST NOT emit functionCall
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "Partial text", tool_calls: [{ index: 0, id: "call_trunc", function: { name: "write_file", arguments: '{"path":"a.ts","content":"half' } }] }, finish_reason: "length" }] })}\n\n`);
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        }
+        // Premature EOF without finish_reason -> must emit terminal OTHER frame
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "Cut mid-sentence" } }] })}\n\n`);
+        res.end();
+      });
+    });
+    await new Promise<void>(r => mock.listen(0, "127.0.0.1", r));
+    const mockPort = (mock.address() as { port: number }).port;
+    const mirage = createMirageServer({ port: 0, dataDir: dir, configPath: agyConfig, adminToken: "tok" });
+
+    try {
+      await mirage.start();
+      const base = `http://127.0.0.1:${mirage.port}`;
+      mirage.store.setUpstreams({
+        version: 1,
+        upstreams: [{
+          id: "u-oai", name: "OAI Mock", protocol: "openai",
+          baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "sk-test",
+          enabled: true, sanitizer: { ...DEFAULT_SANITIZER_FLAGS },
+        }],
+      });
+      mirage.store.setRoutes({
+        version: 1,
+        defaultSlotId: "oai",
+        slots: [{
+          slotId: "oai", displayName: "OAI", maxTokens: 131072, maxOutputTokens: 4096, supportsImages: false,
+          targets: [{ upstreamId: "u-oai", model: "o3-mini" }],
+        }],
+      });
+
+      // 1. max_completion_tokens auto-heal + repeated function.name dedup
+      const sse1 = await fetch(`${base}/v1beta/models/oai:streamGenerateContent?alt=sse`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Read a.ts" }] }], generationConfig: { maxOutputTokens: 256 } }),
+      }).then(r => r.text());
+      assert.equal(seenBodies[1]?.max_completion_tokens, 256);
+      assert.equal(seenBodies[1]?.max_tokens, undefined);
+      assert.ok(sse1.includes('"name":"read_file"'));
+      assert.ok(!sse1.includes("read_fileread_file"));
+
+      // 2. Truncated length tool call suppressed
+      const sse2 = await fetch(`${base}/v1beta/models/oai:streamGenerateContent?alt=sse`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Write a.ts" }] }] }),
+      }).then(r => r.text());
+      assert.ok(sse2.includes("MAX_TOKENS"));
+      assert.ok(!sse2.includes('"functionCall"'));
+
+      // 3. Premature EOF emits terminal OTHER finishReason
+      const sse3 = await fetch(`${base}/v1beta/models/oai:streamGenerateContent?alt=sse`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Stream cut" }] }] }),
+      }).then(r => r.text());
+      assert.ok(sse3.includes("Cut mid-sentence"));
+      assert.ok(sse3.includes('"finishReason":"OTHER"'));
     } finally {
       await mirage.stop();
       mock.closeAllConnections();
