@@ -4,7 +4,7 @@
 
 # Mirage
 
-**Switch providers from Antigravity’s model menu and keep the conversation going.**
+**Add search, vision and image generation to Antigravity, repair tool calls and switch models mid-conversation.**
 
 [Download](https://github.com/Audrey-cn/agy-mirage/releases/latest) · [Quick start](#quick-start) · [Connect other clients](#connect-other-clients) · [简体中文](./README.md)
 
@@ -12,12 +12,55 @@
 [![CI](https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml/badge.svg)](https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-64748b)](./LICENSE)
 
+</div>
+
+## Bring Antigravity tools to third-party models
+
+Suppose you want a text model to read a screenshot, look up recent information and ask another model to review the result. Mirage can send the image to a vision model, pass the lookup to a search service and return their results to the task. It also adapts incompatible tool definitions and records the changes in Requests.
+
+<p align="center">
+  <img src="./docs/assets/capabilities-repair-en.gif" width="920" alt="Open search and image settings, then inspect five corrections to a tool schema in Requests" /><br/>
+  <sub>Capabilities and request repair · Desktop recording with a local mock provider. <a href="./docs/assets/repair-detail-en.png">View the full repair report</a></sub>
+</p>
+
+### Extend a model’s capabilities
+
+| Goal | What Mirage does | Where to start |
+| --- | --- | --- |
+| Give a text model a screenshot | Vision relay asks a vision model to describe the image and sends the description back. Fine details can be lost. | Model routing → Orchestration → vision model |
+| Choose different models for browsing and research | Identify subtasks by their tools and route browser, research and lightweight background requests separately while retaining Antigravity’s UI. | Capabilities → subagent routing |
+| Recover an answer when reasoning consumes the budget | Thought Guard detects repetitive reasoning or a missing final answer and can request a concise continuation when the configured rules allow it. | Capabilities → Thought Guard |
+
+### Clean up model requests
+
+In the recording, the client sends a tool called `lookup`. Its schema gives a length limit as a string and requires a field that does not exist. Here is what crossed the gateway in that request.
+
+| Field | Client input | Mock OpenAI provider received |
+| --- | --- | --- |
+| Object and string types | `OBJECT`, `STRING` | `object`, `string` |
+| Length limit | `"maxLength": "50"` | `"maxLength": 50` |
+| Required fields | `["query", "stale"]` | `["query"]` |
+| Provider-specific ordering | `propertyOrdering` | Removed |
+
+The request returned HTTP 200. Its report shows **one integer conversion and four schema corrections**. On the way back, Mirage can also recover objects, arrays and numbers from stringified tool arguments using the declared types. Schema cleanup does not redact sensitive content.
+
+### Repair native tool workflows
+
+- **Web search.** When the main model cannot handle an Antigravity search request, Mirage can use Gemini or an external search service and return results with sources. Availability depends on credentials and network access.
+- **Image generation.** Connect an image provider in Capabilities. A local MCP service exposes the tool to Antigravity. An incomplete setup links back to the relevant settings. Restart when prompted after installing MCP.
+- **Interrupted calls.** The OpenAI and Anthropic adapters can add a placeholder when an interrupted tool call has no matching result. This keeps the next turn’s history valid without claiming the tool succeeded.
+- **Attachments.** Supported Anthropic requests can use native PDF document blocks. Unsupported attachments may fall back to a text notice. Inspect the request to see how each was handled.
+
+Additional models, search and image services can incur charges. Check that the content may be shared with each service you enable.
+
+## Switch models in one conversation
+
+<p align="center">
 <img src="./docs/assets/mirage-walkthrough-en.gif" width="960" alt="Switch Development from Vector to Relay, check the next request, and toggle light and dark modes" />
 
 <sub>17-second desktop recording with local mock providers. Latency and usage figures are illustrative.</sub><br/>
 <sub><a href="./docs/assets/preview-routing-dark-en.png">Full-size screenshot</a> · <a href="./docs/assets/preview-slots-light-en.png">Light mode</a></sub>
-
-</div>
+</p>
 
 Mirage is a local model gateway. Give a model a stable name, called a slot, then assign a primary provider and a fallback. For example, switch the Development slot from Vector to Relay and your client can keep using the same slot ID. Open Requests to see which model answered, how long it took and whether a fallback was used.
 

@@ -4,7 +4,7 @@
 
 # Mirage
 
-**在 Antigravity 的模型菜单里切换供应商，保留同一段对话。**
+**给 Antigravity 补上搜索、视觉和生图能力，修复工具调用格式，在同一段对话里切换模型。**
 
 [下载桌面版](https://github.com/Audrey-cn/agy-mirage/releases/latest) · [快速开始](#快速开始) · [接入其他客户端](#接入其他客户端) · [English](./README_EN.md)
 
@@ -12,12 +12,55 @@
 [![CI](https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml/badge.svg)](https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-64748b)](./LICENSE)
 
+</div>
+
+## 让第三方模型用上 Antigravity 的工具
+
+举个例子，你想让一个纯文本模型阅读网页截图、检索最新资料，再把结果交给另一个模型复核。Mirage 可以把截图转交视觉模型，把搜索转交已配置的搜索服务，并把结果带回当前任务。中间遇到工具参数格式不兼容时，网关会按目标协议修正，并将处理记录留在「请求记录」里。
+
+<p align="center">
+  <img src="./docs/assets/capabilities-repair.gif" width="920" alt="展开联网搜索和生图设置，进入请求记录，查看工具定义的五项修正" /><br/>
+  <sub>扩展能力与请求修复 · 桌面端实录，使用本地模拟上游。<a href="./docs/assets/repair-detail.png">查看修复详情大图</a></sub>
+</p>
+
+### 能力增强
+
+| 你想做什么 | Mirage 如何处理 | 在哪里配置 |
+| --- | --- | --- |
+| 让文本模型看截图 | 视觉接力先由视觉模型读取图片，再把描述交回主模型。描述可能遗漏细节。 | 模型路由 → 协同编排，指定视觉模型 |
+| 为浏览器和研究任务选不同模型 | 根据工具特征识别子任务，将浏览器、研究和后台轻量请求分给不同模型，保留 Antigravity 的操作界面。 | 扩展能力 → 子代理与后台大脑分流 |
+| 避免推理耗尽输出预算 | 思考守护检测重复推理或只有思考、没有正文的情况，在规则允许时发起一次收敛请求。 | 扩展能力 → 思考防空转 & 断流守护 |
+
+### 模型请求清洗
+
+录屏中的工具叫 `lookup`。客户端把长度上限写成字符串，还要求填写一个并不存在的字段。下面是这次请求在网关两侧的实际差异。
+
+| 字段 | 客户端传入 | 模拟 OpenAI 上游收到 |
+| --- | --- | --- |
+| 对象与字符串类型 | `OBJECT`、`STRING` | `object`、`string` |
+| 长度上限 | `"maxLength": "50"` | `"maxLength": 50` |
+| 必填字段 | `["query", "stale"]` | `["query"]` |
+| 专有排序字段 | `propertyOrdering` | 已移除 |
+
+这次请求返回 HTTP 200，详情中记录了 **1 次整数修正和 4 次定义清理**。模型返回工具参数时，Mirage 也会按声明尝试把字符串还原为对象、数组或数值。清洗针对协议和参数格式，不能代替敏感信息脱敏。
+
+### 原生功能修补
+
+- **联网搜索**　当主模型无法直接处理 Antigravity 的搜索请求时，可借助 Gemini 或外部搜索服务，向对话返回结果与来源。可用性取决于服务、密钥与网络。
+- **生成图片**　在「扩展能力」绑定生图服务，通过本机 MCP 向 Antigravity 提供生图工具。缺少配置时可从提醒进入设置。接入 MCP 后按提示重启。
+- **中断后续聊**　如果停止操作留下了缺少结果的工具调用，OpenAI 和 Anthropic 适配器会补上中断占位，避免下一轮因历史不完整被拒绝。占位不代表工具执行成功。
+- **附件兼容**　支持的 Anthropic 请求可把 PDF 转成原生文档块。上游无法处理的附件可能降级为文本提示，详情可查处理记录。
+
+辅助模型、搜索和生图可能产生额外请求与费用。请先确认内容可以发送给相应服务。
+
+## 在同一段对话里切换模型
+
+<p align="center">
 <img src="./docs/assets/mirage-walkthrough.gif" width="960" alt="选中 Development，将主供应商从 Vector 切到 Relay，查看新请求，再切换深浅外观" />
 
 <sub>约 17 秒 · 真实桌面界面录屏，使用本地模拟供应商。画面中的延迟和用量仅为演示。</sub><br/>
 <sub><a href="./docs/assets/preview-routing-dark.png">查看静态大图</a> · <a href="./docs/assets/preview-slots-light.png">浅色外观</a></sub>
-
-</div>
+</p>
 
 Mirage 是运行在本机的模型网关。把一个常用模型配置为「槽位」，就可以为它指定主供应商和备援。例如，把「开发」从 Vector 切到 Relay，客户端仍使用原来的槽位名，下一次请求就会走新线路。打开「请求记录」可以核对实际使用的模型、耗时和故障转移。
 
