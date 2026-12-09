@@ -18,5 +18,6 @@ export * from "./capabilities/web-search.js";
 export * from "./capabilities/url-context.js";
 export * from "./capabilities/image-sidecar.js";
 export * from "./capabilities/fast-tier.js";
+export * from "./capabilities/mcp-server.js";
 export * from "./config/takeover.js";
 export * from "./server.js";

@@ -42,6 +42,8 @@ interface Props {
   onTestSearch: (query?: string) => Promise<WebSearchTestResult>;
   onProbeSlot: (slotId: string) => Promise<ProbeResult>;
   onFetchModels: (payload: { upstreamId: string }) => Promise<FetchModelsResult>;
+  onGetMcpStatus?: () => Promise<{ installed: boolean; mcpConfigPath: string; serverUrl: string }>;
+  onInstallMcp?: () => Promise<{ installed: boolean; mcpConfigPath: string; serverUrl: string }>;
   onGoUpstreams: () => void;
 }
 
@@ -92,6 +94,8 @@ export default function CapabilitiesDeck({
   onTestSearch,
   onProbeSlot,
   onFetchModels,
+  onGetMcpStatus,
+  onInstallMcp,
   onGoUpstreams,
 }: Props) {
   const { lang } = useI18n();
@@ -115,6 +119,24 @@ export default function CapabilitiesDeck({
   const [fastModel, setFastModel] = useState(state?.fast?.model ?? '');
 
   const [saving, setSaving] = useState(false);
+  const [mcpInstalled, setMcpInstalled] = useState(false);
+  const [mcpInstalling, setMcpInstalling] = useState(false);
+
+  useEffect(() => {
+    if (!onGetMcpStatus) return;
+    void onGetMcpStatus().then(r => setMcpInstalled(Boolean(r.installed))).catch(() => {});
+  }, [onGetMcpStatus]);
+
+  const handleInstallMcp = async () => {
+    if (!onInstallMcp) return;
+    setMcpInstalling(true);
+    try {
+      const res = await onInstallMcp();
+      setMcpInstalled(Boolean(res.installed));
+    } finally {
+      setMcpInstalling(false);
+    }
+  };
 
   // Web Search Test Modal state
   const [testingSearch, setTestingSearch] = useState(false);
@@ -457,9 +479,25 @@ export default function CapabilitiesDeck({
                   ? (zh ? `当前生效：${eff.image.resolvedUpstreamName} · ${eff.image.resolvedModel}` : `Active: ${eff.image.resolvedUpstreamName} · ${eff.image.resolvedModel}`)
                   : (zh ? '未配置时触发 generate_image 将返回友好中文指引，零 400/500 报错。' : 'Gracefully returns guidance when unconfigured.')}
               </span>
-              <button type="button" className="primary-button" disabled={saving} onClick={() => void handleSaveSidecars()}>
-                {saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存生图设置' : 'Save Image Settings')}
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {onInstallMcp && (
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    disabled={mcpInstalling}
+                    onClick={() => void handleInstallMcp()}
+                  >
+                    {mcpInstalling
+                      ? (zh ? '接入中…' : 'Installing…')
+                      : mcpInstalled
+                        ? (zh ? '✓ 已接入反重力 MCP 生图' : '✓ Antigravity MCP Ready')
+                        : (zh ? '一键接入反重力 MCP 生图' : 'Install Antigravity MCP Tool')}
+                  </button>
+                )}
+                <button type="button" className="primary-button" disabled={saving} onClick={() => void handleSaveSidecars()}>
+                  {saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存生图设置' : 'Save Image Settings')}
+                </button>
+              </div>
             </div>
           </div>
         )}

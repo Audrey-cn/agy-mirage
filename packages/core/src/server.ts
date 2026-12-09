@@ -10,6 +10,9 @@ import { CapabilitySidecarStore } from "./capabilities/sidecars-store.js";
 import { executeImageSidecar, isImageGenerationRequest } from "./capabilities/image-sidecar.js";
 import { detectFastTierTask, resolveFastTierTarget } from "./capabilities/fast-tier.js";
 import {
+  getMirageMcpStatus, handleMcpRequest, installMirageMcpConfig, resolveAntigravityMcpConfigPath,
+} from "./capabilities/mcp-server.js";
+import {
   buildGroundedRequestBody, buildGroundingMetadata, extractSearchQuery,
   hasWebSearchTool, resolveGeminiSearchUpstream, runExternalSearchCascade,
 } from "./capabilities/web-search.js";
@@ -680,6 +683,16 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         const out = await runExternalSearchCascade(query, sidecars.get(), sidecars.getResolvedKeys(), signal);
         return json(res, 200, { ok: out.results.length > 0, ...out });
       }
+      case "GET /admin/mcp/status": {
+        const mcpPath = resolveAntigravityMcpConfigPath(options.configPath);
+        const mcpUrl = `http://${HOST}:${listeningPort()}/mcp`;
+        return json(res, 200, getMirageMcpStatus(mcpPath, mcpUrl));
+      }
+      case "POST /admin/mcp/install": {
+        const mcpPath = resolveAntigravityMcpConfigPath(options.configPath);
+        const mcpUrl = `http://${HOST}:${listeningPort()}/mcp`;
+        return json(res, 200, installMirageMcpConfig(mcpPath, mcpUrl));
+      }
       case "POST /admin/diagnostics/run": {
         const body = object(await readBody(req));
         const deepProbe = body.deepProbe === true;
@@ -874,6 +887,27 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       const path = parsedUrl.pathname;
       if (path.startsWith("/admin/")) return await admin(req, res, parsedUrl, signal);
       if (req.method === "GET" && path === "/health") return json(res, 200, { status: "ok" });
+      if (path === "/mcp" || path === "/mcp/") {
+        if (req.method === "DELETE") {
+          res.writeHead(204).end();
+          return;
+        }
+        if (req.method !== "POST") {
+          res.writeHead(405, { allow: "POST, DELETE, OPTIONS" }).end();
+          return;
+        }
+        const mcpOut = await handleMcpRequest(await readBody(req), {
+          dataDir: store.dataDir,
+          config: sidecars.get(),
+          upstreams: store.getUpstreams().upstreams,
+          signal,
+        });
+        if (mcpOut.status === 202 || !mcpOut.body) {
+          res.writeHead(mcpOut.status).end();
+          return;
+        }
+        return json(res, mcpOut.status, mcpOut.body);
+      }
       if (req.method === "GET" && (path === "/v1beta/models" || path === "/v1/models")) {
         const expanded = store.getRoutes().slots.flatMap(expandSlotToAntigravityModels);
         if (path === "/v1beta/models") {

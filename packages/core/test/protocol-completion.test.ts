@@ -1257,4 +1257,74 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
     const imgBlk = toolResContent.find(b => b.type === "image") as { source?: { media_type?: string } } | undefined;
     assert.equal(imgBlk?.source?.media_type, "image/jpeg");
   });
+
+  it("exposes /mcp Streamable HTTP JSON-RPC server for mirage_generate_image and installs mcp_config.json", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mirage-mcp-"));
+    const agyConfig = join(dir, "config.json");
+    writeFileSync(agyConfig, JSON.stringify({ gateway: { enabled: false } }));
+
+    const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const mock = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ b64_json: tinyPng }] }));
+    });
+    await new Promise<void>(r => mock.listen(0, "127.0.0.1", r));
+    const mockPort = (mock.address() as { port: number }).port;
+    const mirage = createMirageServer({ port: 0, dataDir: dir, configPath: agyConfig, adminToken: "tok" });
+
+    try {
+      await mirage.start();
+      const base = `http://127.0.0.1:${mirage.port}`;
+      const H = { Authorization: "Bearer tok", "Content-Type": "application/json" };
+
+      mirage.store.setUpstreams({
+        version: 1,
+        upstreams: [{
+          id: "u-img", name: "Agnes Mock", protocol: "openai",
+          baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "sk-img",
+          enabled: true, sanitizer: { ...DEFAULT_SANITIZER_FLAGS },
+        }],
+      });
+      await fetch(`${base}/admin/capability-sidecars`, {
+        method: "PUT", headers: H,
+        body: JSON.stringify({ version: 1, image: { mode: "custom", upstreamId: "u-img", model: "agnes-image-2.1-flash" } }),
+      });
+
+      // 1. MCP initialize & tools/list
+      const init = await fetch(`${base}/mcp`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } }),
+      }).then(r => r.json()) as { result?: { serverInfo?: { name?: string } } };
+      assert.equal(init.result?.serverInfo?.name, "mirage-image");
+
+      const listed = await fetch(`${base}/mcp`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+      }).then(r => r.json()) as { result?: { tools?: Array<{ name: string }> } };
+      assert.equal(listed.result?.tools?.[0]?.name, "mirage_generate_image");
+
+      // 2. MCP tools/call -> generates PNG & saves to disk
+      const outPath = join(dir, "apple.png");
+      const called = await fetch(`${base}/mcp`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 3, method: "tools/call",
+          params: { name: "mirage_generate_image", arguments: { prompt: "A red apple", output_path: outPath } },
+        }),
+      }).then(r => r.json()) as { result?: { content?: Array<{ type: string; text?: string; data?: string }> } };
+      assert.equal(called.result?.content?.[0]?.type, "text");
+      assert.ok(called.result?.content?.[0]?.text?.includes(outPath));
+      assert.equal(called.result?.content?.[1]?.type, "image");
+      assert.equal(called.result?.content?.[1]?.data, tinyPng);
+
+      // 3. One-click install into isolated mcp_config.json
+      const inst = await fetch(`${base}/admin/mcp/install`, { method: "POST", headers: H }).then(r => r.json()) as { installed: boolean };
+      assert.equal(inst.installed, true);
+    } finally {
+      await mirage.stop();
+      mock.closeAllConnections();
+      mock.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
