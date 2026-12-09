@@ -121,13 +121,18 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
   <div className="view-heading"><h2>{t.shell.nav.upstreams}</h2><div className="actions">{(previewLocalApps||parseImportText)&&<button className="secondary-button" data-tooltip={L('支持剪贴板/文本智能识别，或从 CC Switch、Claude Code、Codex 等应用导入','Smart-paste text/clipboard, or import from CC Switch, Claude Code, Codex, etc.')} onClick={()=>void openImport()}><Download size={14}/> {L('导入','Import')}</button>}<button className="primary-button" onClick={()=>open()}><Plus size={14}/> {t.upstreams.addProvider}</button></div></div>
   <div className="slot-list">{upstreams.map(u=><Fragment key={u.id}>
    <div className="row-card provider-row" tabIndex={0} aria-expanded={!!expanded[u.id]} onClick={()=>setExpanded(e=>({...e,[u.id]:!e[u.id]}))} onKeyDown={e=>{if(e.target===e.currentTarget&&(e.key==='Enter'||e.key===' ')){e.preventDefault();setExpanded(x=>({...x,[u.id]:!x[u.id]}))}}}>
-    <div style={{minWidth:0}}><strong>{u.name}</strong><small>{u.baseUrl||'—'}</small></div>
-    <div className="provider-proto-col">
-     <span className={'protocol '+u.protocol}>{protocolLabel(t,u.protocol)}</span>
-     {(u.apiKeyCount??0)>1&&<span className="mini-tag tabular-nums">{u.apiKeyCount} Keys</span>}
-    </div>
-    <div className="provider-net-col" onClick={e=>e.stopPropagation()}>
-     {(()=>{const mode=u.networkMode??'auto';const cls=mode==='direct'?'direct':mode==='system-proxy'?'proxy':'';const lbl=mode==='direct'?L('直连','Direct'):mode==='system-proxy'?L('代理','Proxy'):L('自动','Auto');return <button type="button" className={'net-pill-btn '+cls} data-tooltip={L('出站网络模式（点击循环切换：自动 → 直连 → 本机系统代理，无需开 TUN）','Outbound network mode (click to cycle: Auto → Direct → System Proxy)')} onClick={()=>cycleNetworkMode(u)}>{lbl}</button>})()}
+    <div className="provider-main-col">
+     <div className="provider-title-line">
+      <strong>{u.name}</strong>
+      <span className={'protocol '+u.protocol}>{protocolLabel(t,u.protocol)}</span>
+      {(u.apiKeyCount??0)>1&&<span className="mini-tag tabular-nums">{u.apiKeyCount} Keys</span>}
+     </div>
+     <div className="provider-meta-line">
+      <small>{u.baseUrl||'—'}</small>
+      <span onClick={e=>e.stopPropagation()}>
+       {(()=>{const mode=u.networkMode??'auto';const cls=mode==='direct'?'direct':mode==='system-proxy'?'proxy':'';const lbl=mode==='direct'?L('直连','Direct'):mode==='system-proxy'?L('系统代理','Proxy'):L('网络: 自动','Net: Auto');return <button type="button" className={'net-pill-btn '+cls} data-tooltip={L('出站网络模式（点击切换：自动 → 直连 → 本机系统代理，无需开 TUN）','Outbound network mode (click to cycle: Auto → Direct → System Proxy)')} onClick={()=>cycleNetworkMode(u)}>{lbl}</button>})()}
+      </span>
+     </div>
     </div>
     <div className="provider-bound-col">
      <span className="count tabular-nums">{L(`已入库 ${enrolledModels(u).length} 个模型`,`${enrolledModels(u).length} models`)}</span>

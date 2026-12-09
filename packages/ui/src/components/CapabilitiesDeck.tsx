@@ -11,7 +11,6 @@ import {
   Image,
   ShieldAlert,
   Sparkles,
-  Timer,
   X,
   XCircle,
   Zap,
@@ -133,9 +132,10 @@ export default function CapabilitiesDeck({
   useEffect(() => {
     const next: Record<string, { maxThoughtChars: number; streamIdleTimeoutSec: number }> = {};
     for (const u of upstreams) {
+      const autoStrict = /minimax|volces\.com|doubao/i.test(`${u.name} ${u.baseUrl} ${u.defaultModel ?? ''}`);
       next[u.id] = {
-        maxThoughtChars: u.maxThoughtChars ?? 28000,
-        streamIdleTimeoutSec: Math.round((u.streamIdleTimeoutMs ?? 60000) / 1000),
+        maxThoughtChars: u.maxThoughtChars ?? (autoStrict ? 12000 : 28000),
+        streamIdleTimeoutSec: Math.round((u.streamIdleTimeoutMs ?? (autoStrict ? 35000 : 60000)) / 1000),
       };
     }
     setGuardDrafts(next);
@@ -441,111 +441,117 @@ export default function CapabilitiesDeck({
               </div>
             </div>
 
-            {enabledUpstreams.length > 0 && (
-              <details className="disclosure">
-                <summary>
-                  <span>{zh ? '高级：按供应商手动覆写阈值（默认跟随内置自动模板）' : 'Advanced: Per-provider threshold overrides'}</span>
-                  <small>{zh ? `${enabledUpstreams.length} 个供应商` : `${enabledUpstreams.length} providers`}</small>
-                </summary>
-                <div className="disclosure-body">
-                  {enabledUpstreams.map(u => {
-                    const isCustom = u.maxThoughtChars !== undefined || u.streamIdleTimeoutMs !== undefined;
-                    const autoStrict = /minimax|volces\.com|doubao/i.test(`${u.name} ${u.baseUrl} ${u.defaultModel ?? ''}`);
-                    const defChars = autoStrict ? 12000 : 28000;
-                    const defSec = autoStrict ? 35 : 60;
-                    const d = guardDrafts[u.id] ?? {
-                      maxThoughtChars: u.maxThoughtChars ?? defChars,
-                      streamIdleTimeoutSec: Math.round((u.streamIdleTimeoutMs ?? defSec * 1000) / 1000),
-                    };
-                    const dirty =
-                      d.maxThoughtChars !== (u.maxThoughtChars ?? defChars) ||
-                      d.streamIdleTimeoutSec !== Math.round((u.streamIdleTimeoutMs ?? defSec * 1000) / 1000);
-                    return (
-                      <div key={u.id} className="sub-card">
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <strong style={{ fontSize: 12.5 }}>{u.name}</strong>
-                            <span className={'mini-tag ' + (isCustom ? '' : autoStrict ? 'amber' : 'green')}>
-                              {isCustom
-                                ? (zh ? '手动覆写' : 'Custom')
-                                : autoStrict
-                                  ? (zh ? '自动严格档 (12K/35s)' : 'Auto Strict')
-                                  : (zh ? '自动标准档 (28K/60s)' : 'Auto Standard')}
-                            </span>
-                          </div>
-                          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                            {isCustom && (
-                              <button
-                                type="button"
-                                className="chip"
-                                style={{ padding: '3px 8px', fontSize: 11 }}
-                                onClick={() => void handleSaveGuards(u.id, { maxThoughtChars: undefined, streamIdleTimeoutSec: undefined })}
-                              >
-                                {zh ? '恢复自动' : 'Reset Auto'}
-                              </button>
-                            )}
-                            {GUARD_PRESETS.map(p => {
-                              const active = isCustom && d.maxThoughtChars === p.chars && d.streamIdleTimeoutSec === p.sec;
-                              return (
-                                <button
-                                  key={p.id}
-                                  type="button"
-                                  className={'chip' + (active ? ' active' : '')}
-                                  data-tooltip={p.tipZh}
-                                  style={{ padding: '3px 8px', fontSize: 11 }}
-                                  onClick={() => {
-                                    const nextVal = { maxThoughtChars: p.chars, streamIdleTimeoutSec: p.sec };
-                                    setGuardDrafts(prev => ({ ...prev, [u.id]: nextVal }));
-                                    void handleSaveGuards(u.id, nextVal);
-                                  }}
-                                >
-                                  {zh ? p.zh : p.en}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 8, flexWrap: 'wrap' }}>
-                          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
-                            <Sparkles size={12} style={{ color: 'var(--muted)' }} />
-                            <span>{zh ? '思考上限(字)' : 'Max thought'}</span>
-                            <input
-                              type="number"
-                              min={0}
-                              step={2000}
-                              style={{ width: 88, padding: '4px 8px', fontSize: 11.5 }}
-                              value={d.maxThoughtChars}
-                              onChange={e => setGuardDrafts(prev => ({ ...prev, [u.id]: { ...d, maxThoughtChars: Number(e.target.value) } }))}
-                            />
-                          </label>
-                          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
-                            <Timer size={12} style={{ color: 'var(--muted)' }} />
-                            <span>{zh ? '断流看门狗(秒)' : 'Idle(s)'}</span>
-                            <input
-                              type="number"
-                              min={0}
-                              step={5}
-                              style={{ width: 68, padding: '4px 8px', fontSize: 11.5 }}
-                              value={d.streamIdleTimeoutSec}
-                              onChange={e => setGuardDrafts(prev => ({ ...prev, [u.id]: { ...d, streamIdleTimeoutSec: Number(e.target.value) } }))}
-                            />
-                          </label>
-                          {dirty && (
-                            <button
-                              type="button"
-                              className="primary-button"
-                              style={{ padding: '4px 10px', fontSize: 11.5, marginLeft: 'auto' }}
-                              onClick={() => void handleSaveGuards(u.id)}
-                            >
-                              {zh ? '保存' : 'Apply'}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
+            {enabledUpstreams.length === 0 ? (
+              <div className="empty compact">{zh ? '暂无已启用的供应商' : 'No enabled providers'}</div>
+            ) : (
+              <div className="guard-table">
+                <div className="guard-table-head">
+                  <span>{zh ? '供应商' : 'Provider'}</span>
+                  <span>{zh ? '守护策略' : 'Strategy'}</span>
+                  <span>{zh ? '思考上限' : 'Max Thought'}</span>
+                  <span>{zh ? '断流超时' : 'Idle Timeout'}</span>
+                  <span style={{ textAlign: 'right' }}>{zh ? '状态' : 'Status'}</span>
                 </div>
-              </details>
+                {enabledUpstreams.map(u => {
+                  const isCustom = u.maxThoughtChars !== undefined || u.streamIdleTimeoutMs !== undefined;
+                  const autoStrict = /minimax|volces\.com|doubao/i.test(`${u.name} ${u.baseUrl} ${u.defaultModel ?? ''}`);
+                  const defChars = autoStrict ? 12000 : 28000;
+                  const defSec = autoStrict ? 35 : 60;
+                  const savedChars = u.maxThoughtChars ?? defChars;
+                  const savedSec = Math.round((u.streamIdleTimeoutMs ?? defSec * 1000) / 1000);
+                  const d = guardDrafts[u.id] ?? { maxThoughtChars: savedChars, streamIdleTimeoutSec: savedSec };
+                  const dirty = d.maxThoughtChars !== savedChars || d.streamIdleTimeoutSec !== savedSec;
+
+                  const matchedPreset = !isCustom
+                    ? 'auto'
+                    : GUARD_PRESETS.find(p => p.chars === d.maxThoughtChars && p.sec === d.streamIdleTimeoutSec)?.id ?? 'custom';
+
+                  const onPresetChange = (val: string) => {
+                    if (val === 'auto') {
+                      setGuardDrafts(prev => ({ ...prev, [u.id]: { maxThoughtChars: defChars, streamIdleTimeoutSec: defSec } }));
+                      void handleSaveGuards(u.id, { maxThoughtChars: undefined, streamIdleTimeoutSec: undefined });
+                      return;
+                    }
+                    const p = GUARD_PRESETS.find(x => x.id === val);
+                    if (!p) return;
+                    const nextVal = { maxThoughtChars: p.chars, streamIdleTimeoutSec: p.sec };
+                    setGuardDrafts(prev => ({ ...prev, [u.id]: nextVal }));
+                    void handleSaveGuards(u.id, nextVal);
+                  };
+
+                  return (
+                    <div key={u.id} className="guard-table-row">
+                      <div style={{ minWidth: 0 }}>
+                        <strong style={{ display: 'block', fontSize: 12.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {u.name}
+                        </strong>
+                        <span className="muted" style={{ fontSize: 10.5 }}>
+                          {isCustom
+                            ? (zh ? '手动覆写' : 'Custom override')
+                            : autoStrict
+                              ? (zh ? '自动匹配：严格档' : 'Auto: Strict')
+                              : (zh ? '自动匹配：标准档' : 'Auto: Standard')}
+                        </span>
+                      </div>
+
+                      <select
+                        aria-label={zh ? `${u.name} 守护策略` : `${u.name} guard preset`}
+                        value={matchedPreset}
+                        onChange={e => onPresetChange(e.target.value)}
+                        style={{ padding: '5px 26px 5px 8px', fontSize: 11.5 }}
+                      >
+                        <option value="auto">{zh ? `自动推荐 (${autoStrict ? '12K/35s' : '28K/60s'})` : 'Auto (Recommended)'}</option>
+                        <option value="standard">{zh ? '标准守护 (28K / 60s)' : 'Standard (28K / 60s)'}</option>
+                        <option value="strict">{zh ? '严格防空转 (12K / 35s)' : 'Strict (12K / 35s)'}</option>
+                        <option value="relaxed">{zh ? '宽松长思考 (60K / 120s)' : 'Relaxed (60K / 120s)'}</option>
+                        <option value="off">{zh ? '关闭拦截 (0)' : 'Off (0)'}</option>
+                        {matchedPreset === 'custom' && <option value="custom">{zh ? '自定义数值' : 'Custom'}</option>}
+                      </select>
+
+                      <div className="guard-num-field">
+                        <input
+                          type="number"
+                          min={0}
+                          step={2000}
+                          aria-label={zh ? '思考上限字符' : 'Max thought chars'}
+                          value={d.maxThoughtChars}
+                          onChange={e => setGuardDrafts(prev => ({ ...prev, [u.id]: { ...d, maxThoughtChars: Number(e.target.value) } }))}
+                        />
+                        <span>{zh ? '字' : 'ch'}</span>
+                      </div>
+
+                      <div className="guard-num-field">
+                        <input
+                          type="number"
+                          min={0}
+                          step={5}
+                          aria-label={zh ? '断流超时秒' : 'Idle timeout seconds'}
+                          value={d.streamIdleTimeoutSec}
+                          onChange={e => setGuardDrafts(prev => ({ ...prev, [u.id]: { ...d, streamIdleTimeoutSec: Number(e.target.value) } }))}
+                        />
+                        <span>{zh ? '秒' : 's'}</span>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        {dirty ? (
+                          <button
+                            type="button"
+                            className="primary-button"
+                            style={{ padding: '4px 10px', fontSize: 11 }}
+                            onClick={() => void handleSaveGuards(u.id)}
+                          >
+                            {zh ? '保存' : 'Save'}
+                          </button>
+                        ) : (
+                          <span className={'mini-tag ' + (d.maxThoughtChars === 0 && d.streamIdleTimeoutSec === 0 ? '' : autoStrict && !isCustom ? 'amber' : 'green')}>
+                            {d.maxThoughtChars === 0 && d.streamIdleTimeoutSec === 0 ? (zh ? '已关闭' : 'Off') : (zh ? '已生效' : 'Active')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         )}
