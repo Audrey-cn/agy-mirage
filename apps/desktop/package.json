@@ -7,12 +7,37 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b",
-    "start": "electron ."
+    "start": "electron .",
+    "dist:mac": "electron-builder --mac"
   },
   "dependencies": {
     "@agy-mirage/core": "*"
   },
   "devDependencies": {
     "electron": "^35.2.1"
+  },
+  "build": {
+    "appId": "com.audrey.agy-mirage",
+    "productName": "Mirage",
+    "directories": {
+      "output": "../../release"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../../packages/ui/dist",
+        "to": "ui"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    }
   }
 }

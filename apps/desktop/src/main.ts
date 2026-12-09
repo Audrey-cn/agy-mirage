@@ -1,5 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Tray } from "electron";
-import { existsSync } from "node:fs";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from "electron";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,16 +7,87 @@ import { createMirageServer } from "@agy-mirage/core";
 
 type MirageServer = ReturnType<typeof createMirageServer>;
 
+export interface DesktopPrefs {
+  autoLaunch: boolean;
+  autoTakeoverOnLaunch: boolean;
+}
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const UI_DIST_INDEX = join(__dirname, "../../../packages/ui/dist/index.html");
 const UI_DEV_URL = process.env.MIRAGE_UI_DEV_URL;
 const PORT = Number(process.env.MIRAGE_PORT || 18765);
+const DATA_DIR = process.env.MIRAGE_DATA_DIR || join(homedir(), ".agy-mirage");
+const PREFS_PATH = join(DATA_DIR, "desktop-prefs.json");
 
 let mirage: MirageServer | null = null;
 let deckWindow: BrowserWindow | null = null;
 let trayWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
+let quitConfirmed = false;
+let quitPromptOpen = false;
+
+function getUiDistIndex(): string {
+  return app.isPackaged
+    ? join(process.resourcesPath, "ui", "index.html")
+    : join(__dirname, "../../../packages/ui/dist/index.html");
+}
+
+function readDesktopPrefs(): DesktopPrefs {
+  const defaults: DesktopPrefs = { autoLaunch: false, autoTakeoverOnLaunch: false };
+  try {
+    if (existsSync(PREFS_PATH)) {
+      const parsed = JSON.parse(readFileSync(PREFS_PATH, "utf8")) as Partial<DesktopPrefs>;
+      defaults.autoLaunch = Boolean(parsed.autoLaunch);
+      defaults.autoTakeoverOnLaunch = Boolean(parsed.autoTakeoverOnLaunch);
+    }
+  } catch {
+    // Fall back to safe defaults if prefs file is unreadable
+  }
+  if (app.isPackaged) {
+    try {
+      defaults.autoLaunch = Boolean(app.getLoginItemSettings().openAtLogin);
+    } catch {
+      // Ignore login-item query failures on unsupported platforms
+    }
+  }
+  return defaults;
+}
+
+function updateDesktopPrefs(patch: Partial<DesktopPrefs>): DesktopPrefs {
+  const current = readDesktopPrefs();
+  const next: DesktopPrefs = {
+    autoLaunch: typeof patch.autoLaunch === "boolean" ? patch.autoLaunch : current.autoLaunch,
+    autoTakeoverOnLaunch: typeof patch.autoTakeoverOnLaunch === "boolean"
+      ? patch.autoTakeoverOnLaunch
+      : current.autoTakeoverOnLaunch,
+  };
+  try {
+    mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+    writeFileSync(PREFS_PATH, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
+  } catch (err) {
+    console.error("[mirage-desktop] failed to save desktop prefs:", err);
+  }
+  if (typeof patch.autoLaunch === "boolean") {
+    try {
+      app.setLoginItemSettings({
+        openAtLogin: next.autoLaunch,
+        openAsHidden: true,
+      });
+    } catch (err) {
+      console.error("[mirage-desktop] failed to update login item settings:", err);
+    }
+  }
+  return next;
+}
+
+function attachExternalLinkHandler(win: BrowserWindow): void {
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+}
 
 function createTrayIcon(): Electron.NativeImage {
   // Zero-G Horizon 18x18 monochrome template icon (levitating orb + horizon arc)
@@ -37,7 +108,8 @@ function loadUi(win: BrowserWindow, mode: "deck" | "tray"): void {
     void win.loadURL(url.toString());
     return;
   }
-  if (!existsSync(UI_DIST_INDEX)) {
+  const uiIndex = getUiDistIndex();
+  if (!existsSync(uiIndex)) {
     void win.loadURL(
       `data:text/html;charset=utf-8,${encodeURIComponent(
         `<body style="font-family:-apple-system,sans-serif;padding:24px;background:#0d1017;color:#e5e7eb">
@@ -48,7 +120,7 @@ function loadUi(win: BrowserWindow, mode: "deck" | "tray"): void {
     );
     return;
   }
-  void win.loadFile(UI_DIST_INDEX, { query: { mode } });
+  void win.loadFile(uiIndex, { query: { mode } });
 }
 
 function createDeckWindow(): BrowserWindow {
@@ -76,6 +148,7 @@ function createDeckWindow(): BrowserWindow {
     },
   });
 
+  attachExternalLinkHandler(deckWindow);
   loadUi(deckWindow, "deck");
   deckWindow.once("ready-to-show", () => deckWindow?.show());
   deckWindow.on("close", event => {
@@ -115,6 +188,7 @@ function toggleTrayPopover(): void {
         sandbox: true,
       },
     });
+    attachExternalLinkHandler(trayWindow);
     loadUi(trayWindow, "tray");
     trayWindow.on("blur", () => trayWindow?.hide());
   }
@@ -127,37 +201,53 @@ function toggleTrayPopover(): void {
 }
 
 async function requestQuit(): Promise<void> {
-  if (mirage) {
-    const status = mirage.takeover.status();
-    if (status.status === "bridged") {
-      const choice = await dialog.showMessageBox({
-        type: "question",
-        title: "退出 Mirage 前确认",
-        message: "Antigravity 当前正由 Mirage 本地网关接管。",
-        detail: "直接退出会导致 Antigravity 无法连接本地端口。建议先还原配置，或保持后台运行。",
-        buttons: ["还原为接管前快照并退出", "直接退出", "取消"],
-        defaultId: 0,
-        cancelId: 2,
-      });
-      if (choice.response === 2) return;
-      if (choice.response === 0) {
-        try {
-          mirage.takeover.restore("baseline");
-        } catch (error) {
-          await dialog.showMessageBox({
-            type: "error",
-            title: "还原配置失败",
-            message: "无法还原 Antigravity 原始配置，Mirage 网关已保持在线以免中断连接。",
-            detail: error instanceof Error ? error.message : String(error),
-          });
-          return;
+  if (quitConfirmed) {
+    app.quit();
+    return;
+  }
+  if (quitPromptOpen) return;
+  quitPromptOpen = true;
+  try {
+    if (mirage) {
+      let isBridged = false;
+      try {
+        isBridged = mirage.takeover.status().status === "bridged";
+      } catch {
+        isBridged = false;
+      }
+      if (isBridged) {
+        const choice = await dialog.showMessageBox({
+          type: "question",
+          title: "退出 Mirage 前确认",
+          message: "Antigravity 当前正由 Mirage 本地网关接管。",
+          detail: "直接退出会导致 Antigravity 无法连接本地端口。建议先还原配置，或保持后台运行。",
+          buttons: ["还原为接管前快照并退出", "直接退出", "取消"],
+          defaultId: 0,
+          cancelId: 2,
+        });
+        if (choice.response === 2) return;
+        if (choice.response === 0) {
+          try {
+            mirage.takeover.restore("baseline");
+          } catch (error) {
+            await dialog.showMessageBox({
+              type: "error",
+              title: "还原配置失败",
+              message: "无法还原 Antigravity 原始配置，Mirage 网关已保持在线以免中断连接。",
+              detail: error instanceof Error ? error.message : String(error),
+            });
+            return;
+          }
         }
       }
     }
+    quitConfirmed = true;
+    isQuitting = true;
+    await mirage?.stop();
+    app.quit();
+  } finally {
+    quitPromptOpen = false;
   }
-  isQuitting = true;
-  await mirage?.stop();
-  app.quit();
 }
 
 function setupTray(): void {
@@ -165,9 +255,23 @@ function setupTray(): void {
   tray.setToolTip("Mirage — GenAI Gateway for Antigravity");
   tray.on("click", () => toggleTrayPopover());
   tray.on("right-click", () => {
+    const prefs = readDesktopPrefs();
     const menu = Menu.buildFromTemplate([
       { label: "打开 Mirage 控制台", click: () => createDeckWindow() },
       { label: "切换极速浮层", click: () => toggleTrayPopover() },
+      { type: "separator" },
+      {
+        label: "开机静默自启动",
+        type: "checkbox",
+        checked: prefs.autoLaunch,
+        click: item => { updateDesktopPrefs({ autoLaunch: item.checked }); },
+      },
+      {
+        label: "启动时自动接管 Antigravity",
+        type: "checkbox",
+        checked: prefs.autoTakeoverOnLaunch,
+        click: item => { updateDesktopPrefs({ autoTakeoverOnLaunch: item.checked }); },
+      },
       { type: "separator" },
       { label: "退出 Mirage", click: () => { void requestQuit(); } },
     ]);
@@ -193,7 +297,16 @@ function setupIpc(): void {
     BrowserWindow.fromWebContents(event.sender)?.hide();
   });
   ipcMain.handle("mirage:quit-app", () => requestQuit());
+  ipcMain.handle("mirage:get-prefs", () => readDesktopPrefs());
+  ipcMain.handle("mirage:set-prefs", (_event, patch: Partial<DesktopPrefs>) => updateDesktopPrefs(patch ?? {}));
 }
+
+process.on("uncaughtException", err => {
+  console.error("[mirage-desktop] uncaughtException:", err);
+});
+process.on("unhandledRejection", reason => {
+  console.error("[mirage-desktop] unhandledRejection:", reason);
+});
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
@@ -215,21 +328,53 @@ if (!hasSingleInstanceLock) {
       watch: true,
       adminToken: process.env.MIRAGE_ADMIN_TOKEN,
       configPath: resolvedConfigPath,
-      dataDir: process.env.MIRAGE_DATA_DIR,
+      dataDir: DATA_DIR,
     });
     await mirage.start();
 
+    const prefs = readDesktopPrefs();
+    // Optional Auto-Takeover on Launch: only engages when slots exist and config is currently Official Direct
+    if (prefs.autoTakeoverOnLaunch) {
+      try {
+        const routes = mirage.store.getRoutes();
+        const status = mirage.takeover.status();
+        if (routes.slots.length > 0 && status.status === "unmanaged") {
+          mirage.takeover.takeover(routes, mirage.bridgeToken);
+        }
+      } catch (err) {
+        console.warn("[mirage-desktop] auto-takeover on launch skipped:", err);
+      }
+    }
+
     setupIpc();
     setupTray();
-    createDeckWindow();
+
+    let launchedHidden = false;
+    try {
+      launchedHidden = Boolean(app.getLoginItemSettings().wasOpenedAsHidden);
+    } catch {
+      launchedHidden = false;
+    }
+    if (!launchedHidden) {
+      createDeckWindow();
+    }
 
     app.on("activate", () => createDeckWindow());
   }).catch(err => {
     console.error("[mirage-desktop] startup failed:", err);
+    const msg = err instanceof Error ? err.message : String(err);
+    const detail = /EADDRINUSE/i.test(msg)
+      ? `本地端口 ${PORT} 已被其他进程占用。请关闭冲突进程或通过 MIRAGE_PORT 指定其他端口后重试。\n\n原始错误：${msg}`
+      : msg;
+    dialog.showErrorBox("Mirage 启动失败", detail);
+    quitConfirmed = true;
     app.exit(1);
   });
 }
 
-app.on("before-quit", () => {
-  isQuitting = true;
+app.on("before-quit", event => {
+  if (!quitConfirmed) {
+    event.preventDefault();
+    void requestQuit();
+  }
 });

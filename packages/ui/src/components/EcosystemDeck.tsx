@@ -68,8 +68,8 @@ export default function EcosystemDeck({status, routes, ccSwitchDetected}: Ecosys
   const envSnippet = `# Anthropic (Claude Code)\nexport ANTHROPIC_BASE_URL="${rootUrl}"\nexport ANTHROPIC_AUTH_TOKEN="mirage-local"\n\n# OpenAI Compatible\nexport OPENAI_BASE_URL="${openaiUrl}"\nexport OPENAI_API_KEY="mirage-local"`;
 
   const paramRows: Array<{id: string; label: string; hint?: string; value: string}> = [
-    {id: 'oai', label: L('OpenAI 兼容入口', 'OpenAI Compatible'), hint: L('Cursor / Cherry Studio / Codex / OpenCode / Hermes', 'Cursor, Cherry Studio, Codex, OpenCode, Hermes'), value: openaiUrl},
-    {id: 'root', label: L('Anthropic / Google 原生入口', 'Anthropic / Google Native'), hint: L('Claude Code / Claude Desktop / Gemini CLI', 'Claude Code, Claude Desktop, Gemini CLI'), value: rootUrl},
+    {id: 'oai', label: L('OpenAI / Responses 入口', 'OpenAI / Responses'), hint: L('同时支持 /v1/chat/completions 与 Codex /v1/responses', 'Supports both /v1/chat/completions & Codex /v1/responses'), value: openaiUrl},
+    {id: 'root', label: L('Anthropic / Google 原生入口', 'Anthropic / Google Native'), hint: L('支持 Claude Code (/v1/messages + count_tokens) 与 Gemini CLI', 'Supports Claude Code (/v1/messages + count_tokens) & Gemini CLI'), value: rootUrl},
     {id: 'key', label: L('API Key（占位符）', 'API Key (Placeholder)'), hint: L('真实密钥留在本机保险库，客户端填任意非空字符即可', 'Real keys stay in your local vault'), value: 'mirage-local'},
     ...routes.slots.map(s => ({
       id: `slot-${s.slotId}`,

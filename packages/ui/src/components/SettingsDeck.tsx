@@ -1,6 +1,6 @@
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {Download, Eye, ShieldCheck, Upload} from 'lucide-react';
-import type {RecordEntry, Takeover} from '../api/client';
+import type {DesktopPrefs, RecordEntry, Takeover} from '../api/client';
 import {useI18n} from '../i18n.js';
 
 export interface SettingsDeckProps {
@@ -35,6 +35,19 @@ export default function SettingsDeck({
   const [tab, setTab] = useState<SettingsTab>('engine');
   const [diffSource, setDiffSource] = useState<string>('');
   const [diffLabel, setDiffLabel] = useState<string>('');
+  const [desktopPrefs, setDesktopPrefs] = useState<DesktopPrefs>({autoLaunch: false, autoTakeoverOnLaunch: false});
+  const hasDesktopBridge = typeof window !== 'undefined' && Boolean(window.mirageDesktop?.getPrefs);
+
+  useEffect(() => {
+    if (!hasDesktopBridge) return;
+    void window.mirageDesktop?.getPrefs?.().then(setDesktopPrefs).catch(() => {});
+  }, [hasDesktopBridge]);
+
+  const toggleDesktopPref = async (key: keyof DesktopPrefs) => {
+    if (!window.mirageDesktop?.setPrefs) return;
+    const next = await window.mirageDesktop.setPrefs({[key]: !desktopPrefs[key]});
+    setDesktopPrefs(next);
+  };
 
   const ruleCount = (rules: string[]) =>
     records.reduce(
@@ -64,9 +77,9 @@ export default function SettingsDeck({
       hits: ruleCount(['history_images_pruned']),
     },
     {
-      title: L('上下文爆窗无感抢救', 'Context Overflow Rescue'),
-      desc: L('主节点报 context_length_exceeded 时自动静默切大窗口备援', 'Automatically escalates to a larger-window backup node on HTTP 400/413 overflow'),
-      hits: ruleCount(['context_overflow_failover']),
+      title: L('上下文爆窗自救 & 历史折叠', 'Context Overflow Self-Rescue'),
+      desc: L('早期超长工具日志自动头尾折叠，遇 400/413 爆窗自动紧急压缩单节点重试或切大窗口备援', 'Folds oversized history tool logs, emergency-compacts on 400/413 overflow, and fails over if needed'),
+      hits: ruleCount(['context_overflow_failover', 'context_overflow_compacted', 'history_tool_output_folded']),
     },
     {
       title: L('同厂商多 Key 配额池', 'Multi-Key Quota Pool'),
@@ -107,6 +120,48 @@ export default function SettingsDeck({
 
       {tab === 'engine' && (
         <div style={{display: 'grid', gap: 12}}>
+          <div className="panel" style={{display: 'grid', gap: 10}}>
+            <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap'}}>
+              <div>
+                <strong style={{fontSize: 13}}>{L('桌面端开机自启与自动接管', 'Desktop Auto-Launch & Auto-Takeover')}</strong>
+                <small className="muted" style={{display: 'block', marginTop: 2}}>
+                  {L('适合将 Mirage 作为日常主力网关常驻菜单栏，开机即用无需每次手动点击接管', 'Ideal for running Mirage as your daily background gateway right from macOS login')}
+                </small>
+              </div>
+              {!hasDesktopBridge && (
+                <span className="mini-tag">{L('仅桌面客户端生效', 'Desktop App Only')}</span>
+              )}
+            </div>
+            <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10}}>
+              <label className="sub-card" style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 12px', cursor: hasDesktopBridge ? 'pointer' : 'not-allowed', opacity: hasDesktopBridge ? 1 : 0.65}}>
+                <div>
+                  <strong style={{fontSize: 12.5, display: 'block'}}>{L('开机静默自启动', 'Launch Silently at Login')}</strong>
+                  <small className="muted">{L('系统登录后自动在顶部菜单栏托盘启动网关，不弹窗打扰', 'Starts quietly in the menu bar tray on macOS login')}</small>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={!hasDesktopBridge}
+                  checked={desktopPrefs.autoLaunch}
+                  onChange={() => void toggleDesktopPref('autoLaunch')}
+                  style={{width: 16, height: 16, accentColor: 'var(--accent)', flex: 'none'}}
+                />
+              </label>
+              <label className="sub-card" style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 12px', cursor: hasDesktopBridge ? 'pointer' : 'not-allowed', opacity: hasDesktopBridge ? 1 : 0.65}}>
+                <div>
+                  <strong style={{fontSize: 12.5, display: 'block'}}>{L('启动时自动接管 Antigravity', 'Auto-Takeover on Launch')}</strong>
+                  <small className="muted">{L('网关就绪后自动接管官方直连配置（已配置槽位时生效，不覆盖外部网关）', 'Engages takeover on launch when slots exist and config is Official Direct')}</small>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={!hasDesktopBridge}
+                  checked={desktopPrefs.autoTakeoverOnLaunch}
+                  onChange={() => void toggleDesktopPref('autoTakeoverOnLaunch')}
+                  style={{width: 16, height: 16, accentColor: 'var(--accent)', flex: 'none'}}
+                />
+              </label>
+            </div>
+          </div>
+
           <div className="info-banner" style={{marginBottom: 0}}>
             {L(
               '以下 6 项内核守护默认在后台静默运行，无需繁琐配置即可保护你的每次长会话；单厂商微调可在「供应商 → 编辑 → 高级兼容」中调整。',
@@ -269,7 +324,7 @@ export default function SettingsDeck({
           <div style={{display: 'flex', alignItems: 'center', gap: 10}}>
             <ShieldCheck size={20} style={{color: '#12a77a'}} />
             <div>
-              <strong style={{fontSize: 14}}>Mirage (agy-mirage) · v0.2.0</strong>
+              <strong style={{fontSize: 14}}>Mirage (agy-mirage) · v0.3.0</strong>
               <small className="muted">{L('Antigravity 专属全协议 GenAI 网关与热切换控制台', 'Universal GenAI Gateway & Hot-Switch Control Deck for Antigravity')}</small>
             </div>
           </div>
