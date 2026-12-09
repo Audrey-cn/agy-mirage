@@ -38,3 +38,34 @@ it('verifies before exposing a download and removes corrupt files',async()=>{
     expect(await readFile(await downloadRelease('1.0.0','1.0.1',dir),'utf8')).toBe('good');
   } finally {await rm(dir,{recursive:true,force:true});}
 });
+
+it.each([false,true])('uses inactivity instead of total download time (stalled=%s)',async stalled=>{
+  const dir=await mkdtemp(join(tmpdir(),'mirage-slow-'));
+  const name=installer('1.0.1',process.platform,process.arch,!process.env.APPIMAGE);
+  const hash=createHash('sha256').update('abcdef').digest('hex');
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal('fetch',async (url:string,{signal}:{signal:AbortSignal})=>{
+      if(url.endsWith('/latest')) return Response.json({tag_name:'v1.0.1',assets:[{name,size:6},{name:'SHA256SUMS.txt'}]});
+      if(url.endsWith('.txt')) return new Response(hash+'  '+name);
+      return {ok:true,body:(async function*(){
+        for(const letter of 'abcdef') {
+          vi.advanceTimersByTime(stalled && letter==='c'?91_000:60_000);
+          signal.throwIfAborted();
+          yield Buffer.from(letter);
+        }
+      })()};
+    });
+    const download=downloadRelease('1.0.0','1.0.1',dir);
+    if(stalled) {
+      await expect(download).rejects.toMatchObject({name:'AbortError'});
+      expect(await readdir(dir)).toEqual([]);
+    } else {
+      expect(await readFile(await download,'utf8')).toBe('abcdef');
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+    await rm(dir,{recursive:true,force:true});
+  }
+});

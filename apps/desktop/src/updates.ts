@@ -58,27 +58,33 @@ export async function downloadRelease(current:string, requested:string, download
   const sums=await fetch(base+'SHA256SUMS.txt',{signal:AbortSignal.timeout(20000)});
   if(!sums.ok) throw Error('No checksums');
   const expected=checksum(await sums.text(),asset);
-  const r=await fetch(base+asset.name,{signal:AbortSignal.timeout(300000)});
-  if(!r.ok || !r.body) throw Error('No download');
-  const folder=await mkdtemp(join(downloads,'Mirage-'));
+  // A slow connection can still be making progress after several minutes.
+  const controller=new AbortController();
+  const idle=setTimeout(()=>controller.abort(),90_000);
   try {
-    const tmp=join(folder,'update.part'),dest=join(folder,asset.name);
-    const f=await open(tmp,'wx',0o600);
-    const hash=createHash('sha256');
-    let bytes=0;
+    const r=await fetch(base+asset.name,{signal:controller.signal});
+    if(!r.ok || !r.body) throw Error('No download');
+    const folder=await mkdtemp(join(downloads,'Mirage-'));
     try {
-      for await(const chunk of r.body) {
-        bytes+=chunk.length;
-        if(bytes>asset.size) throw Error('Size mismatch');
-        hash.update(chunk);
-        await f.writeFile(chunk);
-      }
-    } finally { await f.close(); }
-    if(bytes!==asset.size || hash.digest('hex')!==expected) throw Error('Integrity failure');
-    await rename(tmp,dest);
-    return dest;
-  } catch(e) {
-    await rm(folder,{force:true,recursive:true});
-    throw e;
-  }
+      const tmp=join(folder,'update.part'),dest=join(folder,asset.name);
+      const f=await open(tmp,'wx',0o600);
+      const hash=createHash('sha256');
+      let bytes=0;
+      try {
+        for await(const chunk of r.body) {
+          if(chunk.length) idle.refresh();
+          bytes+=chunk.length;
+          if(bytes>asset.size) throw Error('Size mismatch');
+          hash.update(chunk);
+          await f.writeFile(chunk);
+        }
+      } finally { await f.close(); }
+      if(bytes!==asset.size || hash.digest('hex')!==expected) throw Error('Integrity failure');
+      await rename(tmp,dest);
+      return dest;
+    } catch(e) {
+      await rm(folder,{force:true,recursive:true});
+      throw e;
+    }
+  } finally { clearTimeout(idle); }
 }
