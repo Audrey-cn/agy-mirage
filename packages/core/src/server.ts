@@ -1,6 +1,10 @@
+import { execFile } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { estimateGenAITokens, executeGoogleNative, UpstreamError } from "./adapters/index.js";
 import {
   anthropicToGenAI, createAnthropicSseTranslator, createOpenAIResponsesSseTranslator, createOpenAISseTranslator,
@@ -692,6 +696,37 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         const mcpPath = resolveAntigravityMcpConfigPath(options.configPath);
         const mcpUrl = `http://${HOST}:${listeningPort()}/mcp`;
         return json(res, 200, installMirageMcpConfig(mcpPath, mcpUrl));
+      }
+      case "POST /admin/antigravity/restart": {
+        const realAgyConfig = resolve(join(homedir(), ".gemini", "config", "config.json"));
+        const isSandboxConfig = Boolean(options.configPath && resolve(options.configPath) !== realAgyConfig);
+        if (isSandboxConfig || process.env.MIRAGE_RESTART_DRY_RUN === "1") {
+          return json(res, 200, {
+            restarted: false,
+            simulated: true,
+            message: "沙盒模式已模拟重启 Antigravity（未影响本机真实应用）",
+          });
+        }
+        if (process.platform !== "darwin") {
+          return json(res, 200, {
+            restarted: false,
+            message: "Auto-restart is currently supported on macOS; please restart Antigravity Desktop manually.",
+          });
+        }
+        const execFileAsync = promisify(execFile);
+        try {
+          await execFileAsync("osascript", ["-e", 'tell application "Antigravity" to quit'], { timeout: 5000 }).catch(() => {});
+          for (let i = 0; i < 16; i++) {
+            await new Promise(r => setTimeout(r, 250));
+            const stillRunning = await execFileAsync("pgrep", ["-x", "Antigravity"]).then(() => true, () => false);
+            if (!stillRunning) break;
+          }
+          await execFileAsync("open", ["-a", "Antigravity"], { timeout: 8000 });
+          return json(res, 200, { restarted: true, message: "Antigravity Desktop 已重新启动" });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new UpstreamError(500, `Failed to restart Antigravity Desktop: ${msg}`);
+        }
       }
       case "POST /admin/diagnostics/run": {
         const body = object(await readBody(req));
