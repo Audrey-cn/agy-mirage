@@ -157,23 +157,37 @@ async function searchSearxng(query: string, baseUrl: string, maxResults: number,
     .map(r => ({ title: r.title!, url: r.url!, snippet: (r.content ?? "").slice(0, 320) }));
 }
 
-async function searchBingRss(query: string, maxResults: number, signal: AbortSignal): Promise<WebSearchResultItem[]> {
-  const url = `https://cn.bing.com/search?q=${encodeURIComponent(query)}&format=rss`;
+async function fetchBingRssEndpoint(host: string, query: string, maxResults: number, signal: AbortSignal): Promise<WebSearchResultItem[]> {
+  const url = `https://${host}/search?q=${encodeURIComponent(query)}&format=rss`;
   const res = await mirageFetch(
     url,
     {
       method: "GET",
+      redirect: "follow",
       headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; MirageGateway/1.0)",
-        Accept: "application/rss+xml, application/xml, text/xml",
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        Accept: "application/rss+xml, application/xml, text/xml, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
       },
       signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
     },
-    "direct",
+    "auto",
   );
-  if (!res.ok) throw new Error(`Bing RSS HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`Bing RSS (${host}) HTTP ${res.status}`);
   const xml = await res.text();
   return parseBingRssXml(xml, maxResults);
+}
+
+async function searchBingRss(query: string, maxResults: number, signal: AbortSignal): Promise<WebSearchResultItem[]> {
+  for (const host of ["cn.bing.com", "www.bing.com"]) {
+    try {
+      const items = await fetchBingRssEndpoint(host, query, maxResults, signal);
+      if (items.length > 0) return items;
+    } catch (err) {
+      if (signal.aborted) throw err;
+    }
+  }
+  return [];
 }
 
 export function resolveGeminiSearchUpstream(
