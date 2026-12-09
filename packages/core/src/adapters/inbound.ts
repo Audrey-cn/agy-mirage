@@ -121,6 +121,23 @@ export function openaiToGenAI(raw: unknown): { model: string; isStream: boolean;
     generationConfig.thinkingConfig = { thinkingLevel: req.reasoning_effort };
   }
 
+  let toolConfig: GenAIRequestBody["toolConfig"];
+  if (req.tool_choice === "none") {
+    toolConfig = { functionCallingConfig: { mode: "NONE" } };
+  } else if (req.tool_choice === "auto") {
+    toolConfig = { functionCallingConfig: { mode: "AUTO" } };
+  } else if (req.tool_choice === "required") {
+    toolConfig = { functionCallingConfig: { mode: "ANY" } };
+  } else if (req.tool_choice && typeof req.tool_choice === "object") {
+    const tc = object(req.tool_choice);
+    const fnName = typeof tc.name === "string"
+      ? tc.name
+      : (tc.function && typeof tc.function === "object" && typeof object(tc.function).name === "string"
+        ? object(tc.function).name as string
+        : undefined);
+    if (fnName) toolConfig = { functionCallingConfig: { mode: "ANY", allowedFunctionNames: [fnName] } };
+  }
+
   return {
     model,
     isStream,
@@ -128,6 +145,7 @@ export function openaiToGenAI(raw: unknown): { model: string; isStream: boolean;
       ...(sysParts.length ? { systemInstruction: { parts: sysParts } } : {}),
       contents,
       ...(tools?.length ? { tools } : {}),
+      ...(toolConfig ? { toolConfig } : {}),
       ...(Object.keys(generationConfig).length ? { generationConfig } : {}),
     },
   };
@@ -248,6 +266,17 @@ export function anthropicToGenAI(raw: unknown): { model: string; isStream: boole
     }
   }
 
+  let toolConfig: GenAIRequestBody["toolConfig"];
+  if (req.tool_choice && typeof req.tool_choice === "object") {
+    const tc = object(req.tool_choice);
+    if (tc.type === "none") toolConfig = { functionCallingConfig: { mode: "NONE" } };
+    else if (tc.type === "auto") toolConfig = { functionCallingConfig: { mode: "AUTO" } };
+    else if (tc.type === "any") toolConfig = { functionCallingConfig: { mode: "ANY" } };
+    else if (tc.type === "tool" && typeof tc.name === "string" && tc.name) {
+      toolConfig = { functionCallingConfig: { mode: "ANY", allowedFunctionNames: [tc.name] } };
+    }
+  }
+
   return {
     model,
     isStream,
@@ -255,6 +284,7 @@ export function anthropicToGenAI(raw: unknown): { model: string; isStream: boole
       ...(sysParts.length ? { systemInstruction: { parts: sysParts } } : {}),
       contents,
       ...(tools?.length ? { tools } : {}),
+      ...(toolConfig ? { toolConfig } : {}),
       ...(Object.keys(generationConfig).length ? { generationConfig } : {}),
     },
   };

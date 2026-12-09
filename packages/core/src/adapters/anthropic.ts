@@ -119,10 +119,17 @@ export function buildAnthropicRequest(
   }
   if (config?.stopSequences !== undefined && !flags.omitParams?.includes("stop")) request.stop_sequences = config.stopSequences;
   const system = systemText(body);
-  const tools: Array<Record<string, unknown>> = (body.tools ?? []).flatMap(tool => tool.functionDeclarations ?? []).map(tool => {
+  let tools: Array<Record<string, unknown>> = (body.tools ?? []).flatMap(tool => tool.functionDeclarations ?? []).map(tool => {
     const schema = tool.parameters ?? { type: "object", properties: {} };
     return { name: tool.name, description: tool.description, input_schema: flags.sanitizeSchema ? sanitizeSchema(schema, audits) : schema };
   });
+  const fcConfig = body.toolConfig?.functionCallingConfig;
+  const allowedNames = (fcConfig?.allowedFunctionNames ?? []).filter((n): n is string => typeof n === "string" && n.length > 0);
+  if (tools.length && allowedNames.length) {
+    const allowSet = new Set(allowedNames);
+    const narrowed = tools.filter(t => typeof t.name === "string" && allowSet.has(t.name));
+    if (narrowed.length) tools = narrowed;
+  }
   const useCache = allowPromptCache && flags.autoPromptCaching !== false &&
     (system.length >= 512 || tools.length >= 2 || messages.length >= 2);
   let breakpoints = 0;
@@ -140,6 +147,27 @@ export function buildAnthropicRequest(
       breakpoints++;
     }
     request.tools = tools;
+    const mode = fcConfig?.mode?.toUpperCase();
+    const thinkingEnabled = (request.thinking as { type?: string } | undefined)?.type === "enabled";
+    if (mode === "NONE") {
+      request.tool_choice = { type: "none" };
+      audits.push({ rule: "tool_config_mapped", detail: "Mapped toolConfig NONE -> Anthropic tool_choice: none" });
+    } else if (mode === "ANY") {
+      if (thinkingEnabled) {
+        // Anthropic rejects forced tool_choice (any/tool) when extended thinking is enabled -> downgrade to auto safely
+        request.tool_choice = { type: "auto" };
+        audits.push({ rule: "tool_config_mapped", detail: "Downgraded toolConfig ANY -> auto (Anthropic thinking incompatibility guard)" });
+      } else if (allowedNames.length === 1 && tools.some(t => t.name === allowedNames[0])) {
+        request.tool_choice = { type: "tool", name: allowedNames[0] };
+        audits.push({ rule: "tool_config_mapped", detail: `Mapped toolConfig ANY -> forced Anthropic tool ${allowedNames[0]}` });
+      } else {
+        request.tool_choice = { type: "any" };
+        audits.push({ rule: "tool_config_mapped", detail: "Mapped toolConfig ANY -> Anthropic tool_choice: any" });
+      }
+    } else if (mode === "AUTO") {
+      request.tool_choice = { type: "auto" };
+      audits.push({ rule: "tool_config_mapped", detail: "Mapped toolConfig AUTO -> Anthropic tool_choice: auto" });
+    }
   }
   if (useCache && messages.length >= 2) {
     const prevTurn = messages[messages.length - 2];

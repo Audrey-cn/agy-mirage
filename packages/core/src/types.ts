@@ -215,6 +215,13 @@ export interface GenAITool {
   codeExecution?: Record<string, unknown>;
 }
 
+export interface GenAIToolConfig {
+  functionCallingConfig?: {
+    mode?: "AUTO" | "ANY" | "NONE" | "MODE_UNSPECIFIED" | string;
+    allowedFunctionNames?: string[];
+  };
+}
+
 export interface GenAIGenerationConfig {
   maxOutputTokens?: number;
   temperature?: number;
@@ -234,6 +241,7 @@ export interface GenAIRequestBody {
   system_instruction?: { parts?: GenAIPart[] };
   contents?: GenAIContent[];
   tools?: GenAITool[];
+  toolConfig?: GenAIToolConfig;
   generationConfig?: GenAIGenerationConfig;
   [key: string]: unknown;
 }
@@ -310,7 +318,8 @@ export interface SanitizerAuditEvent {
     | "image_sidecar_routed"
     | "image_sidecar_unconfigured"
     | "attachment_downgraded"
-    | "pdf_document_mapped";
+    | "pdf_document_mapped"
+    | "tool_config_mapped";
   detail: string;
   count?: number;
 }

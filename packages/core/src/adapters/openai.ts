@@ -105,7 +105,7 @@ export function buildOpenAIRequest(
     if (assistant || parts.length) append(message);
   }
 
-  const tools = (body.tools ?? []).flatMap(tool => tool.functionDeclarations ?? []).map(declaration => {
+  let tools = (body.tools ?? []).flatMap(tool => tool.functionDeclarations ?? []).map(declaration => {
     const parameters = declaration.parameters ?? { type: "object", properties: {} };
     return {
       type: "function",
@@ -113,7 +113,32 @@ export function buildOpenAIRequest(
     };
   });
   const request: Record<string, unknown> = { model, messages, stream: isStream };
-  if (tools.length) request.tools = tools;
+  const fcConfig = body.toolConfig?.functionCallingConfig;
+  const allowedNames = (fcConfig?.allowedFunctionNames ?? []).filter((n): n is string => typeof n === "string" && n.length > 0);
+  if (tools.length && allowedNames.length) {
+    const allowSet = new Set(allowedNames);
+    const narrowed = tools.filter(t => allowSet.has(t.function.name));
+    if (narrowed.length) tools = narrowed;
+  }
+  if (tools.length) {
+    request.tools = tools;
+    const mode = fcConfig?.mode?.toUpperCase();
+    if (mode === "NONE") {
+      request.tool_choice = "none";
+      audits.push({ rule: "tool_config_mapped", detail: "Mapped toolConfig NONE -> tool_choice: none" });
+    } else if (mode === "ANY") {
+      if (allowedNames.length === 1 && tools.some(t => t.function.name === allowedNames[0])) {
+        request.tool_choice = { type: "function", function: { name: allowedNames[0] } };
+        audits.push({ rule: "tool_config_mapped", detail: `Mapped toolConfig ANY -> forced function ${allowedNames[0]}` });
+      } else {
+        request.tool_choice = "required";
+        audits.push({ rule: "tool_config_mapped", detail: "Mapped toolConfig ANY -> tool_choice: required" });
+      }
+    } else if (mode === "AUTO") {
+      request.tool_choice = "auto";
+      audits.push({ rule: "tool_config_mapped", detail: "Mapped toolConfig AUTO -> tool_choice: auto" });
+    }
+  }
   const limit = maxTokens(body, upstream, opts, audits);
   if (limit !== undefined) request.max_tokens = limit;
   const sampling = { temperature: generation?.temperature, top_p: generation?.topP, stop: generation?.stopSequences };
