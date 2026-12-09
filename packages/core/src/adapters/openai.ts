@@ -115,6 +115,38 @@ export function buildOpenAIRequest(
     if (assistant || parts.length) append(message);
   }
 
+  // Self-heal orphan tool_calls (e.g. user clicked Stop before tool execution and sent a follow-up)
+  let healedOrphans = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg?.role !== "assistant" || !msg.tool_calls?.length) continue;
+    let j = i + 1;
+    const answered = new Set<string>();
+    while (j < messages.length && messages[j]?.role === "tool") {
+      const tid = messages[j]?.tool_call_id;
+      if (tid) answered.add(tid);
+      j++;
+    }
+    const missing = msg.tool_calls.filter(c => !answered.has(c.id));
+    if (missing.length) {
+      const synthetic: Message[] = missing.map(c => ({
+        role: "tool",
+        tool_call_id: c.id,
+        content: JSON.stringify({ cancelled: true, message: "[Tool execution was cancelled by user]" }),
+      }));
+      messages.splice(j, 0, ...synthetic);
+      healedOrphans += missing.length;
+      i = j + synthetic.length - 1;
+    }
+  }
+  if (healedOrphans > 0) {
+    audits.push({
+      rule: "role_normalized",
+      detail: `Synthesized ${healedOrphans} placeholder tool result(s) for interrupted tool_call(s)`,
+      count: healedOrphans,
+    });
+  }
+
   let tools = (body.tools ?? []).flatMap(tool => tool.functionDeclarations ?? []).map(declaration => {
     const parameters = declaration.parameters ?? { type: "object", properties: {} };
     return {

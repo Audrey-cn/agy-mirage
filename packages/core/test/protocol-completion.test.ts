@@ -1114,3 +1114,109 @@ describe("P2-6: Provider-Aware Model Quirk Auto-Profiles", () => {
     assert.equal(resolveModelQuirkProfile("doubao-seed-1-6").disableThinkingDialect, "thinking_disabled");
   });
 });
+
+describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallback", () => {
+  it("synthesizes placeholder tool results when user interrupts mid-tool-loop across OpenAI, Anthropic, and Responses", () => {
+    const interruptedBody: GenAIRequestBody = {
+      contents: [
+        { role: "user", parts: [{ text: "Check files" }] },
+        {
+          role: "model",
+          parts: [
+            { functionCall: { id: "call_a", name: "read_file", args: { path: "a.ts" } } },
+            { functionCall: { id: "call_b", name: "read_file", args: { path: "b.ts" } } },
+          ],
+        },
+        // User hit Stop before tool execution and typed a new message (no functionResponse!)
+        { role: "user", parts: [{ text: "Never mind, check c.ts instead" }] },
+      ],
+    };
+
+    // 1. OpenAI Chat
+    const oaiAudits: SanitizerAuditEvent[] = [];
+    const oai = buildOpenAIRequest("gpt-4o", interruptedBody, false, baseUpstream, {}, oaiAudits);
+    const oaiMsgs = oai.messages as Array<{ role: string; tool_call_id?: string }>;
+    assert.equal(oaiMsgs[2]?.role, "tool");
+    assert.equal(oaiMsgs[2]?.tool_call_id, "call_a");
+    assert.equal(oaiMsgs[3]?.role, "tool");
+    assert.equal(oaiMsgs[3]?.tool_call_id, "call_b");
+    assert.equal(oaiMsgs[4]?.role, "user");
+    assert.equal(oaiAudits.some(a => a.rule === "role_normalized"), true);
+
+    // 2. Anthropic Messages (prepends tool_result blocks to the following user turn)
+    const anthAudits: SanitizerAuditEvent[] = [];
+    const anth = buildAnthropicRequest("claude-sonnet-4", interruptedBody, false, { ...baseUpstream, protocol: "anthropic" }, {}, anthAudits);
+    const anthMsgs = anth.messages as Array<{ role: string; content: Array<{ type: string; tool_use_id?: string }> }>;
+    assert.equal(anthMsgs[2]?.role, "user");
+    assert.equal(anthMsgs[2]?.content[0]?.type, "tool_result");
+    assert.equal(anthMsgs[2]?.content[0]?.tool_use_id, "call_a");
+    assert.equal(anthMsgs[2]?.content[1]?.type, "tool_result");
+    assert.equal(anthMsgs[2]?.content[1]?.tool_use_id, "call_b");
+    assert.equal(anthMsgs[2]?.content[2]?.type, "text");
+
+    // 3. OpenAI Responses
+    const respAudits: SanitizerAuditEvent[] = [];
+    const resp = buildOpenAIResponsesRequest("gpt-5", interruptedBody, false, baseUpstream, {}, respAudits);
+    const respInput = resp.input as Array<{ type: string; call_id?: string }>;
+    const outputs = respInput.filter(i => i.type === "function_call_output").map(i => i.call_id);
+    assert.deepEqual(outputs, ["call_a", "call_b"]);
+  });
+
+  it("falls back unknown subagent model aliases to defaultSlotId and supports /v1/models + GET /v1beta/models/:model", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mirage-a2-"));
+    const agyConfig = join(dir, "agy.json");
+    writeFileSync(agyConfig, JSON.stringify({ gateway: { enabled: false } }));
+
+    const mock = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        choices: [{ index: 0, message: { role: "assistant", content: "FALLBACK_SLOT_OK" }, finish_reason: "stop" }],
+      }));
+    });
+    await new Promise<void>(r => mock.listen(0, "127.0.0.1", r));
+    const mockPort = (mock.address() as { port: number }).port;
+    const mirage = createMirageServer({ port: 0, dataDir: dir, configPath: agyConfig, adminToken: "tok" });
+
+    try {
+      await mirage.start();
+      const base = `http://127.0.0.1:${mirage.port}`;
+      mirage.store.setUpstreams({
+        version: 1,
+        upstreams: [{
+          id: "u1", name: "Primary", protocol: "openai",
+          baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "sk-test",
+          enabled: true, sanitizer: { ...DEFAULT_SANITIZER_FLAGS },
+        }],
+      });
+      mirage.store.setRoutes({
+        version: 1,
+        defaultSlotId: "main-brain",
+        slots: [{
+          slotId: "main-brain", displayName: "Main Brain", maxTokens: 131072, maxOutputTokens: 4096, supportsImages: true,
+          targets: [{ upstreamId: "u1", model: "deepseek-chat" }],
+        }],
+      });
+
+      // 1. Unknown subagent model alias on /v1/models/:model:generateContent (non-beta path!)
+      const r1 = await fetch(`${base}/v1/models/gemini-2.5-flash-subagent:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Browse page" }] }], tools: sampleTools }),
+      });
+      const j1 = await r1.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+      assert.equal(r1.status, 200);
+      assert.equal(j1.candidates?.[0]?.content?.parts?.[0]?.text, "FALLBACK_SLOT_OK");
+
+      // 2. GET /v1beta/models/:model single model detail
+      const r2 = await fetch(`${base}/v1beta/models/main-brain`);
+      const j2 = await r2.json() as { name?: string };
+      assert.equal(r2.status, 200);
+      assert.equal(j2.name, "models/main-brain");
+    } finally {
+      await mirage.stop();
+      mock.closeAllConnections();
+      mock.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

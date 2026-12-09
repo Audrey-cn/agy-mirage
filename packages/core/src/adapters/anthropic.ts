@@ -111,6 +111,45 @@ export function buildAnthropicRequest(
     }
   }
 
+  // Self-heal orphan tool_use blocks (e.g. user clicked Stop mid-tool-loop and sent a follow-up)
+  let healedOrphans = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg?.role !== "assistant") continue;
+    const toolUseIds = msg.content
+      .filter(b => b.type === "tool_use" && typeof b.id === "string")
+      .map(b => b.id as string);
+    if (!toolUseIds.length) continue;
+    const next = messages[i + 1];
+    const answered = new Set<string>(
+      next?.role === "user"
+        ? next.content.filter(b => b.type === "tool_result" && typeof b.tool_use_id === "string").map(b => b.tool_use_id as string)
+        : [],
+    );
+    const missing = toolUseIds.filter(id => !answered.has(id));
+    if (!missing.length) continue;
+    const synthetic: Record<string, unknown>[] = missing.map(id => ({
+      type: "tool_result",
+      tool_use_id: id,
+      is_error: true,
+      content: "[Tool execution was cancelled by user]",
+    }));
+    if (next?.role === "user") {
+      next.content = [...synthetic, ...next.content];
+    } else {
+      messages.splice(i + 1, 0, { role: "user", content: synthetic });
+      i++;
+    }
+    healedOrphans += missing.length;
+  }
+  if (healedOrphans > 0) {
+    audits.push({
+      rule: "role_normalized",
+      detail: `Synthesized ${healedOrphans} placeholder tool_result(s) for interrupted tool_use(s)`,
+      count: healedOrphans,
+    });
+  }
+
   const config = body.generationConfig;
   const cap = opts.maxOutputTokensCap ?? flags.maxOutputTokensCap;
   const request: Record<string, unknown> = { model, messages, stream: isStream };

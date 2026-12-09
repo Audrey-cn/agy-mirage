@@ -260,8 +260,14 @@ export function createMirageServer(options: MirageServerOptions = {}) {
   ): Promise<void> {
     const { slotId: rawSlot, effort } = parseModelEffort(model);
     const routes = store.getRoutes();
-    const slotId = rawSlot || routes.defaultSlotId;
-    const slot = routes.slots.find(candidate => candidate.slotId === slotId);
+    const stateless = statelessProfile(req);
+    const requestedSlotId = rawSlot || routes.defaultSlotId;
+    const exactSlot = routes.slots.find(candidate => candidate.slotId === requestedSlotId);
+    const fallbackSlot = !stateless && !exactSlot && routes.defaultSlotId
+      ? routes.slots.find(candidate => candidate.slotId === routes.defaultSlotId)
+      : undefined;
+    const slot = exactSlot ?? fallbackSlot;
+    const slotId = stateless ? requestedSlotId : (slot?.slotId ?? requestedSlotId);
     const isStream = operation === "streamGenerateContent";
     const start = performance.now();
     const ctx: TopologyContext = {
@@ -269,7 +275,12 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       countTokens: operation === "countTokens",
       body, slot, signal, audits: [],
     };
-    const stateless = statelessProfile(req);
+    if (!stateless && !exactSlot && fallbackSlot && rawSlot) {
+      ctx.audits.push({
+        rule: "failover_triggered",
+        detail: `Unknown model alias "${rawSlot}" fell back to default slot "${fallbackSlot.slotId}"`,
+      });
+    }
     const summary = summarizeGenAIRequest(body);
     const sidecarCfg = sidecars.get();
 
@@ -434,7 +445,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       if (!stateless && !ctx.countTokens) {
         const fastTarget = resolveFastTierTarget(sidecarCfg, store.getUpstreams().upstreams);
         if (fastTarget) {
-          const isKnownSlot = Boolean(slot);
+          const isKnownSlot = Boolean(exactSlot);
           const match = detectFastTierTask(model || slotId, plan.transformedBody, isKnownSlot);
           if (match && (plan.targets[0]?.upstream.id !== fastTarget.upstream.id || plan.targets[0]?.model !== fastTarget.model)) {
             plan.targets = [fastTarget, ...plan.targets];
@@ -863,19 +874,35 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       const path = parsedUrl.pathname;
       if (path.startsWith("/admin/")) return await admin(req, res, parsedUrl, signal);
       if (req.method === "GET" && path === "/health") return json(res, 200, { status: "ok" });
-      if (req.method === "GET" && path === "/v1beta/models") {
-        const models = store.getRoutes().slots.flatMap(expandSlotToAntigravityModels).map(entry => ({
-          name: "models/" + entry.modelId, displayName: entry.displayName,
-          inputTokenLimit: entry.maxTokens, outputTokenLimit: entry.maxOutputTokens,
-          supportedGenerationMethods: ["generateContent", "streamGenerateContent", "countTokens"],
-        }));
-        return json(res, 200, { models });
-      }
-      if (req.method === "GET" && path === "/v1/models") {
-        const data = store.getRoutes().slots.flatMap(expandSlotToAntigravityModels).map(entry => ({
+      if (req.method === "GET" && (path === "/v1beta/models" || path === "/v1/models")) {
+        const expanded = store.getRoutes().slots.flatMap(expandSlotToAntigravityModels);
+        if (path === "/v1beta/models") {
+          const models = expanded.map(entry => ({
+            name: "models/" + entry.modelId, displayName: entry.displayName,
+            inputTokenLimit: entry.maxTokens, outputTokenLimit: entry.maxOutputTokens,
+            supportedGenerationMethods: ["generateContent", "streamGenerateContent", "countTokens"],
+          }));
+          return json(res, 200, { models });
+        }
+        const data = expanded.map(entry => ({
           id: entry.modelId, object: "model", created: 0, owned_by: "mirage",
         }));
         return json(res, 200, { object: "list", data });
+      }
+      const singleModelMatch = /^\/v1(?:beta)?\/models\/([^/:]+)$/.exec(path);
+      if (singleModelMatch && req.method === "GET") {
+        const requested = decodeURIComponent(singleModelMatch[1]!);
+        const expanded = store.getRoutes().slots.flatMap(expandSlotToAntigravityModels);
+        const found = expanded.find(e => e.modelId === requested) ?? expanded[0];
+        if (!found) throw new UpstreamError(404, "No model configured");
+        if (path.startsWith("/v1beta/")) {
+          return json(res, 200, {
+            name: "models/" + found.modelId, displayName: found.displayName,
+            inputTokenLimit: found.maxTokens, outputTokenLimit: found.maxOutputTokens,
+            supportedGenerationMethods: ["generateContent", "streamGenerateContent", "countTokens"],
+          });
+        }
+        return json(res, 200, { id: found.modelId, object: "model", created: 0, owned_by: "mirage" });
       }
       if (req.method === "POST" && path === "/v1/chat/completions") {
         const { model, isStream, body } = openaiToGenAI(await readBody(req));
@@ -893,7 +920,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         const { model, isStream, body } = anthropicToGenAI(await readBody(req));
         return await runModel(req, res, signal, model, isStream ? "streamGenerateContent" : "generateContent", body, "anthropic");
       }
-      const match = /^\/v1beta\/models\/(.+):(streamGenerateContent|generateContent|countTokens)$/.exec(path);
+      const match = /^\/v1(?:beta)?\/models\/(.+):(streamGenerateContent|generateContent|countTokens)$/.exec(path);
       if (match && req.method === "POST") {
         const body = genaiBody(await readBody(req));
         return await runModel(req, res, signal, decodeURIComponent(match[1]!), match[2]!, body);

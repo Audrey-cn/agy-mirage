@@ -78,6 +78,44 @@ export function buildOpenAIResponsesRequest(
     flushMessage();
   }
 
+  // Self-heal orphan function_call items missing a corresponding function_call_output
+  const answeredCalls = new Set<string>();
+  for (const item of input) {
+    if (item.type === "function_call_output" && item.call_id) answeredCalls.add(item.call_id);
+  }
+  let healedOrphans = 0;
+  for (let i = 0; i < input.length; i++) {
+    if (input[i]?.type !== "function_call") continue;
+    const runIds: string[] = [];
+    let j = i;
+    while (j < input.length) {
+      const cur = input[j];
+      if (!cur || cur.type !== "function_call") break;
+      if (cur.call_id && !answeredCalls.has(cur.call_id)) runIds.push(cur.call_id);
+      j++;
+    }
+    if (runIds.length) {
+      const synthetic: InputItem[] = runIds.map(call_id => ({
+        type: "function_call_output" as const,
+        call_id,
+        output: "[Tool execution was cancelled by user]",
+      }));
+      input.splice(j, 0, ...synthetic);
+      for (const cid of runIds) answeredCalls.add(cid);
+      healedOrphans += runIds.length;
+      i = j + synthetic.length - 1;
+    } else {
+      i = j - 1;
+    }
+  }
+  if (healedOrphans > 0) {
+    audits.push({
+      rule: "role_normalized",
+      detail: `Synthesized ${healedOrphans} placeholder function_call_output(s) for interrupted call(s)`,
+      count: healedOrphans,
+    });
+  }
+
   const request: Record<string, unknown> = { model, input, stream: isStream };
   const instructions = systemText(body);
   if (instructions) request.instructions = instructions;
