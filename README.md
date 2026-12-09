@@ -1,67 +1,169 @@
-# Mirage (`agy-mirage`)
+<div align="center">
 
-> **Mirage — Universal GenAI Gateway for Antigravity Desktop / CLI**
->
-> 对外统一输出标准 Google GenAI 协议（原生解锁多模态视觉、思考链与工具调用），对内通吃 OpenAI / Anthropic / Google Native / 第三方非标「脏 API」，并支持免重启 Antigravity Desktop 的动态模型槽位热切换。
+# 🌌 Mirage (`agy-mirage`)
+
+**Universal GenAI Gateway &amp; Capability Completion Control Deck for Antigravity Desktop / CLI**  
+*为 Antigravity 打造的全协议本地大模型网关、原生能力补齐引擎与零残留热切控制台*
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Release](https://img.shields.io/badge/Release-v0.3.0-0ea5e9.svg)](https://github.com/Audrey-cn/agy-mirage/releases)
+[![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux-10b981.svg)](https://github.com/Audrey-cn/agy-mirage/releases)
+[![Tests](https://img.shields.io/badge/Tests-156%2F156%20PASS%20(3%20OS)-16a34a.svg)](./.github/workflows/ci.yml)
+[![Node](https://img.shields.io/badge/Node-%3E%3D22-6366f1.svg)](./package.json)
+
+**简体中文** · [English](./README_EN.md) · [贡献指南 / Contributing](./CONTRIBUTING.md) · [下载三端安装包](https://github.com/Audrey-cn/agy-mirage/releases)
+
+<br />
+
+<img src="./docs/assets/mirage-walkthrough.gif" alt="Mirage Live Control Deck Walkthrough" width="880" />
+
+<sub><i>实时控制面板微缩演示：供应商入库 → 1:1 模型槽位与拖拽排序 → 协同编排组 → 原生能力补齐 → 实时观测 → 多端转发 → 浅/深色自适应切换</i></sub>
+
+</div>
 
 ---
 
-## 项目状态
+## 为什么需要 Mirage？
 
-- **当前阶段**：**Phase 1 开发启动**（品牌已定名 **Mirage / `agy-mirage`**，技术路线已拍板 **轻量 Electron 托盘单窗 + 独立 Node/TS Core 守护进程 + React 19**；核心与壳严格通过 HTTP/SSE Admin API 解耦，保留后期无缝替换桌面壳或演进内核的弹性）
-- **实测前置基线**：已在 `sv9-mac`（x86_64 macOS 15.6 / Antigravity `2.38.0` / Node `v26.14.0`）上验证 `~/genai-openai-bridge.mjs`（342 行单文件原型），跑通 MiMo (`mimo-v2.6-pro`) 与 DeepSeek (`deepseek-flash`) 在 `wireProtocol: "genai"` + `supportsImages: true` 下的流式看图、思考链（`thought: true`）与工具调用（HTTP 200）。
+直接把第三方 OpenAI / Anthropic 兼容端点填进 Antigravity 自定义网关时，几乎立刻会撞上 7 类深水坑。Mirage 在本机环回地址（`127.0.0.1:18765`）架起一层**零遥测、全协议自愈的本地网关**，把第三方模型补齐到接近官方原生模型的完整体验：
+
+| 痛点场景 | 直连第三方 API 现状 | Mirage 接管后 |
+| :--- | :--- | :--- |
+| **原生 `search_web` 联网搜索** | 非 Gemini 模型直接报错或无返回 | **4 级联网瀑布流**（Gemini Grounding → Tavily / 博查 / Brave / SearXNG → 免 Key 多源兜底 + 正文抽取 + 实时天气）+ 严格防幻觉引用 |
+| **原生生图 (`generate_image`)** | 接管模式下报 `no image generation models available` | **内置 `/mcp` Streamable HTTP 生图服务**（接 Agnes AI / FLUX / OpenAI / Gemini）+ 第 1 轮直连静默提示 + 恢复原生自动零残留清理 |
+| **纯文本主力看图（如 DeepSeek）** | 传图片直接 400 或丢图失明 | **Vision Relay 视觉接力**：自动魔数嗅探修复错标 MIME（如 `.jpg` 标 `image/png`），经视觉副模型转译回灌主脑，带 0ms LRU 缓存 |
+| **子代理能力与成本** | `browser` / `research` 只能硬吃主槽位，慢且贵 | **确定性工具指纹分流**：100% 保留 Antigravity 原生 WebView 窗格与只读沙箱，仅按需替换 `browser`（快视觉）/ `research`（长上下文）/ `Fast-Tier` 大脑 |
+| **深度思考空转与断流** | MiniMax / 豆包等模型思考链烧光上下文却零正文 | **Thought Guard + 断流看门狗**：按厂商内置严格/标准双档，拦截空转后自动触发「思考接续收敛」保智抢救 |
+| **Prompt Caching 失效** | 每次动态拼接导致缓存命中归零 | **稳定前缀 + 确定性 `tool_call_id` 保护**：实测多轮对话缓存命中率 **95%–98%** |
+| **思考等级与列表错乱** | 开档位列表翻倍、槽位顺序漂移 | **1:1 槽位拖拽排序 + 自动折叠原生思考下拉菜单** + 按模型画像/实测自动适配 `无 / 2 档 / 3-4 档` |
 
 ---
 
-## 商业化理念（Oria 模式：零阻碍免费核 + 本地拓扑增强）
-
-- **核心层全免费、无功能阉割**：GenAI 协议桥接、多模态视觉解锁、OpenAI/Anthropic/Google Native 三协议转换、8 重脏 API 清洗、免重启热切换、`config.json` 安全接管与还原、基础实时抓包观测全部免费开放，不设槽位卡点。
-- **后期付费增强（Local Capability Topology）**：针对 Antigravity（反重力）中不同模型与服务商的能力短板，通过**本地能力拓扑编排**透明补全（如视觉旁路让纯文本强推理模型“看图”、按请求特征多模型分流组合、多上游健康/成本感知拓扑与高级诊断同步）。
-
----
-
-## 核心价值与痛点突破
+## 系统架构
 
 ```mermaid
 flowchart LR
-    AGY["Antigravity Desktop / CLI - ~/.gemini/config/config.json 固定指向本地网关"]
-    AGY -->|"标准 Google GenAI v1beta (wireProtocol: genai + supportsImages: true)"| GW
+  subgraph Clients["客户端生态（多协议入口）"]
+    AGY["Antigravity Desktop / CLI<br/>GenAI /v1beta + MCP /mcp"]
+    CDX["Codex Desktop / CLI<br/>/v1/responses · /v1/chat/completions"]
+    CC["Claude Code / Desktop<br/>/v1/messages · count_tokens"]
+  end
 
-    subgraph GW["AgyBridge 本地网关内核 (127.0.0.1:18765)"]
-        SLOT["热切换槽位路由器 (Slot -> Upstream/Model)"]
-        CLEAN["脏 API 清洗引擎 (Schema/ToolID/Think/Clamp)"]
-        FAIL["熔断与 Failover 链 (429/5xx 无感降级)"]
-        SLOT --> CLEAN --> FAIL
-    end
+  subgraph Mirage["Mirage 本地网关 (127.0.0.1:18765)"]
+    direction TB
+    S1["协议自愈与清洗层<br/>Schema int64 · OBJECT 纠偏 · 孤儿 tool_call 自愈 · 多模态 countTokens"]
+    S2["能力补齐与智能路由<br/>4 级联网搜索 · MCP 生图 · Vision Relay · 子代理大脑分流 (browser/research/Fast-Tier)"]
+    S3["韧性与成本护航<br/>Prompt Cache 保护 · Thought Guard 收敛 · 爆窗紧急压缩 · 多 Key 池与熔断 · 直连/代理分流"]
+    S1 --> S2 --> S3
+  end
 
-    FAIL -->|"OpenAI /v1/chat/completions"| UP1["DeepSeek / MiMo / Qwen / 中转"]
-    FAIL -->|"Anthropic /v1/messages"| UP2["Claude / MiniMax M4 / 火山方舟"]
-    FAIL -->|"Google Native (x-goog-api-key)"| UP3["generativelanguage.googleapis.com"]
+  subgraph Upstreams["任意上游模型供应商"]
+    U1["OpenAI / Responses 兼容<br/>GPT / DeepSeek / Agnes / SiliconFlow"]
+    U2["Anthropic 兼容<br/>Claude / MiMo / MiniMax / 火山方舟"]
+    U3["Google Native<br/>Gemini 2.5 / 3 / 4"]
+  end
+
+  AGY --> Mirage
+  CDX --> Mirage
+  CC --> Mirage
+  Mirage --> U1
+  Mirage --> U2
+  Mirage --> U3
 ```
 
-1. **解锁第三方视觉模型**：规避 `wireProtocol: "openai"` 剥离 `supportsImages` 的问题（`farion1231/cc-switch#10219`），通过伪装/标准输出 GenAI 协议原生放行图片上传与 Browser/Computer Use 闭环。
-2. **修复 Google 原生 Key 401**：自动剥离 Antigravity 注入的 `Authorization: Bearer`，按上游类型注入 `x-goog-api-key`（对应 `farion1231/cc-switch#10365`）。
-3. **脏 API 工业级清洗**：解决 Schema 大写类型、`nullable`/`propertyOrdering` 报错、残缺流式 `tool_calls` 拼装、`tool_call_id` 失配、`reasoning_content` 与 `<think>` 混流、`maxOutputTokens` 越界等中转高频坑。
-4. **免重启热切换**：`~/.gemini/config/config.json` 一次性锚定本地端口，在桌面面板或菜单栏托盘切换供应商/模型槽位时**无需重启 Antigravity Desktop**。
-5. **安全接管与零侵入共存**：接管前强制 SHA-256 校验与 `~/.agy-bridge/backups/` 快照留存，支持一键还原官方登录，并监测 CC Switch 联动变更不打架。
+---
+
+## 界面实机预览
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="./docs/assets/preview-slots-light.png" alt="Model Slots Light Mode" />
+      <p align="center"><b>模型槽位（浅色）</b>：1:1 拖拽排序、单模型与协同编排组统一视图、能力徽标与自动思考档位</p>
+    </td>
+    <td width="50%">
+      <img src="./docs/assets/preview-capabilities-dark.png" alt="Capabilities Deck Dark Mode" />
+      <p align="center"><b>能力补齐（深色）</b>：联网搜索、生图 MCP、思考防空转、直连/代理测速、子代理大脑分流与实测档案</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2">
+      <img src="./docs/assets/preview-inspector.png" alt="Live Inspector" />
+      <p align="center"><b>实时观测</b>：请求流、Token 与缓存命中统计、静默护航审计明细与可复制脱敏诊断包</p>
+    </td>
+  </tr>
+</table>
 
 ---
 
-## 设计文档导航
+## 核心技术难点与实现细节
 
-| 文档 | 内容摘要 |
-| :--- | :--- |
-| [01-PRD-AND-POSITIONING.md](docs/01-PRD-AND-POSITIONING.md) | 产品定位、已验证技术事实、与 CC Switch 的边界、6 大核心场景与非目标 |
-| [02-TECH-STACK-DECISION.md](docs/02-TECH-STACK-DECISION.md) | 架构选型深度对比（Node+Electron vs Tauri/Rust vs Daemon+Web/轻壳）与推荐决策 |
-| [03-PROTOCOL-MATRIX-AND-SANITIZER.md](docs/03-PROTOCOL-MATRIX-AND-SANITIZER.md) | 三协议双向转换矩阵、原型复盘与 8 大脏 API 清洗策略 |
-| [04-HOT-SWITCH-AND-CONFIG-SAFETY.md](docs/04-HOT-SWITCH-AND-CONFIG-SAFETY.md) | 模型槽位热切换原理、`config.json` 安全接管/回滚状态机、CC Switch 共存机制 |
-| [05-UI-UX-DESIGN.md](docs/05-UI-UX-DESIGN.md) | 托盘极速切换卡 + 4 页签 Control Deck 信息架构、视觉规范与 Live Inspector 交互 |
-| [06-MVP-ROADMAP-AND-SV9-TEST-PLAN.md](docs/06-MVP-ROADMAP-AND-SV9-TEST-PLAN.md) | 3 阶段 MVP 里程碑、工池分工规划、与 `sv9-mac` 10 项实机联调测试矩阵 |
-| [07-SV9-FIELD-HANDOFF.md](docs/07-SV9-FIELD-HANDOFF.md) | `sv9-mac` 实机联调与协议踩坑交接备忘（`int64` 字符串坑、`maxTokens >= 2*maxOutputTokens`、`@effort` 思考档位方案） |
+### 1. 协议深度兼容与隐性 Bug 自愈
+- **ProtoJSON `int64` 与非标 Schema 清洗**（[`sanitizer/schema.ts`](./packages/core/src/sanitizer/schema.ts)）：自动将 Gemini 下发的字符串型 `maxLength`/`maxItems` 转为标准整数，剥离 `nullable`/`propertyOrdering` 等非标字段，防止严格 OpenAI/DeepSeek 校验器报 400。
+- **工具参数 Schema 自动纠偏**（[`adapters/shared.ts`](./packages/core/src/adapters/shared.ts)）：针对 MiMo / DeepSeek 等模型调用 `call_mcp_tool` 时常把 `OBJECT` 类型参数吐成 JSON 字符串（`"{\"prompt\":\"...\"}"`）的顽疾，按声明 Schema 自动还原为对象/数组/数字/布尔。
+- **孤儿中断 `tool_call` 自愈**（[`adapters/openai.ts`](./packages/core/src/adapters/openai.ts) / [`anthropic.ts`](./packages/core/src/adapters/anthropic.ts)）：用户中途点停止导致历史出现无 `tool_result` 的悬空工具调用时，自动补齐安全占位结果，彻底消除后续轮次 400 死锁。
+- **多模态 `countTokens` 修正**：1MB PNG 按图像块（~1,057 tokens）而非 Base64 字符数（~332K tokens）估算，避免 Antigravity 误判爆窗。
+
+### 2. 原生生图 MCP 补齐与零残留联动
+- Antigravity 自定义网关模式下内置 `generate_image` 因云端 RPC 校验被本地直接拒绝。Mirage 在网关直接挂载零依赖 **MCP Streamable HTTP (`POST /mcp`)**（[`capabilities/mcp-server.ts`](./packages/core/src/capabilities/mcp-server.ts)），暴露 `mirage_generate_image` 并提供 UI 一键写入 `mcp_config.json`。
+- **第 1 轮直达**：当生图通道与 MCP 同时就绪时，仅对携带 `call_mcp_tool` 的主代理追加 2 行静态缓存友好路由提示，跳过 `image-generator` 子代理无效重试，~13s 直接出图。
+- **还原原生零残留**：点击「恢复原生」时自动只摘除 `mcp_config.json` 中的 `mirage-image`（保留用户其他 MCP），再次「开启接管」时自动回挂。
+
+### 3. 子代理大脑精细化分流（零 Harness 降质）
+- 通过实测抓取 Antigravity 子代理的**不可变工具集指纹**（[`capabilities/fast-tier.ts`](./packages/core/src/capabilities/fast-tier.ts)）：
+  - `browser` 子代理独有 `webview_browser` → 可单独绑定快视觉模型，**100% 保留原生 WebView 窗格、登录态、人工接管与 `BROWSER_HOST_FACTS` 安全边界**；
+  - `research` 子代理独有只读沙箱组合（含 `send_message` + 读工具，严格不含写工具与 `invoke_subagent`）→ 可单独绑定低价 1M 长上下文模型；
+  - 同一子代理全生命周期工具集恒定，**Prompt Cache 命中率零损失**。
+
+### 4. 思考防空转、爆窗自救与多端网络分流
+- **Thought Guard & 思考接续收敛**（[`sanitizer/thought-guard.ts`](./packages/core/src/sanitizer/thought-guard.ts)）：自动为高风险长思考模型（MiniMax / 豆包 / R1）启用严格档（12K 字 + 35s 断流看门狗），拦截空转后携带前段有效思考触发二次收敛生成正文。
+- **上下文爆窗紧急压缩**：遇到 400 上下文超限时，自动折叠历史超长工具日志（保留首尾）与早期思考链并静默重试。
+- **免 TUN 直连 / 系统代理分流**（[`adapters/transport.ts`](./packages/core/src/adapters/transport.ts)）：原生读取 macOS `scutil --proxy`、Windows 注册表 `Internet Settings` 与 Linux 环境变量，支持按供应商一键对比直连 vs 代理延迟并独立绑定。
+
+### 5. 热生效 vs 需重启精准感知与原子接管
+- 接管 `config.json` 前自动落盘不可变 `baseline-original.json` 原始基线 + SHA-256 漂移检测，支持随时一键还原。
+- 严格区分**实时热生效**（改 Key / 备援 / 网络模式 / 搜索 / 生图 / 子代理分流，保存即生效）与**需重启生效**（开关接管 / 增删排序槽位 / 接入 MCP），仅在必要时弹出提示横幅并提供「立即重启 Antigravity」。
 
 ---
 
-## 安全与仓库约定
+## 快速开始
 
-- **严禁提交或打印任何密钥**：`config.json`、`routes.json`、`.env`、`backups/` 等已纳入 `.gitignore`。
-- **文档阶段零副作用**：当前立项文档阶段**未修改**任何机器上的 `~/.gemini/config/config.json` 或 `~/.cc-switch/` 数据。
+### 方式一：直接下载桌面端安装包（推荐）
+前往 [**GitHub Releases**](https://github.com/Audrey-cn/agy-mirage/releases) 下载对应平台安装包：
+- **macOS**：`Mirage-*-arm64.dmg`（Apple Silicon）或 `Mirage-*-x64.dmg`（Intel）
+- **Windows**：`Mirage Setup *.exe`（安装版）或 `Mirage *.exe`（绿色便携版）
+- **Linux**：`Mirage-*.AppImage` 或 `Mirage-*.deb`
+
+> **macOS 首次打开提示「已损坏」？** 因开源版本未购买 Apple 付费开发者证书签名，执行一次 `xattr -cr /Applications/Mirage.app` 即可正常打开。
+
+### 方式二：源码运行与零风险沙盒预览
+需要 **Node.js >= 22**：
+
+```bash
+git clone https://github.com/Audrey-cn/agy-mirage.git
+cd agy-mirage
+npm install
+
+# 1. 启动零风险本地沙盒（绝不修改本机真实 Antigravity 配置）
+npm run dev:sandbox
+
+# 2. 启动桌面端应用
+npm run start:desktop
+
+# 3. 自行打包对应平台安装包
+npm run dist:mac    # macOS arm64 + x64
+npm run dist:win    # Windows x64
+npm run dist:linux  # Linux x64
+```
+
+### 方式三：CLI 无头网关模式
+```bash
+npm run cli -- start --port 18765
+```
+
+---
+
+## 开源协议与欢迎贡献
+
+- 本项目基于 **[MIT License](./LICENSE)** 完全开源，所有配置与密钥仅存于本机（`~/.agy-mirage/`），**零遥测、零云端中转**。
+- **非常欢迎提 Issue 与上游 Pull Request！** 无论是新增模型预设、补齐更多协议边界，还是优化 Windows / Linux 桌面体验，都请直接查看 [**CONTRIBUTING.md**](./CONTRIBUTING.md)。
