@@ -27,7 +27,7 @@ if (hasMacFlag && !builderFlags.some(a => a.startsWith("-c.mac.identity="))) {
 }
 
 console.log("[mirage-pack] Building monorepo...");
-execFileSync(npmCmd, ["run", "build"], { cwd: root, stdio: "inherit" });
+execFileSync(npmCmd, ["run", "build"], { cwd: root, stdio: "inherit", shell: isWin });
 
 console.log("[mirage-pack] Staging @agy-mirage/core into apps/desktop/node_modules...");
 rmSync(stagedCore, { recursive: true, force: true });
@@ -40,7 +40,7 @@ try {
   execFileSync(
     npxCmd,
     ["--yes", "electron-builder", ...builderFlags, "--publish", "never", "--projectDir", "apps/desktop"],
-    { cwd: root, stdio: "inherit" },
+    { cwd: root, stdio: "inherit", shell: isWin },
   );
 } finally {
   rmSync(join(desktopDir, "node_modules"), { recursive: true, force: true });

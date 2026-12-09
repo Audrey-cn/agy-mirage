@@ -1,15 +1,25 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from "electron";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createMirageServer } from "@agy-mirage/core";
+import { promisify } from "node:util";
+import {
+  createMirageServer,
+  getMirageMcpStatus,
+  installMirageMcpConfig,
+  resolveAntigravityMcpConfigPath,
+  uninstallMirageMcpConfig,
+  type InspectorRecord,
+} from "@agy-mirage/core";
 
 type MirageServer = ReturnType<typeof createMirageServer>;
 
 export interface DesktopPrefs {
   autoLaunch: boolean;
   autoTakeoverOnLaunch: boolean;
+  systemNotifications: boolean;
 }
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -17,14 +27,19 @@ const UI_DEV_URL = process.env.MIRAGE_UI_DEV_URL;
 const PORT = Number(process.env.MIRAGE_PORT || 18765);
 const DATA_DIR = process.env.MIRAGE_DATA_DIR || join(homedir(), ".agy-mirage");
 const PREFS_PATH = join(DATA_DIR, "desktop-prefs.json");
+const LINUX_AUTOSTART_PATH = join(homedir(), ".config", "autostart", "mirage.desktop");
+const NOTIFY_THROTTLE_MS = 60_000;
+const execFileAsync = promisify(execFile);
 
 let mirage: MirageServer | null = null;
+let activeConfigPath: string | undefined;
 let deckWindow: BrowserWindow | null = null;
 let trayWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
 let quitConfirmed = false;
 let quitPromptOpen = false;
+const lastNotifiedAt = new Map<string, number>();
 
 function getUiDistIndex(): string {
   return app.isPackaged
@@ -33,17 +48,22 @@ function getUiDistIndex(): string {
 }
 
 function readDesktopPrefs(): DesktopPrefs {
-  const defaults: DesktopPrefs = { autoLaunch: false, autoTakeoverOnLaunch: false };
+  const defaults: DesktopPrefs = { autoLaunch: false, autoTakeoverOnLaunch: false, systemNotifications: true };
   try {
     if (existsSync(PREFS_PATH)) {
       const parsed = JSON.parse(readFileSync(PREFS_PATH, "utf8")) as Partial<DesktopPrefs>;
       defaults.autoLaunch = Boolean(parsed.autoLaunch);
       defaults.autoTakeoverOnLaunch = Boolean(parsed.autoTakeoverOnLaunch);
+      if (typeof parsed.systemNotifications === "boolean") {
+        defaults.systemNotifications = parsed.systemNotifications;
+      }
     }
   } catch {
     // Fall back to safe defaults if prefs file is unreadable
   }
-  if (app.isPackaged) {
+  if (process.platform === "linux") {
+    defaults.autoLaunch = existsSync(LINUX_AUTOSTART_PATH);
+  } else if (app.isPackaged) {
     try {
       defaults.autoLaunch = Boolean(app.getLoginItemSettings().openAtLogin);
     } catch {
@@ -60,6 +80,9 @@ function updateDesktopPrefs(patch: Partial<DesktopPrefs>): DesktopPrefs {
     autoTakeoverOnLaunch: typeof patch.autoTakeoverOnLaunch === "boolean"
       ? patch.autoTakeoverOnLaunch
       : current.autoTakeoverOnLaunch,
+    systemNotifications: typeof patch.systemNotifications === "boolean"
+      ? patch.systemNotifications
+      : current.systemNotifications,
   };
   try {
     mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
@@ -68,16 +91,166 @@ function updateDesktopPrefs(patch: Partial<DesktopPrefs>): DesktopPrefs {
     console.error("[mirage-desktop] failed to save desktop prefs:", err);
   }
   if (typeof patch.autoLaunch === "boolean") {
-    try {
-      app.setLoginItemSettings({
-        openAtLogin: next.autoLaunch,
-        openAsHidden: true,
-      });
-    } catch (err) {
-      console.error("[mirage-desktop] failed to update login item settings:", err);
+    if (process.platform === "linux") {
+      try {
+        if (next.autoLaunch) {
+          mkdirSync(dirname(LINUX_AUTOSTART_PATH), { recursive: true });
+          const execPath = process.env.APPIMAGE || process.execPath;
+          writeFileSync(
+            LINUX_AUTOSTART_PATH,
+            `[Desktop Entry]\nType=Application\nName=Mirage\nComment=Universal GenAI Gateway for Antigravity\nExec="${execPath}" --hidden\nX-GNOME-Autostart-enabled=true\n`,
+          );
+        } else if (existsSync(LINUX_AUTOSTART_PATH)) {
+          rmSync(LINUX_AUTOSTART_PATH, { force: true });
+        }
+      } catch (err) {
+        console.error("[mirage-desktop] failed to update Linux autostart entry:", err);
+      }
+    } else {
+      try {
+        app.setLoginItemSettings({
+          openAtLogin: next.autoLaunch,
+          openAsHidden: true,
+        });
+      } catch (err) {
+        console.error("[mirage-desktop] failed to update login item settings:", err);
+      }
     }
   }
   return next;
+}
+
+function sendSystemNotification(
+  throttleKey: string,
+  title: string,
+  body: string,
+  onClick?: () => void,
+): void {
+  const prefs = readDesktopPrefs();
+  if (!prefs.systemNotifications) return;
+  if (!Notification.isSupported()) return;
+  const now = Date.now();
+  const prev = lastNotifiedAt.get(throttleKey) ?? 0;
+  if (now - prev < NOTIFY_THROTTLE_MS) return;
+  lastNotifiedAt.set(throttleKey, now);
+  try {
+    const n = new Notification({ title, body, silent: false });
+    if (onClick) {
+      n.on("click", () => {
+        try { onClick(); } catch { /* ignore */ }
+      });
+    }
+    n.show();
+  } catch (err) {
+    console.warn("[mirage-desktop] notification failed:", err);
+  }
+}
+
+function openDeckAt(page?: string, openDiag = false): void {
+  trayWindow?.hide();
+  const win = createDeckWindow();
+  const dispatch = () => {
+    if (page) win.webContents.send("mirage:navigate", page);
+    if (openDiag) win.webContents.send("mirage:open-diagnostics");
+  };
+  if (win.webContents.isLoading()) {
+    win.webContents.once("did-finish-load", dispatch);
+  } else {
+    dispatch();
+  }
+}
+
+function broadcastRefresh(): void {
+  if (deckWindow && !deckWindow.isDestroyed()) {
+    deckWindow.webContents.send("mirage:refresh-state");
+  }
+  if (trayWindow && !trayWindow.isDestroyed()) {
+    trayWindow.webContents.send("mirage:refresh-state");
+  }
+}
+
+function applyTakeoverWithMcp(server: MirageServer): void {
+  const routes = server.store.getRoutes();
+  server.takeover.takeover(routes, server.bridgeToken);
+  const flagPath = join(server.store.dataDir, "mcp-image-auto.flag");
+  if (existsSync(flagPath)) {
+    try {
+      const mcpPath = resolveAntigravityMcpConfigPath(activeConfigPath);
+      const mcpUrl = `http://127.0.0.1:${server.port}/mcp`;
+      installMirageMcpConfig(mcpPath, mcpUrl);
+    } catch { /* best-effort */ }
+  }
+  broadcastRefresh();
+}
+
+function restoreTakeoverWithMcp(server: MirageServer, source = "baseline"): void {
+  server.takeover.restore(source);
+  try {
+    const mcpPath = resolveAntigravityMcpConfigPath(activeConfigPath);
+    const mcpUrl = `http://127.0.0.1:${server.port}/mcp`;
+    if (getMirageMcpStatus(mcpPath, mcpUrl).installed) {
+      mkdirSync(server.store.dataDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(server.store.dataDir, "mcp-image-auto.flag"), "1\n", { mode: 0o600 });
+      uninstallMirageMcpConfig(mcpPath);
+    }
+  } catch { /* best-effort */ }
+  broadcastRefresh();
+}
+
+async function restartAntigravityApp(): Promise<void> {
+  if (process.platform !== "darwin") {
+    sendSystemNotification("restart-manual", "请手动重启 Antigravity", "当前系统暂不支持一键自动重启，请手动重启 Antigravity Desktop 使配置生效。");
+    return;
+  }
+  try {
+    await execFileAsync("osascript", ["-e", 'tell application "Antigravity" to quit'], { timeout: 5000 }).catch(() => {});
+    for (let i = 0; i < 16; i++) {
+      await new Promise(r => setTimeout(r, 250));
+      const running = await execFileAsync("pgrep", ["-x", "Antigravity"]).then(() => true, () => false);
+      if (!running) break;
+    }
+    await execFileAsync("open", ["-a", "Antigravity"], { timeout: 8000 });
+    sendSystemNotification("restart-ok", "Antigravity 已重启", "最新 Mirage 接管与 MCP 配置已生效。");
+  } catch (err) {
+    sendSystemNotification(
+      "restart-err",
+      "重启 Antigravity 失败",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
+
+function attachInspectorNotifications(server: MirageServer): void {
+  server.inspector.subscribe((r: InspectorRecord) => {
+    const rescue = r.sanitizations.find(a => a.rule === "thinking_runaway_rescued");
+    if (rescue) {
+      sendSystemNotification(
+        `thought-rescue:${r.targetModel || r.slotId}`,
+        `Mirage 思考守护介入 · ${r.targetModel || r.slotId}`,
+        "检测到模型纯思考超限/复读，已通过「思考接续收敛」保智抢救本次回复。",
+        () => openDeckAt("inspector"),
+      );
+      return;
+    }
+    if (r.sanitizations.some(a => a.rule === "image_sidecar_unconfigured")) {
+      sendSystemNotification(
+        "image-unconfigured",
+        "Mirage 生图请求已安全拦截",
+        "当前未绑定生图模型，点击前往「能力补齐 → 图片生成」一键配置。",
+        () => openDeckAt("capabilities"),
+      );
+      return;
+    }
+    if (r.statusCode === 401 || r.statusCode === 402) {
+      const kind = r.statusCode === 401 ? "API Key 鉴权失效 (401)" : "账户余额/额度不足 (402)";
+      sendSystemNotification(
+        `auth-err:${r.upstreamId}:${r.statusCode}`,
+        `Mirage 上游异常 · ${r.upstreamName || r.upstreamId}`,
+        `${kind}，点击查看实时观测诊断详情。`,
+        () => openDeckAt("inspector"),
+      );
+    }
+  });
 }
 
 function attachExternalLinkHandler(win: BrowserWindow): void {
@@ -228,7 +401,7 @@ async function requestQuit(): Promise<void> {
         if (choice.response === 2) return;
         if (choice.response === 0) {
           try {
-            mirage.takeover.restore("baseline");
+            restoreTakeoverWithMcp(mirage, "baseline");
           } catch (error) {
             await dialog.showMessageBox({
               type: "error",
@@ -256,9 +429,71 @@ function setupTray(): void {
   tray.on("click", () => toggleTrayPopover());
   tray.on("right-click", () => {
     const prefs = readDesktopPrefs();
+    let statusKind: string = "unmanaged";
+    let routes = { version: 1 as const, defaultSlotId: "", slots: [] as Array<{ slotId: string; displayName: string }> };
+    if (mirage) {
+      try { statusKind = mirage.takeover.status().status; } catch { /* ignore */ }
+      try { routes = mirage.store.getRoutes(); } catch { /* ignore */ }
+    }
+    const isBridged = statusKind === "bridged";
+    const isDrift = statusKind === "external_drift";
+    const statusHeader = isBridged
+      ? `🟢 Mirage 接管中 · 127.0.0.1:${mirage?.port ?? PORT}`
+      : isDrift
+        ? "🟡 外部配置已变更 · 建议重新接管"
+        : `⚪ Antigravity 官方原生 · 网关待命 :${mirage?.port ?? PORT}`;
+
+    const slotSubmenu: Electron.MenuItemConstructorOptions[] = routes.slots.length > 0
+      ? routes.slots.map(s => ({
+          label: s.displayName || s.slotId,
+          type: "radio" as const,
+          checked: routes.defaultSlotId === s.slotId,
+          click: () => {
+            if (!mirage) return;
+            try {
+              const latest = mirage.store.getRoutes();
+              mirage.store.setRoutes({ ...latest, defaultSlotId: s.slotId });
+              if (mirage.takeover.status().status === "bridged") {
+                mirage.takeover.takeover(mirage.store.getRoutes(), mirage.bridgeToken);
+              }
+              broadcastRefresh();
+            } catch (err) {
+              console.warn("[mirage-desktop] tray switch default slot failed:", err);
+            }
+          },
+        }))
+      : [{ label: "尚未配置模型槽位", enabled: false }];
+
     const menu = Menu.buildFromTemplate([
-      { label: "打开 Mirage 控制台", click: () => createDeckWindow() },
+      { label: statusHeader, enabled: false },
+      { type: "separator" },
+      { label: "打开 Mirage 控制台", click: () => openDeckAt() },
       { label: "切换极速浮层", click: () => toggleTrayPopover() },
+      { label: "默认模型槽位", submenu: slotSubmenu },
+      { type: "separator" },
+      {
+        label: isBridged ? "恢复 Antigravity 官方原生" : "开启 Mirage 接管",
+        click: () => {
+          if (!mirage) return;
+          try {
+            if (isBridged) {
+              restoreTakeoverWithMcp(mirage, "baseline");
+              sendSystemNotification("tray-restore", "已恢复 Antigravity 官方原生", "已还原原始配置并清理 mirage-image MCP，重启 Antigravity 生效。");
+            } else {
+              applyTakeoverWithMcp(mirage);
+              sendSystemNotification("tray-bridge", "已开启 Mirage 接管", "Antigravity 网关配置已写入，重启 Antigravity Desktop 生效。");
+            }
+          } catch (err) {
+            sendSystemNotification("tray-toggle-err", "切换接管状态失败", err instanceof Error ? err.message : String(err));
+          }
+        },
+      },
+      ...(process.platform === "darwin"
+        ? [{ label: "重启 Antigravity Desktop", click: () => { void restartAntigravityApp(); } }]
+        : []),
+      { type: "separator" },
+      { label: "实时观测与诊断", click: () => openDeckAt("inspector") },
+      { label: "一键全局体检", click: () => openDeckAt(undefined, true) },
       { type: "separator" },
       {
         label: "开机静默自启动",
@@ -271,6 +506,12 @@ function setupTray(): void {
         type: "checkbox",
         checked: prefs.autoTakeoverOnLaunch,
         click: item => { updateDesktopPrefs({ autoTakeoverOnLaunch: item.checked }); },
+      },
+      {
+        label: "系统级事件通知",
+        type: "checkbox",
+        checked: prefs.systemNotifications,
+        click: item => { updateDesktopPrefs({ systemNotifications: item.checked }); },
       },
       { type: "separator" },
       { label: "退出 Mirage", click: () => { void requestQuit(); } },
@@ -320,6 +561,7 @@ if (!hasSingleInstanceLock) {
     const resolvedConfigPath =
       process.env.MIRAGE_CONFIG_PATH ??
       (app.isPackaged ? join(homedir(), ".gemini", "config", "config.json") : undefined);
+    activeConfigPath = resolvedConfigPath;
     if (app.isPackaged && !process.env.MIRAGE_ALLOW_REAL_CONFIG) {
       process.env.MIRAGE_ALLOW_REAL_CONFIG = "1";
     }
@@ -331,15 +573,17 @@ if (!hasSingleInstanceLock) {
       dataDir: DATA_DIR,
     });
     await mirage.start();
+    attachInspectorNotifications(mirage);
 
     const prefs = readDesktopPrefs();
-    // Optional Auto-Takeover on Launch: only engages when slots exist and config is currently Official Direct
+    // Optional Auto-Takeover on Launch: engages when slots exist and config is Official Direct or Missing
     if (prefs.autoTakeoverOnLaunch) {
       try {
         const routes = mirage.store.getRoutes();
         const status = mirage.takeover.status();
-        if (routes.slots.length > 0 && status.status === "unmanaged") {
-          mirage.takeover.takeover(routes, mirage.bridgeToken);
+        if (routes.slots.length > 0 && (status.status === "unmanaged" || status.status === "missing")) {
+          applyTakeoverWithMcp(mirage);
+          sendSystemNotification("auto-takeover", "Mirage 已自动接管 Antigravity", "本地网关已在后台就绪并自动恢复 MCP 生图配置。");
         }
       } catch (err) {
         console.warn("[mirage-desktop] auto-takeover on launch skipped:", err);
@@ -349,11 +593,11 @@ if (!hasSingleInstanceLock) {
     setupIpc();
     setupTray();
 
-    let launchedHidden = false;
+    let launchedHidden = process.argv.includes("--hidden");
     try {
-      launchedHidden = Boolean(app.getLoginItemSettings().wasOpenedAsHidden);
+      launchedHidden = launchedHidden || Boolean(app.getLoginItemSettings().wasOpenedAsHidden);
     } catch {
-      launchedHidden = false;
+      // ignore
     }
     if (!launchedHidden) {
       createDeckWindow();

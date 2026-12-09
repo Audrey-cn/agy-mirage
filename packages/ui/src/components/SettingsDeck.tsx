@@ -35,7 +35,7 @@ export default function SettingsDeck({
   const [tab, setTab] = useState<SettingsTab>('engine');
   const [diffSource, setDiffSource] = useState<string>('');
   const [diffLabel, setDiffLabel] = useState<string>('');
-  const [desktopPrefs, setDesktopPrefs] = useState<DesktopPrefs>({autoLaunch: false, autoTakeoverOnLaunch: false});
+  const [desktopPrefs, setDesktopPrefs] = useState<DesktopPrefs>({autoLaunch: false, autoTakeoverOnLaunch: false, systemNotifications: true});
   const hasDesktopBridge = typeof window !== 'undefined' && Boolean(window.mirageDesktop?.getPrefs);
 
   useEffect(() => {
@@ -149,13 +149,26 @@ export default function SettingsDeck({
               <label className="sub-card" style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 12px', cursor: hasDesktopBridge ? 'pointer' : 'not-allowed', opacity: hasDesktopBridge ? 1 : 0.65}}>
                 <div>
                   <strong style={{fontSize: 12.5, display: 'block'}}>{L('启动时自动接管 Antigravity', 'Auto-Takeover on Launch')}</strong>
-                  <small className="muted">{L('网关就绪后自动接管官方直连配置（已配置槽位时生效，不覆盖外部网关）', 'Engages takeover on launch when slots exist and config is Official Direct')}</small>
+                  <small className="muted">{L('网关就绪后自动接管官方直连配置（自动回挂 MCP 生图，不覆盖外部网关）', 'Engages takeover on launch when slots exist and auto-reattaches MCP image tool')}</small>
                 </div>
                 <input
                   type="checkbox"
                   disabled={!hasDesktopBridge}
                   checked={desktopPrefs.autoTakeoverOnLaunch}
                   onChange={() => void toggleDesktopPref('autoTakeoverOnLaunch')}
+                  style={{width: 16, height: 16, accentColor: 'var(--accent)', flex: 'none'}}
+                />
+              </label>
+              <label className="sub-card" style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 12px', cursor: hasDesktopBridge ? 'pointer' : 'not-allowed', opacity: hasDesktopBridge ? 1 : 0.65}}>
+                <div>
+                  <strong style={{fontSize: 12.5, display: 'block'}}>{L('系统级事件通知', 'System OS Notifications')}</strong>
+                  <small className="muted">{L('后台托盘运行时，通过系统通知中心提醒思考抢救、生图拦截与 401/402 密钥故障（60 秒防抖不刷屏）', 'Sends OS notifications for thought rescue, image guard, and 401/402 errors (60s throttle)')}</small>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={!hasDesktopBridge}
+                  checked={desktopPrefs.systemNotifications !== false}
+                  onChange={() => void toggleDesktopPref('systemNotifications')}
                   style={{width: 16, height: 16, accentColor: 'var(--accent)', flex: 'none'}}
                 />
               </label>
