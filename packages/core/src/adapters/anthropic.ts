@@ -118,7 +118,15 @@ export function buildAnthropicRequest(
     if (config?.topK !== undefined) request.top_k = config.topK;
   }
   if (config?.stopSequences !== undefined && !flags.omitParams?.includes("stop")) request.stop_sequences = config.stopSequences;
-  const system = systemText(body);
+  let system = systemText(body);
+  if (config?.responseMimeType?.toLowerCase() === "application/json" || config?.responseSchema) {
+    const schemaHint = config.responseSchema
+      ? `\nRequired JSON Schema:\n${JSON.stringify(flags.sanitizeSchema ? sanitizeSchema(config.responseSchema, audits) : config.responseSchema)}`
+      : "";
+    const jsonRule = `Return strictly valid raw JSON only. Do NOT wrap output in markdown code fences or include any commentary.${schemaHint}`;
+    system = system ? `${system}\n\n${jsonRule}` : jsonRule;
+    audits.push({ rule: "structured_output_mapped", detail: "Injected strict JSON Schema output constraint for Anthropic" });
+  }
   let tools: Array<Record<string, unknown>> = (body.tools ?? []).flatMap(tool => tool.functionDeclarations ?? []).map(tool => {
     const schema = tool.parameters ?? { type: "object", properties: {} };
     return { name: tool.name, description: tool.description, input_schema: flags.sanitizeSchema ? sanitizeSchema(schema, audits) : schema };

@@ -229,6 +229,8 @@ export interface GenAIGenerationConfig {
   topK?: number;
   stopSequences?: string[];
   responseModalities?: string[];
+  responseMimeType?: string;
+  responseSchema?: Record<string, unknown>;
   thinkingConfig?: {
     thinkingBudget?: number;
     thinkingLevel?: string;
@@ -319,7 +321,8 @@ export interface SanitizerAuditEvent {
     | "image_sidecar_unconfigured"
     | "attachment_downgraded"
     | "pdf_document_mapped"
-    | "tool_config_mapped";
+    | "tool_config_mapped"
+    | "structured_output_mapped";
   detail: string;
   count?: number;
 }

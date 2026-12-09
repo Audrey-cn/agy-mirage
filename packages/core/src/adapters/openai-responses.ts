@@ -108,6 +108,17 @@ export function buildOpenAIResponsesRequest(
     request.reasoning = { effort: mapped };
     audits.push({ rule: "thinking_effort_mapped", detail: "Mapped OpenAI Responses effort to " + mapped });
   }
+  const gen = body.generationConfig;
+  if (gen?.responseMimeType?.toLowerCase() === "application/json" || gen?.responseSchema) {
+    if (gen.responseSchema) {
+      const cleanSchema = flags.sanitizeSchema ? sanitizeSchema(gen.responseSchema, audits) : gen.responseSchema;
+      request.text = { format: { type: "json_schema", name: "mirage_response", schema: cleanSchema } };
+      audits.push({ rule: "structured_output_mapped", detail: "Mapped responseSchema -> OpenAI Responses text.format: json_schema" });
+    } else {
+      request.text = { format: { type: "json_object" } };
+      audits.push({ rule: "structured_output_mapped", detail: "Mapped responseMimeType -> OpenAI Responses text.format: json_object" });
+    }
+  }
   return request;
 }
 

@@ -149,6 +149,35 @@ export function buildOpenAIRequest(
     request.reasoning_effort = mapEffortToOpenAI(effort);
     audits.push({ rule: "thinking_effort_mapped", detail: "Mapped OpenAI effort to " + request.reasoning_effort });
   }
+  const wantsJson = generation?.responseMimeType?.toLowerCase() === "application/json" || Boolean(generation?.responseSchema);
+  if (wantsJson) {
+    const ensureJsonWord = (schemaNote?: string) => {
+      const hasJsonWord = messages.some(m => typeof m.content === "string" && /\bjson\b/i.test(m.content));
+      if (!hasJsonWord || schemaNote) {
+        const note = schemaNote
+          ? `Respond with valid raw JSON only (no markdown fences) matching this JSON Schema:\n${schemaNote}`
+          : "Respond with valid raw JSON only (no markdown fences).";
+        if (messages[0]?.role === "system" && typeof messages[0].content === "string") {
+          messages[0].content = messages[0].content + "\n\n" + note;
+        } else {
+          messages.unshift({ role: "system", content: note });
+        }
+      }
+    };
+    if (generation?.responseSchema) {
+      const cleanSchema = flags.sanitizeSchema ? sanitizeSchema(generation.responseSchema, audits) : generation.responseSchema;
+      request.response_format = {
+        type: "json_schema",
+        json_schema: { name: "mirage_response", schema: cleanSchema },
+      };
+      ensureJsonWord();
+      audits.push({ rule: "structured_output_mapped", detail: "Mapped responseSchema -> OpenAI response_format: json_schema" });
+    } else {
+      request.response_format = { type: "json_object" };
+      ensureJsonWord();
+      audits.push({ rule: "structured_output_mapped", detail: "Mapped responseMimeType -> OpenAI response_format: json_object" });
+    }
+  }
   if (isStream && opts.includeStreamOptions !== false) request.stream_options = { include_usage: true };
   return request;
 }
@@ -228,13 +257,31 @@ export async function executeOpenAI(ctx: AdapterContext): Promise<AdapterResult>
   headers.set("authorization", "Bearer " + ctx.upstream.apiKey);
   const url = endpoint(ctx.upstream.baseUrl, "/chat/completions", "v1");
   let response = await post(ctx, url, headers, request);
-  if (response.status === 400 && request.stream_options && ctx.upstream.sanitizer.adaptiveStreamOptions) {
+  if (response.status === 400 && (request.stream_options || request.response_format)) {
     const error = await response.text();
-    if (!/stream_options|include_usage/i.test(error)) {
+    let retried = false;
+    if (request.stream_options && ctx.upstream.sanitizer.adaptiveStreamOptions && /stream_options|include_usage/i.test(error)) {
+      delete request.stream_options;
+      ctx.audits.push({ rule: "stream_options_downgraded", detail: "Retried without stream_options" });
+      retried = true;
+    }
+    const rf = request.response_format as { type?: string; json_schema?: { schema?: unknown } } | undefined;
+    if (rf?.type === "json_schema" && /response_format|json_schema/i.test(error)) {
+      const schemaText = JSON.stringify(rf.json_schema?.schema ?? {});
+      request.response_format = { type: "json_object" };
+      const msgs = request.messages as Array<{ role: string; content: string | unknown }>;
+      const note = `Output strictly valid raw JSON matching this schema (no markdown fences):\n${schemaText}`;
+      if (msgs[0]?.role === "system" && typeof msgs[0].content === "string") {
+        msgs[0].content = msgs[0].content + "\n\n" + note;
+      } else {
+        msgs.unshift({ role: "system", content: note });
+      }
+      ctx.audits.push({ rule: "structured_output_mapped", detail: "Downgraded json_schema -> json_object + schema prompt on HTTP 400" });
+      retried = true;
+    }
+    if (!retried) {
       throw new UpstreamError(400, "Upstream returned HTTP 400", undefined, isContextOverflowText(error));
     }
-    delete request.stream_options;
-    ctx.audits.push({ rule: "stream_options_downgraded", detail: "Retried without stream_options" });
     response = await post(ctx, url, headers, request);
   }
   await requireOk(response);

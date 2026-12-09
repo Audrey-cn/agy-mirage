@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "vitest";
 import {
   buildAnthropicRequest,
   buildOpenAIRequest,
   buildOpenAIResponsesRequest,
+  createMirageServer,
   DEFAULT_SANITIZER_FLAGS,
   type GenAIRequestBody,
   type SanitizerAuditEvent,
@@ -118,5 +123,106 @@ describe("Protocol Completion #1: toolConfig bidirectional mapping", () => {
     assert.deepEqual(fromAnth.body.toolConfig, {
       functionCallingConfig: { mode: "ANY" },
     });
+  });
+});
+
+describe("Protocol Completion #2: responseMimeType & responseSchema structured JSON output", () => {
+  const schema = {
+    type: "OBJECT",
+    properties: { title: { type: "STRING" }, score: { type: "INTEGER" } },
+    required: ["title", "score"],
+  };
+
+  it("maps responseSchema & responseMimeType to OpenAI Chat, OpenAI Responses & Anthropic", () => {
+    const body: GenAIRequestBody = {
+      contents: [{ role: "user", parts: [{ text: "Rate this movie" }] }],
+      generationConfig: { responseMimeType: "application/json", responseSchema: schema },
+    };
+
+    const oaiAudits: SanitizerAuditEvent[] = [];
+    const oai = buildOpenAIRequest("gpt-4o", body, false, baseUpstream, {}, oaiAudits) as {
+      response_format?: { type: string; json_schema?: { name: string; schema: { type: string } } };
+      messages: Array<{ role: string; content: string }>;
+    };
+    assert.equal(oai.response_format?.type, "json_schema");
+    assert.equal(oai.response_format?.json_schema?.schema.type, "object");
+    assert.ok(oai.messages.some(m => /\bjson\b/i.test(m.content)));
+    assert.ok(oaiAudits.some(a => a.rule === "structured_output_mapped"));
+
+    const resp = buildOpenAIResponsesRequest("gpt-5", body, false, { ...baseUpstream, protocol: "openai-responses" }, {}, []) as {
+      text?: { format?: { type: string; name?: string } };
+    };
+    assert.equal(resp.text?.format?.type, "json_schema");
+
+    const anth = buildAnthropicRequest("claude-sonnet-4-5", body, false, { ...baseUpstream, protocol: "anthropic" }, {}, []) as {
+      system?: string | Array<{ text: string }>;
+    };
+    const sysStr = typeof anth.system === "string" ? anth.system : (anth.system ?? []).map(s => s.text).join("\n");
+    assert.ok(sysStr.includes("strictly valid raw JSON"));
+    assert.ok(sysStr.includes("\"title\""));
+  });
+
+  it("auto-downgrades json_schema -> json_object + schema prompt on upstream HTTP 400", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mirage-json-downgrade-"));
+    const agyConfig = join(dir, "agy.json");
+    writeFileSync(agyConfig, JSON.stringify({ gateway: { enabled: false } }));
+
+    let seenTypes: string[] = [];
+    const mock = createServer((req, res) => {
+      let body = "";
+      req.on("data", c => { body += c; });
+      req.on("end", () => {
+        const parsed = JSON.parse(body || "{}") as { response_format?: { type?: string } };
+        seenTypes.push(parsed.response_format?.type ?? "none");
+        if (parsed.response_format?.type === "json_schema") {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "response_format type json_schema is not supported" } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          choices: [{ index: 0, message: { role: "assistant", content: "{\"title\":\"Inception\",\"score\":10}" }, finish_reason: "stop" }],
+        }));
+      });
+    });
+    await new Promise<void>(r => mock.listen(0, "127.0.0.1", r));
+    const mockPort = (mock.address() as { port: number }).port;
+    const mirage = createMirageServer({ port: 0, dataDir: dir, configPath: agyConfig, adminToken: "t" });
+
+    try {
+      await mirage.start();
+      mirage.store.setUpstreams({
+        version: 1,
+        upstreams: [{
+          id: "u1", name: "Compat", protocol: "openai",
+          baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "sk-1",
+          enabled: true, sanitizer: { ...DEFAULT_SANITIZER_FLAGS },
+        }],
+      });
+      mirage.store.setRoutes({
+        version: 1, defaultSlotId: "s1",
+        slots: [{ slotId: "s1", displayName: "S1", maxTokens: 65536, maxOutputTokens: 4096, supportsImages: false, targets: [{ upstreamId: "u1", model: "m1" }] }],
+      });
+
+      const res = await fetch(`http://127.0.0.1:${mirage.port}/v1beta/models/s1:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "Rate Inception" }] }],
+          generationConfig: { responseMimeType: "application/json", responseSchema: schema },
+        }),
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(seenTypes, ["json_schema", "json_object"]);
+      const out = await res.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+      const parsed = JSON.parse(out.candidates?.[0]?.content?.parts?.[0]?.text || "{}") as { title: string; score: number };
+      assert.equal(parsed.title, "Inception");
+      assert.equal(parsed.score, 10);
+    } finally {
+      await mirage.stop();
+      mock.closeAllConnections();
+      mock.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
