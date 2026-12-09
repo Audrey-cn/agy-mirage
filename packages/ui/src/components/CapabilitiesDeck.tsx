@@ -45,7 +45,7 @@ interface Props {
   onGoUpstreams: () => void;
 }
 
-type SectionKey = 'search' | 'image' | 'guard' | 'network' | 'attachments';
+type SectionKey = 'search' | 'image' | 'guard' | 'network' | 'fast' | 'attachments';
 
 function searchQualityInfo(provider: string, zh: boolean): {
   label: string;
@@ -110,6 +110,9 @@ export default function CapabilitiesDeck({
   const [imageMode, setImageMode] = useState(state?.image.mode ?? 'auto');
   const [imageUpstreamId, setImageUpstreamId] = useState(state?.image.upstreamId ?? '');
   const [imageModel, setImageModel] = useState(state?.image.model ?? '');
+  const [fastMode, setFastMode] = useState(state?.fast?.mode ?? 'off');
+  const [fastUpstreamId, setFastUpstreamId] = useState(state?.fast?.upstreamId ?? '');
+  const [fastModel, setFastModel] = useState(state?.fast?.model ?? '');
 
   const [saving, setSaving] = useState(false);
 
@@ -140,6 +143,9 @@ export default function CapabilitiesDeck({
     setImageMode(state.image.mode);
     setImageUpstreamId(state.image.upstreamId ?? '');
     setImageModel(state.image.model ?? '');
+    setFastMode(state.fast?.mode ?? 'off');
+    setFastUpstreamId(state.fast?.upstreamId ?? '');
+    setFastModel(state.fast?.model ?? '');
   }, [state]);
 
   useEffect(() => {
@@ -179,6 +185,11 @@ export default function CapabilitiesDeck({
           mode: imageMode,
           upstreamId: imageMode === 'custom' ? imageUpstreamId : undefined,
           model: imageModel || undefined,
+        },
+        fast: {
+          mode: fastMode,
+          upstreamId: fastMode === 'custom' ? fastUpstreamId : undefined,
+          model: fastModel || undefined,
         },
       });
     } finally {
@@ -758,7 +769,59 @@ export default function CapabilitiesDeck({
         )}
       </section>
 
-      {/* ── 5. Multimodal Attachments & Verified Model Capabilities ── */}
+      {/* ── 5. Fast-Tier Lightweight Background Task Routing ── */}
+      <section className="cap-accordion">
+        <div className="cap-accordion-head" onClick={() => toggle('fast')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('fast'); }}>
+          <div className="cap-icon-box"><Zap size={16} /></div>
+          <div className="cap-head-text">
+            <strong>{zh ? '轻量后台任务快速通道（Fast Tier）' : 'Fast-Tier Background Task Routing'}</strong>
+            <small>{zh ? '起对话标题、/compact 压缩等无工具轻量任务自动走廉价高速模型，绝不误伤正常写代码' : 'Offloads title generation & compaction to a fast cheap model without touching coding turns'}</small>
+          </div>
+          <span className={'mini-tag ' + (eff?.fast?.ready ? 'green' : '')}>
+            {eff?.fast?.ready ? eff.fast.activeLabel : (zh ? '未启用（跟随主脑）' : 'Off (Uses Primary)')}
+          </span>
+          <ChevronDown size={15} className={'cap-chevron' + (openKey === 'fast' ? ' open' : '')} />
+        </div>
+
+        {openKey === 'fast' && (
+          <div className="cap-accordion-body">
+            <div className="form-grid">
+              <label className={fastMode === 'custom' ? '' : 'full'}>
+                {zh ? '快速通道策略' : 'Fast Tier Mode'}
+                <select value={fastMode} onChange={e => setFastMode(e.target.value)}>
+                  <option value="off">{zh ? '关闭（所有请求均走主槽位）' : 'Off (All requests use primary)'}</option>
+                  <option value="custom">{zh ? '开启：指定高速廉价通道（出错自动回退主脑）' : 'Enabled: Custom fast provider (auto-fallback)'}</option>
+                </select>
+              </label>
+              {fastMode === 'custom' && (
+                <>
+                  <label>
+                    {zh ? '快速通道供应商' : 'Fast Provider'}
+                    <select value={fastUpstreamId} onChange={e => setFastUpstreamId(e.target.value)}>
+                      <option value="">{zh ? '请选择已启用的供应商' : 'Select provider'}</option>
+                      {enabledUpstreams.map(u => <option key={u.id} value={u.id}>{u.name} ({u.protocol})</option>)}
+                    </select>
+                  </label>
+                  <label className="full">
+                    {zh ? '快速模型 ID（留空则使用该供应商默认模型）' : 'Fast Model ID (optional)'}
+                    <input placeholder="mimo-v2.6-pro / deepseek-chat / gemini-2.5-flash" value={fastModel} onChange={e => setFastModel(e.target.value)} />
+                  </label>
+                </>
+              )}
+            </div>
+            <div className="cap-footer-bar">
+              <span className="muted" style={{ fontSize: 11.5 }}>
+                {zh ? '安全守则：仅对「无工具调用 + 无图片 + 命中标题/压缩/flash-lite 特征」的请求分流，编码与 Agent 任务 100% 保持走主脑。' : 'Strictly skips turns with tools or images so coding turns always stay on primary.'}
+              </span>
+              <button type="button" className="primary-button" disabled={saving} onClick={() => void handleSaveSidecars()}>
+                {saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存快速通道' : 'Save Fast Tier')}
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ── 6. Multimodal Attachments & Verified Model Capabilities ── */}
       <section className="cap-accordion">
         <div className="cap-accordion-head" onClick={() => toggle('attachments')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('attachments'); }}>
           <div className="cap-icon-box"><IconAttachments size={17} /></div>

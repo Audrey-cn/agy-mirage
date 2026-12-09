@@ -11,6 +11,7 @@ import {
   buildUrlContextBody,
   createMirageServer,
   DEFAULT_SANITIZER_FLAGS,
+  detectFastTierTask,
   extractUrlsFromLatestUserTurn,
   foldHistoricalToolOutputs,
   htmlToCleanText,
@@ -333,5 +334,127 @@ describe("Protocol Completion #5: Historical oversized tool output smart folding
     assert.ok(oldResp.includes("Mirage folded"));
     assert.equal(latestResp, hugeLatest, "Latest turn tool output must remain 100% untouched");
     assert.ok(audits.some(a => a.rule === "history_tool_output_folded" && a.count === 1));
+  });
+});
+
+describe("Protocol Completion #6: Fast-Tier lightweight background task routing", () => {
+  it("matches title/compaction/alias tasks while NEVER matching turns with tools or coding prompts", () => {
+    // 1. Title generation -> match
+    assert.equal(
+      detectFastTierTask("primary", {
+        contents: [{ role: "user", parts: [{ text: "Generate a concise conversation title for this chat." }] }],
+        generationConfig: { maxOutputTokens: 64 },
+      }, true)?.reason,
+      "background_task",
+    );
+
+    // 2. Compaction -> match
+    assert.equal(
+      detectFastTierTask("primary", {
+        contents: [{ role: "user", parts: [{ text: "Please compact this conversation into a summary." }] }],
+      }, true)?.reason,
+      "compaction",
+    );
+
+    // 3. Unknown flash-lite alias -> match
+    assert.equal(
+      detectFastTierTask("gemini-flash-lite", {
+        contents: [{ role: "user", parts: [{ text: "Hello" }] }],
+      }, false)?.reason,
+      "alias",
+    );
+
+    // 4. Real coding turn with tools -> MUST NOT match
+    assert.equal(
+      detectFastTierTask("primary", {
+        contents: [{ role: "user", parts: [{ text: "Generate a concise conversation title and write it to README.md" }] }],
+        tools: sampleTools,
+      }, true),
+      undefined,
+    );
+  });
+
+  it("routes lightweight background requests to configured Fast Tier and keeps tool turns on primary", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mirage-fast-tier-"));
+    const agyConfig = join(dir, "agy.json");
+    writeFileSync(agyConfig, JSON.stringify({ gateway: { enabled: false } }));
+
+    const hits: string[] = [];
+    const mock = createServer((req, res) => {
+      let body = "";
+      req.on("data", c => { body += c; });
+      req.on("end", () => {
+        const parsed = JSON.parse(body || "{}") as { model?: string };
+        hits.push(parsed.model ?? "unknown");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          choices: [{ index: 0, message: { role: "assistant", content: `FROM_${parsed.model}` }, finish_reason: "stop" }],
+        }));
+      });
+    });
+    await new Promise<void>(r => mock.listen(0, "127.0.0.1", r));
+    const mockPort = (mock.address() as { port: number }).port;
+    const mirage = createMirageServer({ port: 0, dataDir: dir, configPath: agyConfig, adminToken: "tok" });
+
+    try {
+      await mirage.start();
+      const base = `http://127.0.0.1:${mirage.port}`;
+      const H = { Authorization: "Bearer tok", "Content-Type": "application/json" };
+
+      mirage.store.setUpstreams({
+        version: 1,
+        upstreams: [
+          {
+            id: "u-pro", name: "Heavy Primary", protocol: "openai",
+            baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "sk-pro",
+            enabled: true, sanitizer: { ...DEFAULT_SANITIZER_FLAGS },
+          },
+          {
+            id: "u-fast", name: "Fast Cheap", protocol: "openai",
+            baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "sk-fast",
+            defaultModel: "fast-mini",
+            enabled: true, sanitizer: { ...DEFAULT_SANITIZER_FLAGS },
+          },
+        ],
+      });
+      mirage.store.setRoutes({
+        version: 1, defaultSlotId: "primary",
+        slots: [{
+          slotId: "primary", displayName: "Primary", maxTokens: 65536, maxOutputTokens: 4096,
+          supportsImages: false, targets: [{ upstreamId: "u-pro", model: "heavy-pro" }],
+        }],
+      });
+
+      await fetch(`${base}/admin/capability-sidecars`, {
+        method: "PUT", headers: H,
+        body: JSON.stringify({ version: 1, fast: { mode: "custom", upstreamId: "u-fast", model: "fast-mini" } }),
+      });
+
+      // Background title request -> routes to fast-mini
+      const r1 = await fetch(`${base}/v1beta/models/primary:generateContent`, {
+        method: "POST", headers: H,
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "Generate a short conversation title." }] }],
+          generationConfig: { maxOutputTokens: 32 },
+        }),
+      }).then(r => r.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+      assert.equal(r1.candidates?.[0]?.content?.parts?.[0]?.text, "FROM_fast-mini");
+
+      // Coding request with tools -> stays on heavy-pro
+      const r2 = await fetch(`${base}/v1beta/models/primary:generateContent`, {
+        method: "POST", headers: H,
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "Refactor auth.ts" }] }],
+          tools: sampleTools,
+        }),
+      }).then(r => r.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+      assert.equal(r2.candidates?.[0]?.content?.parts?.[0]?.text, "FROM_heavy-pro");
+      assert.deepEqual(hits, ["fast-mini", "heavy-pro"]);
+    } finally {
+      await mirage.stop();
+      mock.closeAllConnections();
+      mock.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -5,6 +5,7 @@ import type { UpstreamProfile } from "../types.js";
 
 export type WebSearchMode = "auto" | "gemini" | "tavily" | "bocha" | "brave" | "searxng" | "bing-rss" | "off";
 export type ImageSidecarMode = "auto" | "custom" | "off";
+export type FastTierMode = "off" | "custom";
 
 export interface CapabilitySidecarsConfig {
   version: 1;
@@ -20,6 +21,11 @@ export interface CapabilitySidecarsConfig {
   };
   image: {
     mode: ImageSidecarMode;
+    upstreamId?: string;
+    model?: string;
+  };
+  fast?: {
+    mode: FastTierMode;
     upstreamId?: string;
     model?: string;
   };
@@ -42,6 +48,13 @@ export interface EffectiveCapabilityStatus {
   };
   image: {
     mode: ImageSidecarMode;
+    ready: boolean;
+    activeLabel: string;
+    resolvedUpstreamName?: string;
+    resolvedModel?: string;
+  };
+  fast: {
+    mode: FastTierMode;
     ready: boolean;
     activeLabel: string;
     resolvedUpstreamName?: string;
@@ -73,6 +86,11 @@ export interface MaskedCapabilitySidecarsConfig {
     upstreamId?: string;
     model?: string;
   };
+  fast: {
+    mode: FastTierMode;
+    upstreamId?: string;
+    model?: string;
+  };
   effective: EffectiveCapabilityStatus;
 }
 
@@ -81,11 +99,13 @@ const VALID_SEARCH_MODES = new Set<WebSearchMode>([
   "auto", "gemini", "tavily", "bocha", "brave", "searxng", "bing-rss", "off",
 ]);
 const VALID_IMAGE_MODES = new Set<ImageSidecarMode>(["auto", "custom", "off"]);
+const VALID_FAST_MODES = new Set<FastTierMode>(["off", "custom"]);
 
 export const DEFAULT_CAPABILITY_SIDECARS: CapabilitySidecarsConfig = {
   version: 1,
   search: { mode: "auto", maxResults: 5 },
   image: { mode: "auto" },
+  fast: { mode: "off" },
 };
 
 function cleanStr(v: unknown): string | undefined {
@@ -261,6 +281,21 @@ export class CapabilitySidecarStore {
         resolvedUpstreamName: imgUpstream?.name,
         resolvedModel,
       },
+      fast: (() => {
+        const fm = this.config.fast?.mode ?? "off";
+        const fu = fm === "custom" && this.config.fast?.upstreamId
+          ? enabled.find(u => u.id === this.config.fast?.upstreamId)
+          : undefined;
+        const fModel = fu ? (this.config.fast?.model || fu.defaultModel || fu.enabledModels?.[0]) : undefined;
+        const ready = fm === "custom" && Boolean(fu && fModel);
+        return {
+          mode: fm,
+          ready,
+          activeLabel: ready ? `已启用 (${fu!.name} · ${fModel})` : "未启用（跟随主脑）",
+          resolvedUpstreamName: fu?.name,
+          resolvedModel: fModel,
+        };
+      })(),
       attachments: {
         anthropicPdfNative: true,
         openaiNonImageSafeDowngrade: true,
@@ -286,6 +321,7 @@ export class CapabilitySidecarStore {
         maxResults: s.maxResults ?? 5,
       },
       image: { ...this.config.image },
+      fast: { mode: this.config.fast?.mode ?? "off", upstreamId: this.config.fast?.upstreamId, model: this.config.fast?.model },
       effective: this.getEffectiveStatus(upstreams),
     };
   }
@@ -301,6 +337,7 @@ export class CapabilitySidecarStore {
     const obj = object(raw);
     const searchRaw = obj.search !== undefined ? object(obj.search) : {};
     const imageRaw = obj.image !== undefined ? object(obj.image) : {};
+    const fastRaw = obj.fast !== undefined ? object(obj.fast) : {};
 
     const searchMode = typeof searchRaw.mode === "string" && VALID_SEARCH_MODES.has(searchRaw.mode as WebSearchMode)
       ? (searchRaw.mode as WebSearchMode)
@@ -308,6 +345,9 @@ export class CapabilitySidecarStore {
     const imageMode = typeof imageRaw.mode === "string" && VALID_IMAGE_MODES.has(imageRaw.mode as ImageSidecarMode)
       ? (imageRaw.mode as ImageSidecarMode)
       : prev.image.mode;
+    const fastMode = typeof fastRaw.mode === "string" && VALID_FAST_MODES.has(fastRaw.mode as FastTierMode)
+      ? (fastRaw.mode as FastTierMode)
+      : (prev.fast?.mode ?? "off");
 
     const resolveSecret = (incoming: unknown, old?: string): string | undefined => {
       if (incoming === undefined) return old;
@@ -348,6 +388,11 @@ export class CapabilitySidecarStore {
         mode: imageMode,
         upstreamId: imageRaw.upstreamId === undefined ? prev.image.upstreamId : cleanStr(imageRaw.upstreamId),
         model: imageRaw.model === undefined ? prev.image.model : cleanStr(imageRaw.model),
+      },
+      fast: {
+        mode: fastMode,
+        upstreamId: fastRaw.upstreamId === undefined ? prev.fast?.upstreamId : cleanStr(fastRaw.upstreamId),
+        model: fastRaw.model === undefined ? prev.fast?.model : cleanStr(fastRaw.model),
       },
     };
   }

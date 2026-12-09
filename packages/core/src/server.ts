@@ -8,6 +8,7 @@ import {
 } from "./adapters/inbound.js";
 import { CapabilitySidecarStore } from "./capabilities/sidecars-store.js";
 import { executeImageSidecar, isImageGenerationRequest } from "./capabilities/image-sidecar.js";
+import { detectFastTierTask, resolveFastTierTarget } from "./capabilities/fast-tier.js";
 import {
   buildGroundedRequestBody, buildGroundingMetadata, extractSearchQuery,
   hasWebSearchTool, resolveGeminiSearchUpstream, runExternalSearchCascade,
@@ -430,6 +431,22 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           }
         } else {
           plan.transformedBody = stripUrlContextTool(plan.transformedBody);
+        }
+      }
+
+      // ── Capability Sidecar 2c: Fast-Tier Lightweight Background Task Routing ──
+      if (!stateless && !ctx.countTokens) {
+        const fastTarget = resolveFastTierTarget(sidecarCfg, store.getUpstreams().upstreams);
+        if (fastTarget) {
+          const isKnownSlot = Boolean(slot);
+          const match = detectFastTierTask(model || slotId, plan.transformedBody, isKnownSlot);
+          if (match && (plan.targets[0]?.upstream.id !== fastTarget.upstream.id || plan.targets[0]?.model !== fastTarget.model)) {
+            plan.targets = [fastTarget, ...plan.targets];
+            ctx.audits.push({
+              rule: "fast_tier_routed",
+              detail: `${match.detail} -> routed to Fast Tier ${fastTarget.upstream.name} (${fastTarget.model})`,
+            });
+          }
         }
       }
 

@@ -326,7 +326,8 @@ export interface SanitizerAuditEvent {
     | "tool_config_mapped"
     | "structured_output_mapped"
     | "url_context_fetched"
-    | "history_tool_output_folded";
+    | "history_tool_output_folded"
+    | "fast_tier_routed";
   detail: string;
   count?: number;
 }
