@@ -48,7 +48,7 @@ it("previews, takes over atomically with 0600, preserves settings and expands va
   expect(readFileSync(configPath, "utf8")).toBe(raw);
   const status = manager.takeover(routes, "fixture-token");
   expect(status).toMatchObject({ status: "bridged", currentGatewayUrl: bridgeUrl });
-  expect(statSync(configPath).mode & 0o777).toBe(0o600);
+  if (process.platform !== "win32") expect(statSync(configPath).mode & 0o777).toBe(0o600);
   const current = JSON.parse(readFileSync(configPath, "utf8"));
   expect(current).toMatchObject({
     plugins: original.plugins, sidecars: original.sidecars, userSettings: original.userSettings,
@@ -61,7 +61,7 @@ it("previews, takes over atomically with 0600, preserves settings and expands va
   expect(status.backups).toHaveLength(2);
   for (const backup of status.backups) {
     expect(backup.sha256).toBe(createHash("sha256").update(raw).digest("hex"));
-    expect(statSync(backup.path).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(backup.path).mode & 0o777).toBe(0o600);
   }
   expect(readFileSync(ccSwitchLiveStatePath, "utf8")).toBe(live);
 });
@@ -86,7 +86,7 @@ it("detects external drift and restores the preserved baseline, a timestamped ba
   expect(manager.restore("official").status).toBe("unmanaged");
   const { gateway: _gateway, models: _models, ...official } = original;
   expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual(official);
-  expect(statSync(configPath).mode & 0o777).toBe(0o600);
+  if (process.platform !== "win32") expect(statSync(configPath).mode & 0o777).toBe(0o600);
 });
 
 it("can take over an isolated missing config and blocks malformed existing JSON", () => {

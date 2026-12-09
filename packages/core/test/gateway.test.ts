@@ -280,8 +280,10 @@ describe("Mirage gateway", () => {
     });
     expect((await fetch(url + "/admin/routes")).status).toBe(401);
     expect((await admin("routes", "PUT", routes("secondary"))).status).toBe(200);
-    expect(statSync(join(dataDir, "routes.json")).mode & 0o777).toBe(0o600);
-    expect(statSync(join(dataDir, "upstreams.json")).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(statSync(join(dataDir, "routes.json")).mode & 0o777).toBe(0o600);
+      expect(statSync(join(dataDir, "upstreams.json")).mode & 0o777).toBe(0o600);
+    }
     expect(parts(await frames(await generate(multimodal)))).toMatchObject([{ text: "secondary" }]);
     expect(primaryRequests).toBe(1);
     const models = await (await fetch(url + "/v1beta/models")).json();

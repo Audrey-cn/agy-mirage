@@ -7,6 +7,7 @@ out/
 build/
 target/
 .vite/
+*.tsbuildinfo
 
 # Local Runtime & Secrets (NEVER commit configs or keys)
 .env
