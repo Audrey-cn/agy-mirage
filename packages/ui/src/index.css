@@ -687,59 +687,30 @@ select::picker-icon{display:none!important}
 .main-view-stage{animation:mirage-backdrop-in .16s ease-out}
 .view-heading h2{font-size:19px;font-weight:680;letter-spacing:-.025em}
 
-[data-tooltip]::before{display:none}
-[data-tooltip]::after{
+/* All [data-tooltip] rendering is handled by GlobalTooltip.tsx via document.body Portal */
+[data-tooltip]::before,[data-tooltip]::after{display:none!important;content:none!important}
+.mirage-portal-tooltip{
+  position:fixed;
+  z-index:9999;
+  pointer-events:none;
+  width:max-content;
+  max-width:280px;
   padding:6px 10px;
   border-radius:8px;
-  background:rgba(17,19,24,.92);
+  background:rgba(17,19,24,.94);
   color:#F8FAFC;
   border:1px solid rgba(255,255,255,.12);
   backdrop-filter:blur(12px);
   -webkit-backdrop-filter:blur(12px);
-  box-shadow:0 8px 24px -6px rgba(0,0,0,.32);
+  box-shadow:0 8px 24px -6px rgba(0,0,0,.34);
   font-size:11.5px;
   font-weight:500;
-  max-width:260px;
-  white-space:normal;
   line-height:1.45;
-  text-align:left;
-  z-index:90;
-  transition:opacity .14s ease,transform .14s var(--spring);
+  white-space:normal;
+  word-break:break-word;
+  transition:opacity .1s ease;
 }
-:root[data-theme=dark] [data-tooltip]::after{background:rgba(30,35,48,.96);border-color:rgba(255,255,255,.16)}
-/* Edge-avoidance: topbar tooltips always drop BELOW & align right so they never clip at top/right viewport edge */
-.morph-topbar [data-tooltip]::after,
-[data-tooltip-pos=bottom]::after{
-  bottom:auto!important;
-  top:calc(100% + 8px)!important;
-  left:auto!important;
-  right:0!important;
-  transform:translateY(-4px)!important;
-  width:max-content;
-}
-.morph-topbar [data-tooltip]:hover::after,
-.morph-topbar [data-tooltip]:focus-visible::after,
-[data-tooltip-pos=bottom]:hover::after,
-[data-tooltip-pos=bottom]:focus-visible::after{
-  transform:translateY(0)!important;
-}
-/* Edge-avoidance: right-side action buttons align tooltip to right edge */
-.icon-actions [data-tooltip]::after,
-.provider-health-col [data-tooltip]::after,
-.view-heading .actions [data-tooltip]::after{
-  left:auto!important;
-  right:0!important;
-  transform:translateY(4px)!important;
-  width:max-content;
-}
-.icon-actions [data-tooltip]:hover::after,
-.icon-actions [data-tooltip]:focus-visible::after,
-.provider-health-col [data-tooltip]:hover::after,
-.provider-health-col [data-tooltip]:focus-visible::after,
-.view-heading .actions [data-tooltip]:hover::after,
-.view-heading .actions [data-tooltip]:focus-visible::after{
-  transform:translateY(0)!important;
-}
+:root[data-theme=dark] .mirage-portal-tooltip{background:rgba(30,35,48,.97);border-color:rgba(255,255,255,.18)}
 
 .toast{
   border-radius:11px;
