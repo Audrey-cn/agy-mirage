@@ -3,6 +3,7 @@ import {
   buildThoughtContinuationBody,
   extractThoughtOnlyOverflow,
   parseModelEffort,
+  resolveBuiltInGuardProfile,
   resolveThinkingEffort,
   ThinkingRunawayGuard,
 } from "../sanitizer/index.js";
@@ -357,8 +358,9 @@ export async function executeWithFailover(
         const timeoutError = new UpstreamError(504, "Upstream first-chunk timeout");
         const idleTimeoutError = new UpstreamError(504, "Upstream stream stalled (idle watchdog)");
         let abortReason: UpstreamError | undefined;
+        const builtInGuard = resolveBuiltInGuardProfile(activeTarget.model, activeTarget.upstream.baseUrl);
         let idleTimer: ReturnType<typeof setTimeout> | undefined;
-        const idleMs = activeTarget.upstream.streamIdleTimeoutMs ?? 60_000;
+        const idleMs = activeTarget.upstream.streamIdleTimeoutMs ?? builtInGuard.streamIdleTimeoutMs;
         const resetIdleTimer = () => {
           if (!ctx.isStream || idleMs <= 0) return;
           if (idleTimer) clearTimeout(idleTimer);
@@ -372,7 +374,7 @@ export async function executeWithFailover(
           controller.abort(timeoutError);
         }, activeTarget.upstream.ttfbTimeoutMs ?? 30_000);
         const signal = AbortSignal.any([ctx.signal, controller.signal]);
-        const maxThoughtChars = activeTarget.upstream.maxThoughtChars ?? 28_000;
+        const maxThoughtChars = activeTarget.upstream.maxThoughtChars ?? builtInGuard.maxThoughtChars;
         const thoughtGuard = (!options.countTokens && maxThoughtChars > 0)
           ? new ThinkingRunawayGuard({ maxThoughtChars })
           : undefined;

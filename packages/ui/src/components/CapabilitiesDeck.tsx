@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowRight,
   Brain,
@@ -172,18 +173,21 @@ export default function CapabilitiesDeck({
     }
   };
 
-  const handleSaveGuards = async (upstreamId: string, override?: { maxThoughtChars: number; streamIdleTimeoutSec: number }) => {
+  const handleSaveGuards = async (upstreamId: string, override?: { maxThoughtChars?: number; streamIdleTimeoutSec?: number }) => {
     const d = override ?? guardDrafts[upstreamId];
     if (!d) return;
-    const next = upstreams.map(u =>
-      u.id === upstreamId
-        ? {
-            ...u,
-            maxThoughtChars: Math.max(0, Math.round(d.maxThoughtChars)),
-            streamIdleTimeoutMs: Math.max(0, Math.round(d.streamIdleTimeoutSec * 1000)),
-          }
-        : u,
-    );
+    const next = upstreams.map(u => {
+      if (u.id !== upstreamId) return u;
+      if (d.maxThoughtChars === undefined && d.streamIdleTimeoutSec === undefined) {
+        const { maxThoughtChars: _m, streamIdleTimeoutMs: _s, ...rest } = u;
+        return rest;
+      }
+      return {
+        ...u,
+        ...(d.maxThoughtChars !== undefined ? { maxThoughtChars: Math.max(0, Math.round(d.maxThoughtChars)) } : {}),
+        ...(d.streamIdleTimeoutSec !== undefined ? { streamIdleTimeoutMs: Math.max(0, Math.round(d.streamIdleTimeoutSec * 1000)) } : {}),
+      };
+    });
     await onSaveUpstreams(next);
   };
 
@@ -412,92 +416,136 @@ export default function CapabilitiesDeck({
 
         {openKey === 'guard' && (
           <div className="cap-accordion-body">
-            <div className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
-              {zh
-                ? '不知道填多少？直接点右侧预设档位即可（推荐：DeepSeek/Claude 选「标准推荐」，MiniMax/豆包选「严格防空转」）。填 0 表示关闭该项拦截。'
-                : 'Pick a preset below (Standard for DeepSeek/Claude, Strict for MiniMax/Doubao). Set 0 to disable.'}
-            </div>
-            {enabledUpstreams.length === 0 ? (
-              <div className="empty compact">{zh ? '暂无已启用的供应商' : 'No enabled providers'}</div>
-            ) : (
-              <div style={{ display: 'grid', gap: 8 }}>
-                {enabledUpstreams.map(u => {
-                  const d = guardDrafts[u.id] ?? {
-                    maxThoughtChars: u.maxThoughtChars ?? 28000,
-                    streamIdleTimeoutSec: Math.round((u.streamIdleTimeoutMs ?? 60000) / 1000),
-                  };
-                  const dirty =
-                    d.maxThoughtChars !== (u.maxThoughtChars ?? 28000) ||
-                    d.streamIdleTimeoutSec !== Math.round((u.streamIdleTimeoutMs ?? 60000) / 1000);
-                  return (
-                    <div key={u.id} className="cap-guard-row">
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                        <div>
-                          <strong style={{ fontSize: 12.5 }}>{u.name}</strong>
-                          <span className="muted" style={{ fontSize: 11, marginLeft: 8 }}>{u.protocol}</span>
-                        </div>
-                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                          {GUARD_PRESETS.map(p => {
-                            const active = d.maxThoughtChars === p.chars && d.streamIdleTimeoutSec === p.sec;
-                            return (
-                              <button
-                                key={p.id}
-                                type="button"
-                                className={'chip' + (active ? ' active' : '')}
-                                data-tooltip={p.tipZh}
-                                style={{ padding: '3px 8px', fontSize: 11 }}
-                                onClick={() => {
-                                  const nextVal = { maxThoughtChars: p.chars, streamIdleTimeoutSec: p.sec };
-                                  setGuardDrafts(prev => ({ ...prev, [u.id]: nextVal }));
-                                  void handleSaveGuards(u.id, nextVal);
-                                }}
-                              >
-                                {zh ? p.zh : p.en}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 8, flexWrap: 'wrap' }}>
-                        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
-                          <Sparkles size={12} style={{ color: 'var(--muted)' }} />
-                          <span>{zh ? '思考刹车上限(字符)' : 'Max thought chars'}</span>
-                          <input
-                            type="number"
-                            min={0}
-                            step={2000}
-                            style={{ width: 88, padding: '4px 8px', fontSize: 11.5 }}
-                            value={d.maxThoughtChars}
-                            onChange={e => setGuardDrafts(prev => ({ ...prev, [u.id]: { ...d, maxThoughtChars: Number(e.target.value) } }))}
-                          />
-                        </label>
-                        <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
-                          <Timer size={12} style={{ color: 'var(--muted)' }} />
-                          <span>{zh ? '流式卡死看门狗(秒)' : 'Idle watchdog(s)'}</span>
-                          <input
-                            type="number"
-                            min={0}
-                            step={5}
-                            style={{ width: 68, padding: '4px 8px', fontSize: 11.5 }}
-                            value={d.streamIdleTimeoutSec}
-                            onChange={e => setGuardDrafts(prev => ({ ...prev, [u.id]: { ...d, streamIdleTimeoutSec: Number(e.target.value) } }))}
-                          />
-                        </label>
-                        {dirty && (
-                          <button
-                            type="button"
-                            className="primary-button"
-                            style={{ padding: '4px 10px', fontSize: 11.5, marginLeft: 'auto' }}
-                            onClick={() => void handleSaveGuards(u.id)}
-                          >
-                            {zh ? '保存自定义值' : 'Apply'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+            <div className="cap-compat-grid">
+              <div className="cap-compat-item">
+                <Sparkles size={14} style={{ color: '#d97706', flex: 'none', marginTop: 1 }} />
+                <div>
+                  <strong>{zh ? '高风险长思考模型（自动严格档）' : 'Unbounded-Thinking Models (Auto Strict)'}</strong>
+                  <small className="muted">
+                    {zh
+                      ? '自动识别 MiniMax / 豆包 / DeepSeek R1 / QwQ 等易空转模型：12,000 字刹车 + 35 秒断流看门狗，触发后自动「思考接续收敛」保智抢救。'
+                      : 'Auto-detected MiniMax / Doubao / R1 / QwQ: 12K chars + 35s idle watchdog with Thought-to-Answer Continuation.'}
+                  </small>
+                </div>
               </div>
+              <div className="cap-compat-item">
+                <CheckCircle2 size={14} style={{ color: '#10b981', flex: 'none', marginTop: 1 }} />
+                <div>
+                  <strong>{zh ? '通用模型（自动标准档）' : 'General Models (Auto Standard)'}</strong>
+                  <small className="muted">
+                    {zh
+                      ? '其余 DeepSeek / Claude / GPT / MiMo 等模型默认启用标准守护：28,000 字刹车 + 60 秒断流看门狗，零配置开箱即用。'
+                      : 'DeepSeek / Claude / GPT / MiMo default to 28K chars + 60s watchdog out of the box.'}
+                  </small>
+                </div>
+              </div>
+            </div>
+
+            {enabledUpstreams.length > 0 && (
+              <details className="disclosure">
+                <summary>
+                  <span>{zh ? '高级：按供应商手动覆写阈值（默认跟随内置自动模板）' : 'Advanced: Per-provider threshold overrides'}</span>
+                  <small>{zh ? `${enabledUpstreams.length} 个供应商` : `${enabledUpstreams.length} providers`}</small>
+                </summary>
+                <div className="disclosure-body">
+                  {enabledUpstreams.map(u => {
+                    const isCustom = u.maxThoughtChars !== undefined || u.streamIdleTimeoutMs !== undefined;
+                    const autoStrict = /minimax|volces\.com|doubao/i.test(`${u.name} ${u.baseUrl} ${u.defaultModel ?? ''}`);
+                    const defChars = autoStrict ? 12000 : 28000;
+                    const defSec = autoStrict ? 35 : 60;
+                    const d = guardDrafts[u.id] ?? {
+                      maxThoughtChars: u.maxThoughtChars ?? defChars,
+                      streamIdleTimeoutSec: Math.round((u.streamIdleTimeoutMs ?? defSec * 1000) / 1000),
+                    };
+                    const dirty =
+                      d.maxThoughtChars !== (u.maxThoughtChars ?? defChars) ||
+                      d.streamIdleTimeoutSec !== Math.round((u.streamIdleTimeoutMs ?? defSec * 1000) / 1000);
+                    return (
+                      <div key={u.id} className="sub-card">
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <strong style={{ fontSize: 12.5 }}>{u.name}</strong>
+                            <span className={'mini-tag ' + (isCustom ? '' : autoStrict ? 'amber' : 'green')}>
+                              {isCustom
+                                ? (zh ? '手动覆写' : 'Custom')
+                                : autoStrict
+                                  ? (zh ? '自动严格档 (12K/35s)' : 'Auto Strict')
+                                  : (zh ? '自动标准档 (28K/60s)' : 'Auto Standard')}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                            {isCustom && (
+                              <button
+                                type="button"
+                                className="chip"
+                                style={{ padding: '3px 8px', fontSize: 11 }}
+                                onClick={() => void handleSaveGuards(u.id, { maxThoughtChars: undefined, streamIdleTimeoutSec: undefined })}
+                              >
+                                {zh ? '恢复自动' : 'Reset Auto'}
+                              </button>
+                            )}
+                            {GUARD_PRESETS.map(p => {
+                              const active = isCustom && d.maxThoughtChars === p.chars && d.streamIdleTimeoutSec === p.sec;
+                              return (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  className={'chip' + (active ? ' active' : '')}
+                                  data-tooltip={p.tipZh}
+                                  style={{ padding: '3px 8px', fontSize: 11 }}
+                                  onClick={() => {
+                                    const nextVal = { maxThoughtChars: p.chars, streamIdleTimeoutSec: p.sec };
+                                    setGuardDrafts(prev => ({ ...prev, [u.id]: nextVal }));
+                                    void handleSaveGuards(u.id, nextVal);
+                                  }}
+                                >
+                                  {zh ? p.zh : p.en}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 8, flexWrap: 'wrap' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
+                            <Sparkles size={12} style={{ color: 'var(--muted)' }} />
+                            <span>{zh ? '思考上限(字)' : 'Max thought'}</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={2000}
+                              style={{ width: 88, padding: '4px 8px', fontSize: 11.5 }}
+                              value={d.maxThoughtChars}
+                              onChange={e => setGuardDrafts(prev => ({ ...prev, [u.id]: { ...d, maxThoughtChars: Number(e.target.value) } }))}
+                            />
+                          </label>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
+                            <Timer size={12} style={{ color: 'var(--muted)' }} />
+                            <span>{zh ? '断流看门狗(秒)' : 'Idle(s)'}</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={5}
+                              style={{ width: 68, padding: '4px 8px', fontSize: 11.5 }}
+                              value={d.streamIdleTimeoutSec}
+                              onChange={e => setGuardDrafts(prev => ({ ...prev, [u.id]: { ...d, streamIdleTimeoutSec: Number(e.target.value) } }))}
+                            />
+                          </label>
+                          {dirty && (
+                            <button
+                              type="button"
+                              className="primary-button"
+                              style={{ padding: '4px 10px', fontSize: 11.5, marginLeft: 'auto' }}
+                              onClick={() => void handleSaveGuards(u.id)}
+                            >
+                              {zh ? '保存' : 'Apply'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </details>
             )}
           </div>
         )}
@@ -566,7 +614,12 @@ export default function CapabilitiesDeck({
               </div>
             </div>
 
-            {probeMsg && <div className="info-banner" style={{ fontSize: 12, marginBottom: 8 }}>{probeMsg}</div>}
+            {probeMsg && (
+              <div className="inline-notice" style={{ marginBottom: 8 }}>
+                <CheckCircle2 size={14} style={{ color: '#10b981', flex: 'none' }} />
+                <span>{probeMsg}</span>
+              </div>
+            )}
 
             {capabilities.length === 0 ? (
               <div className="empty compact">
@@ -575,12 +628,12 @@ export default function CapabilitiesDeck({
             ) : (
               <div style={{ display: 'grid', gap: 6 }}>
                 {capabilities.map(c => (
-                  <div key={c.key} className="row-card" style={{ padding: '8px 12px', gap: 8, flexWrap: 'wrap' }}>
-                    <div>
-                      <strong style={{ fontSize: 12 }}>{c.model}</strong>
-                      {c.latencyMs !== undefined && <span className="muted tabular-nums" style={{ fontSize: 11, marginLeft: 8 }}>{c.latencyMs}ms</span>}
+                  <div key={c.key} className="sub-row">
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                      <strong style={{ fontSize: 12.5 }}>{c.model}</strong>
+                      {c.latencyMs !== undefined && <span className="muted tabular-nums" style={{ fontSize: 11 }}>{c.latencyMs}ms</span>}
                     </div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginLeft: 'auto' }}>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       {c.supportsImages && <span className="mini-tag green">{zh ? '视觉' : 'Vision'}</span>}
                       {c.supportsTools && <span className="mini-tag green">{zh ? '工具' : 'Tools'}</span>}
                       {c.supportsThinking && <span className="mini-tag green">{zh ? '思考链' : 'Thinking'}</span>}
@@ -596,8 +649,8 @@ export default function CapabilitiesDeck({
         )}
       </section>
 
-      {/* ── Web Search Connectivity Test Result Modal ── */}
-      {searchModal && (
+      {/* ── Web Search Connectivity Test Result Modal (Portal to document.body to avoid transform clipping) ── */}
+      {searchModal && createPortal(
         <div className="modal-backdrop" onClick={() => setSearchModal(null)}>
           <div className="modal-card" role="dialog" aria-modal="true" style={{ maxWidth: 560 }} onClick={e => e.stopPropagation()}>
             <div className="modal-header">
@@ -670,7 +723,8 @@ export default function CapabilitiesDeck({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

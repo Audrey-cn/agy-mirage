@@ -2,6 +2,40 @@ import type { GenAIRequestBody, GenAIStreamFrame } from "../types.js";
 
 export type RunawayReason = "thought_limit" | "repetition_loop";
 
+export interface BuiltInGuardProfile {
+  tier: "strict" | "standard";
+  maxThoughtChars: number;
+  streamIdleTimeoutMs: number;
+  reasonZh: string;
+  reasonEn: string;
+}
+
+const STRICT_THOUGHT_PATTERN = /minimax|doubao|seed[-_]?thinking|qwq|deepseek[-_]?r1|reasoner/i;
+
+/**
+ * Built-in model-aware guard template so users get safe defaults with zero manual tuning:
+ * - High-risk unbounded-thinking models (MiniMax, Doubao/Volcengine, QwQ, DeepSeek R1/reasoner) -> Strict (12K chars / 35s)
+ * - Standard models -> Standard (28K chars / 60s)
+ */
+export function resolveBuiltInGuardProfile(modelId: string, baseUrl = ""): BuiltInGuardProfile {
+  if (STRICT_THOUGHT_PATTERN.test(modelId) || /minimax\.cn|volces\.com/i.test(baseUrl)) {
+    return {
+      tier: "strict",
+      maxThoughtChars: 12_000,
+      streamIdleTimeoutMs: 35_000,
+      reasonZh: "自动匹配高风险长思考模型（严格防空转：12,000 字 / 35 秒）",
+      reasonEn: "Auto-matched unbounded-thinking model (Strict: 12K chars / 35s)",
+    };
+  }
+  return {
+    tier: "standard",
+    maxThoughtChars: 28_000,
+    streamIdleTimeoutMs: 60_000,
+    reasonZh: "自动匹配标准守护（28,000 字 / 60 秒）",
+    reasonEn: "Auto-matched standard guard (28K chars / 60s)",
+  };
+}
+
 export interface ThoughtGuardOptions {
   /** Max pure-thought chars allowed before any answer text or tool call appears. Default: 28000 (~14K-18K tokens). */
   maxThoughtChars?: number;

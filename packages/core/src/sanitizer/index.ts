@@ -16,5 +16,6 @@ export {
   ThinkingRunawayGuard,
   extractThoughtOnlyOverflow,
   buildThoughtContinuationBody,
+  resolveBuiltInGuardProfile,
 } from "./thought-guard.js";
-export type { RunawayReason, ThoughtGuardOptions } from "./thought-guard.js";
+export type { BuiltInGuardProfile, RunawayReason, ThoughtGuardOptions } from "./thought-guard.js";

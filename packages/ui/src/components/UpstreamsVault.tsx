@@ -72,6 +72,7 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
  const isInSlot=(upstreamId:string,modelId:string)=>routes.slots.some(s=>s.targets.some(x=>x.upstreamId===upstreamId&&(x.model||s.slotId)===modelId));
  const bound=(id:string)=>routes.slots.filter(s=>s.targets.some(x=>x.upstreamId===id)).length;
  const short=(e:string)=>{const m=e.match(/\b[1-5]\d{2}\b/);return m?`${m[0]} / ${t.upstreams.abnormal}`:t.upstreams.abnormal};
+ const cycleNetworkMode=(u:Upstream)=>{const order:NetworkMode[]=['auto','direct','system-proxy'];const cur:NetworkMode=u.networkMode??'auto';const next=order[(order.indexOf(cur)+1)%order.length]!;void save(upstreams.map(x=>x.id===u.id?{...x,networkMode:next}:x))};
  const quickTest=async(u:Upstream)=>{setTesting(u.id);try{const r=await fetchModels({upstreamId:u.id});setHealth(h=>({...h,[u.id]:r.unsupportedListing?{ok:false,amber:true,text:t.upstreams.abnormal,tip:t.upstreams.unsupportedListing}:{ok:r.ok,text:r.ok?`${Math.round(r.latencyMs)}ms`:short(r.error||''),tip:r.error||''}}))}catch(e){const msg=e instanceof Error?e.message:String(e);setHealth(h=>({...h,[u.id]:{ok:false,text:short(msg),tip:msg}}))}finally{setTesting('')}};
  const open=(u?:Upstream)=>{
   // Pre-check models already enrolled under this provider.
@@ -125,14 +126,21 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
      <span className={'protocol '+u.protocol}>{protocolLabel(t,u.protocol)}</span>
      {(u.apiKeyCount??0)>1&&<span className="mini-tag tabular-nums">{u.apiKeyCount} Keys</span>}
     </div>
+    <div className="provider-net-col" onClick={e=>e.stopPropagation()}>
+     {(()=>{const mode=u.networkMode??'auto';const cls=mode==='direct'?'direct':mode==='system-proxy'?'proxy':'';const lbl=mode==='direct'?L('直连','Direct'):mode==='system-proxy'?L('代理','Proxy'):L('自动','Auto');return <button type="button" className={'net-pill-btn '+cls} data-tooltip={L('出站网络模式（点击循环切换：自动 → 直连 → 本机系统代理，无需开 TUN）','Outbound network mode (click to cycle: Auto → Direct → System Proxy)')} onClick={()=>cycleNetworkMode(u)}>{lbl}</button>})()}
+    </div>
     <div className="provider-bound-col">
      <span className="count tabular-nums">{L(`已入库 ${enrolledModels(u).length} 个模型`,`${enrolledModels(u).length} models`)}</span>
      {expanded[u.id]?<ChevronDown size={14}/>:<ChevronRight size={14}/>}
     </div>
+    <div className="provider-health-col" onClick={e=>e.stopPropagation()}>
+     {health[u.id]
+      ?<span className={'mini-tag tabular-nums '+(health[u.id]!.amber?'amber':health[u.id]!.ok?'green':'error')} data-tooltip={health[u.id]!.tip||undefined}>{health[u.id]!.text}</span>
+      :<span className="muted tabular-nums" style={{fontSize:11,opacity:.45}}>—</span>}
+    </div>
     <span className="icon-actions" onClick={e=>e.stopPropagation()}>
      {(()=>{const alerts=keyAlerts?.filter(a=>a.upstreamId===u.id)??[];if(!alerts.length)return null;const first=alerts[0]!;const msg=first.status==='exhausted'?L(`Key #${first.keyIndex+1} 额度耗尽 (${first.statusCode})`,`Key #${first.keyIndex+1} exhausted (${first.statusCode})`):L(`Key #${first.keyIndex+1} 失效 (${first.statusCode})`,`Key #${first.keyIndex+1} invalid (${first.statusCode})`);return <button type="button" className="mini-tag error tabular-nums" style={{border:0,cursor:'pointer'}} data-tooltip={L('持久化告警：请编辑替换失效密钥，或点击清除标记','Persistent alert: edit to replace key, or click to clear')} onClick={()=>open(u)}>{msg}{alerts.length>1?` +${alerts.length-1}`:''}</button>})()}
      {(()=>{const cb=openCircuits?.find(c=>c.upstreamId===u.id);if(!cb)return null;const sec=Math.max(1,Math.ceil(cb.remainingCooldownMs/1000));return <button type="button" className="mini-tag amber tabular-nums" style={{border:0,cursor:'pointer'}} data-tooltip={L('点击立即复位熔断冷却','Click to reset circuit breaker immediately')} onClick={()=>void onResetCircuit?.(u.id)}>{cb.state==='open'?L(`熔断 ${sec}s · 复位`,`Open ${sec}s · Reset`):L('半开试探 · 复位','Half-open · Reset')}</button>})()}
-     {health[u.id]&&<span className={'mini-tag tabular-nums '+(health[u.id]!.amber?'amber':health[u.id]!.ok?'green':'error')} data-tooltip={health[u.id]!.tip||undefined}>{health[u.id]!.text}</span>}
      <button className="icon-button" data-tooltip={L('测试连接与延迟','Test connection & latency')} aria-label={L('测试连接与延迟','Test connection & latency')} disabled={testing===u.id} onClick={()=>void quickTest(u)}><Zap size={14}/></button>
      <button className="icon-button" data-tooltip={L('编辑供应商与模型','Edit provider & models')} aria-label={L('编辑供应商与模型','Edit provider & models')} onClick={()=>open(u)}><Pencil size={14}/></button>
      <button className="icon-button danger" data-tooltip={t.upstreams.deleteUpstream} aria-label={t.upstreams.deleteUpstream} onClick={()=>setConfirmDelete(u)}><Trash2 size={14}/></button>

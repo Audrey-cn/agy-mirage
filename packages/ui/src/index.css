@@ -284,7 +284,15 @@ main{margin-left:0;width:auto;flex:1;min-width:0;overflow-y:auto}
 .row-card .cap-badges,.row-card .icon-actions{flex:0 0 auto}
 .row-card .cap-badges{display:flex;align-items:center;gap:6px;margin-right:4px}
 /* V2.7 — provider aligned grid, indented vertical model list, sidebar divider, SettingsDeck cards */
-.provider-row{display:grid;grid-template-columns:minmax(0,1fr) 128px 112px auto;align-items:center;gap:12px}
+.provider-row{display:grid;grid-template-columns:minmax(0,1fr) 118px 74px 116px 68px auto;align-items:center;gap:10px}
+.provider-net-col{display:flex;justify-content:center}
+.provider-health-col{display:flex;justify-content:center;align-items:center;min-height:22px}
+.net-pill-btn{border:1px solid var(--line);background:var(--soft);color:var(--muted);border-radius:6px;padding:3px 7px;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .14s,color .14s,border-color .14s}
+.net-pill-btn:hover{border-color:var(--line-strong);color:var(--text)}
+.net-pill-btn.direct{color:#059669;background:rgba(16,185,129,.11);border-color:rgba(16,185,129,.22)}
+.net-pill-btn.proxy{color:#2563EB;background:rgba(37,99,235,.10);border-color:rgba(37,99,235,.22)}
+:root[data-theme=dark] .net-pill-btn.direct{color:#34D399;background:rgba(16,185,129,.15);border-color:rgba(52,211,153,.24)}
+:root[data-theme=dark] .net-pill-btn.proxy{color:#60A5FA;background:rgba(59,130,246,.15);border-color:rgba(96,165,250,.26)}
 .provider-proto-col{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap}
 .provider-bound-col{display:flex;align-items:center;justify-content:flex-end;gap:6px;color:var(--muted)}
 .provider-expanded-list{margin:-4px 0 4px 16px;border:1px solid var(--line);border-radius:9px;background:var(--canvas);overflow:hidden}
@@ -356,7 +364,7 @@ main{margin-left:0;width:auto;flex:1;min-width:0;overflow-y:auto}
 @keyframes mirage-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 .spin{animation:mirage-spin .9s linear infinite}
 @media(max-width:720px){.eco-param-row{grid-template-columns:minmax(0,1fr) auto}.eco-param-value{grid-column:1/2}}
-@media(max-width:850px){.eco-endpoint-grid,.eco-card-grid,.eco-compare-grid{grid-template-columns:1fr}.provider-row{grid-template-columns:minmax(0,1fr) auto}.provider-proto-col,.provider-bound-col{display:none}.engine-grid{grid-template-columns:1fr}.sidebar{width:64px;padding:12px 8px}main{margin-left:0;width:auto}.morph-topbar{padding:0 20px}.app-shell.is-electron .morph-topbar{padding-left:80px}}
+@media(max-width:850px){.eco-endpoint-grid,.eco-card-grid,.eco-compare-grid{grid-template-columns:1fr}.provider-row{grid-template-columns:minmax(0,1fr) auto}.provider-proto-col,.provider-net-col,.provider-bound-col,.provider-health-col{display:none}.engine-grid{grid-template-columns:1fr}.sidebar{width:64px;padding:12px 8px}main{margin-left:0;width:auto}.morph-topbar{padding:0 20px}.app-shell.is-electron .morph-topbar{padding-left:80px}}
 
 /* ==========================================================================
    V3.0 — Native macOS App Craftsmanship (Apple Fluid + Zero-G Horizon)
@@ -672,7 +680,7 @@ select::picker-icon{display:none!important}
 .modal-header h3{font-size:15px;font-weight:650;letter-spacing:-.015em}
 .modal-footer{padding:13px 18px;background:color-mix(in srgb,var(--sidebar) 75%,var(--modal))}
 
-.main-view-stage{animation:mirage-view-in .18s var(--spring) both}
+.main-view-stage{animation:mirage-backdrop-in .16s ease-out}
 .view-heading h2{font-size:19px;font-weight:680;letter-spacing:-.025em}
 
 [data-tooltip]::before{display:none}
@@ -715,28 +723,40 @@ select::picker-icon{display:none!important}
   .sidebar nav button,.row-card,.primary-button,.secondary-button,.pill-switch,.pill-switch::after{transition:none!important}
 }
 
-/* Capabilities Deck — sleek collapsible rows & external link pills */
-.cap-accordion{background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);overflow:hidden;transition:border-color .16s}
+/* Global surface & radius tokens — unified across all decks, sub-cards & lists */
+:root{
+  --radius-card:12px;
+  --radius-sub:9px;
+  --radius-control:8px;
+  --radius-pill:999px;
+  --pad-card:14px 16px;
+  --pad-row:10px 12px;
+}
+
+/* Capabilities Deck — unified accordion, flat nested sub-cards & external link pills */
+.cap-accordion{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-card);box-shadow:var(--shadow);overflow:hidden;transition:border-color .16s}
 .cap-accordion:hover{border-color:var(--line-strong)}
-.cap-accordion-head{display:flex;align-items:center;gap:12px;padding:13px 16px;cursor:pointer;user-select:none;transition:background .14s}
+.cap-accordion-head{display:flex;align-items:center;gap:12px;padding:var(--pad-card);cursor:pointer;user-select:none;transition:background .14s}
 .cap-accordion-head:hover{background:color-mix(in srgb,var(--soft) 55%,transparent)}
-.cap-icon-box{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;flex:none;background:color-mix(in srgb,var(--accent) 11%,transparent);color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 20%,transparent)}
+.cap-icon-box{width:34px;height:34px;border-radius:var(--radius-sub);display:grid;place-items:center;flex:none;background:color-mix(in srgb,var(--accent) 11%,transparent);color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 20%,transparent)}
 .cap-head-text{flex:1;min-width:0}
 .cap-head-text strong{display:block;font-size:13px;font-weight:650;color:var(--text)}
 .cap-head-text small{font-size:11.5px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cap-chevron{color:var(--muted);flex:none;transition:transform .18s ease}
 .cap-chevron.open{transform:rotate(180deg)}
-.cap-accordion-body{padding:14px 16px 16px;border-top:1px solid var(--line);background:color-mix(in srgb,var(--canvas) 45%,var(--surface));animation:mirage-expand .16s ease-out}
+.cap-accordion-body{padding:14px 16px 16px;border-top:1px solid var(--line);background:color-mix(in srgb,var(--canvas) 50%,var(--surface));animation:mirage-backdrop-in .14s ease-out}
 .cap-footer-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
 .cap-links-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.ext-pill{display:inline-flex;align-items:center;gap:5px;padding:3.5px 9px;border-radius:999px;font-size:11.5px;font-weight:550;color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent);border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);text-decoration:none;transition:background .14s,border-color .14s}
+.ext-pill{display:inline-flex;align-items:center;gap:5px;padding:3.5px 9px;border-radius:var(--radius-pill);font-size:11.5px;font-weight:550;color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent);border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);text-decoration:none;transition:background .14s,border-color .14s}
 .ext-pill:hover{background:color-mix(in srgb,var(--accent) 17%,transparent);border-color:color-mix(in srgb,var(--accent) 36%,transparent)}
-.cap-guide-box{padding:12px 14px;border-radius:10px;margin-bottom:12px;background:color-mix(in srgb,#f59e0b 9%,var(--surface));border:1px solid color-mix(in srgb,#f59e0b 28%,var(--line))}
-.cap-guard-row{padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--line)}
+.sub-card{padding:var(--pad-row);border-radius:var(--radius-sub);background:var(--surface);border:1px solid var(--line);box-shadow:none}
+.sub-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:var(--pad-row);border-radius:var(--radius-sub);background:var(--surface);border:1px solid var(--line);box-shadow:none;flex-wrap:wrap}
+.inline-notice{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:var(--radius-sub);font-size:12px;background:color-mix(in srgb,#10b981 9%,var(--surface));border:1px solid color-mix(in srgb,#10b981 24%,var(--line));color:var(--text)}
+.cap-guide-box{padding:12px 14px;border-radius:var(--radius-sub);margin-bottom:12px;background:color-mix(in srgb,#f59e0b 9%,var(--surface));border:1px solid color-mix(in srgb,#f59e0b 28%,var(--line))}
 .cap-compat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-bottom:14px}
-.cap-compat-item{display:flex;align-items:flex-start;gap:9px;padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--line)}
+.cap-compat-item{display:flex;align-items:flex-start;gap:9px;padding:var(--pad-row);border-radius:var(--radius-sub);background:var(--surface);border:1px solid var(--line)}
 .cap-compat-item strong{display:block;font-size:12px;margin-bottom:2px}
 .cap-compat-item small{font-size:11px;line-height:1.45}
 .cap-probe-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;padding-top:10px;border-top:1px solid var(--line)}
-.cap-report-summary{padding:12px 14px;border-radius:10px;background:color-mix(in srgb,#10b981 9%,var(--surface));border:1px solid color-mix(in srgb,#10b981 26%,var(--line))}
-.cap-result-item{padding:10px 12px;border-radius:9px;background:var(--surface);border:1px solid var(--line)}
+.cap-report-summary{padding:12px 14px;border-radius:var(--radius-sub);background:color-mix(in srgb,#10b981 9%,var(--surface));border:1px solid color-mix(in srgb,#10b981 26%,var(--line))}
+.cap-result-item{padding:var(--pad-row);border-radius:var(--radius-sub);background:var(--surface);border:1px solid var(--line)}
