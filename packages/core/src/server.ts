@@ -12,6 +12,7 @@ import { InspectorRingBuffer, summarizeGenAIRequest } from "./inspector/ring-buf
 import { UsageStatsStore, type StatsPeriod } from "./inspector/usage-stats.js";
 import { CapabilityStore } from "./inspector/capabilities.js";
 import { ErrorLogStore } from "./inspector/error-log.js";
+import { runGlobalDiagnostics } from "./inspector/diagnostics.js";
 import { fetchUpstreamModels } from "./router/models-discovery.js";
 import { applyCcSwitchImport, previewCcSwitchProviders } from "./router/cc-switch-import.js";
 import {
@@ -474,6 +475,13 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         errorLogs.clear();
         res.writeHead(204).end();
         return;
+      case "POST /admin/diagnostics/run": {
+        const body = object(await readBody(req));
+        const deepProbe = body.deepProbe === true;
+        return json(res, 200, await runGlobalDiagnostics({
+          store, takeover, circuitBreaker, keyPool, capabilities, errorLogs, signal, deepProbe,
+        }));
+      }
       case "GET /admin/stats": {
         const raw = url.searchParams.get("period") ?? "day";
         const period: StatsPeriod = raw === "week" || raw === "month" || raw === "year" ? raw : "day";

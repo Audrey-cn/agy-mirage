@@ -146,6 +146,16 @@ function validateUpstreams(value: unknown, previous?: UpstreamsConfig): Upstream
     if (profile.ttfbTimeoutMs !== undefined && (!positiveNumber(profile.ttfbTimeoutMs) || profile.ttfbTimeoutMs > 2_147_483_647)) {
       throw new Error("Invalid upstream timeout");
     }
+    if (profile.streamIdleTimeoutMs !== undefined &&
+        (typeof profile.streamIdleTimeoutMs !== "number" || !Number.isSafeInteger(profile.streamIdleTimeoutMs) ||
+          profile.streamIdleTimeoutMs < 0 || profile.streamIdleTimeoutMs > 2_147_483_647)) {
+      throw new Error("Invalid upstream streamIdleTimeoutMs");
+    }
+    if (profile.maxThoughtChars !== undefined &&
+        (typeof profile.maxThoughtChars !== "number" || !Number.isSafeInteger(profile.maxThoughtChars) ||
+          profile.maxThoughtChars < 0 || profile.maxThoughtChars > 2_000_000)) {
+      throw new Error("Invalid upstream maxThoughtChars");
+    }
     if ((profile.defaultModel !== undefined && typeof profile.defaultModel !== "string") ||
         (profile.anthropicVersion !== undefined && typeof profile.anthropicVersion !== "string")) {
       throw new Error("Invalid upstream model or version");
@@ -184,6 +194,8 @@ function validateUpstreams(value: unknown, previous?: UpstreamsConfig): Upstream
       ...(enabledModels ? { enabledModels } : {}),
       customHeaders,
       anthropicVersion: profile.anthropicVersion, ttfbTimeoutMs: profile.ttfbTimeoutMs,
+      ...(profile.streamIdleTimeoutMs !== undefined ? { streamIdleTimeoutMs: profile.streamIdleTimeoutMs } : {}),
+      ...(profile.maxThoughtChars !== undefined ? { maxThoughtChars: profile.maxThoughtChars } : {}),
       ...(profile.networkMode ? { networkMode: profile.networkMode } : {}),
       sanitizer,
     };

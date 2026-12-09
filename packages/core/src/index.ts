@@ -12,5 +12,6 @@ export * from "./inspector/ring-buffer.js";
 export * from "./inspector/usage-stats.js";
 export * from "./inspector/capabilities.js";
 export * from "./inspector/error-log.js";
+export * from "./inspector/diagnostics.js";
 export * from "./config/takeover.js";
 export * from "./server.js";

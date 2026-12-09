@@ -95,7 +95,7 @@ function toNodeHeaders(headers?: RequestInit["headers"]): Record<string, string>
   return out;
 }
 
-function incomingToResponse(res: IncomingMessage): Response {
+function incomingToResponse(res: IncomingMessage, signal?: AbortSignal | null): Response {
   const status = res.statusCode ?? 502;
   const headers = new Headers();
   for (const [k, v] of Object.entries(res.headers)) {
@@ -111,11 +111,45 @@ function incomingToResponse(res: IncomingMessage): Response {
     ? null
     : new ReadableStream<Uint8Array>({
         start(controller) {
+          let settled = false;
+          const cleanup = () => {
+            signal?.removeEventListener("abort", onAbort);
+          };
+          const fail = (err: unknown) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            try { controller.error(err); } catch { /* already closed */ }
+          };
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            try { controller.close(); } catch { /* already closed */ }
+          };
+          const onAbort = () => {
+            res.destroy();
+            fail(signal?.reason ?? new Error("Aborted"));
+          };
+          if (signal?.aborted) {
+            onAbort();
+            return;
+          }
+          signal?.addEventListener("abort", onAbort, { once: true });
           res.on("data", chunk => {
-            controller.enqueue(chunk instanceof Uint8Array ? chunk : Buffer.from(chunk));
+            if (settled) return;
+            try { controller.enqueue(chunk instanceof Uint8Array ? chunk : Buffer.from(chunk)); }
+            catch (err) { fail(err); }
           });
-          res.on("end", () => controller.close());
-          res.on("error", err => controller.error(err));
+          res.on("end", finish);
+          res.on("error", fail);
+          res.on("aborted", () => fail(new Error("Upstream response aborted")));
+          res.on("close", () => {
+            if (!settled) {
+              if (res.complete) finish();
+              else fail(signal?.aborted ? (signal.reason ?? new Error("Aborted")) : new Error("Upstream stream closed prematurely"));
+            }
+          });
         },
         cancel() {
           res.destroy();
@@ -135,7 +169,7 @@ function directNodeFetch(url: URL, init: RequestInit): Promise<Response> {
         headers: toNodeHeaders(init.headers),
         signal: init.signal ?? undefined,
       },
-      res => resolve(incomingToResponse(res)),
+      res => resolve(incomingToResponse(res, init.signal)),
     );
     req.on("error", reject);
     if (typeof init.body === "string" || init.body instanceof Uint8Array) {
@@ -162,7 +196,7 @@ function proxyNodeFetch(target: URL, init: RequestInit, proxyUrlStr: string): Pr
           headers: { ...headers, host: target.host },
           signal: init.signal ?? undefined,
         },
-        res => resolve(incomingToResponse(res)),
+        res => resolve(incomingToResponse(res, init.signal)),
       );
       req.on("error", reject);
       if (typeof init.body === "string" || init.body instanceof Uint8Array) {
@@ -220,7 +254,7 @@ function proxyNodeFetch(target: URL, init: RequestInit, proxyUrlStr: string): Pr
         res => {
           settled = true;
           signal?.removeEventListener("abort", onAbort);
-          resolve(incomingToResponse(res));
+          resolve(incomingToResponse(res, signal));
         },
       );
       req.on("error", fail);

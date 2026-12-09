@@ -406,8 +406,9 @@ export async function executeWithFailover(
                 const reason = thoughtGuard.observeSseChunk(chunk);
                 if (reason) {
                   runawayAborted = true;
-                  controller.abort(new UpstreamError(502, `Thinking runaway: ${reason}`));
-                  return;
+                  const err = new UpstreamError(502, `Thinking runaway: ${reason}`);
+                  controller.abort(err);
+                  throw err;
                 }
               }
               await options.writeSse(chunk);
