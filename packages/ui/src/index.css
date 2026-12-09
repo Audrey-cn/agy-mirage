@@ -578,16 +578,16 @@ main{margin-left:0;width:auto;flex:1;min-width:0;overflow-y:auto}
 input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{
   border-radius:8px;
   border:1px solid var(--line);
-  background:var(--input);
+  background-color:var(--input);
   color:var(--text);
-  transition:border-color .16s,background .16s,box-shadow .16s;
+  transition:border-color .16s,background-color .16s,box-shadow .16s;
 }
 input:not([type=checkbox]):not([type=radio]):not([type=file]):hover,select:hover,textarea:hover{
   border-color:var(--line-strong);
 }
 input:not([type=checkbox]):not([type=radio]):not([type=file]):focus,select:focus,textarea:focus{
   outline:none;
-  background:var(--surface);
+  background-color:var(--surface);
   border-color:color-mix(in srgb,var(--accent) 65%,transparent);
   box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 16%,transparent);
 }
@@ -596,15 +596,21 @@ select{
   -webkit-appearance:none!important;
   -moz-appearance:none!important;
   padding-right:28px!important;
-  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23647082' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat:no-repeat;
-  background-position:right 9px center;
-  background-size:12px 12px;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23647082' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")!important;
+  background-repeat:no-repeat!important;
+  background-position:right 9px center!important;
+  background-size:12px 12px!important;
 }
 select::picker-icon{display:none!important}
 :root[data-theme=dark] select{
-  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394A3B8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394A3B8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")!important;
 }
+.form-grid{align-items:start!important}
+.form-grid>label{align-content:start!important;display:flex;flex-direction:column;gap:6px}
+.slot-drag-handle{display:inline-flex;align-items:center;justify-content:center;color:var(--muted);cursor:grab;padding:4px 2px;opacity:.55;transition:opacity .15s,color .15s}
+.slot-drag-handle:hover{opacity:1;color:var(--text)}
+.row-card.is-dragging{opacity:.45;transform:scale(.99)}
+.row-card.is-drag-over{border-color:var(--accent)!important;box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 22%,transparent)!important}
 
 /* Segmented controls & Pill switch — physical spring */
 .seg-switch,.segmented{

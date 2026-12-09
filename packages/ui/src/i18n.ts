@@ -6,7 +6,7 @@ export type Lang='zh'|'en';
 const zh={
  shell:{
   subtitle:'Antigravity 专属网关',
-  nav:{routing:'模型槽位',orchestrator:'协同编排',upstreams:'供应商',inspector:'实时观测',takeover:'配置接管'},
+  nav:{routing:'模型槽位',orchestrator:'协同编排组',upstreams:'供应商',inspector:'实时观测',takeover:'配置接管'},
   pageDesc:{
    routing:'编排模型槽位与上游路径。',
    orchestrator:'把多个模型合为单条协同入口。',
@@ -169,7 +169,7 @@ export type Dict=typeof zh;
 const en:Dict={
  shell:{
   subtitle:'For Antigravity',
-  nav:{routing:'Model Slots',orchestrator:'Orchestrator',upstreams:'Providers',inspector:'Inspector',takeover:'Takeover'},
+  nav:{routing:'Model Slots',orchestrator:'Orchestrator Groups',upstreams:'Providers',inspector:'Inspector',takeover:'Takeover'},
   pageDesc:{
    routing:'Compose model slots and upstream paths.',
    orchestrator:'Fuse several models into one synergy entry.',

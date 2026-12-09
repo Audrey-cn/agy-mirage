@@ -30,6 +30,30 @@ interface DiscoveryResult {
   error?: string;
 }
 
+const CURATED_HOST_MODELS: ReadonlyArray<[RegExp, Array<{ id: string; displayName: string }>]> = [
+  [/xiaomimimo\.com/i, [
+    { id: "mimo-v2.6-pro[1M]", displayName: "MiMo v2.6 Pro (1M)" },
+    { id: "mimo-v2.6-pro", displayName: "MiMo v2.6 Pro" },
+    { id: "mimo-v2-flash", displayName: "MiMo v2 Flash" },
+  ]],
+  [/minimax\.(cn|io)/i, [
+    { id: "MiniMax-M4[1m]", displayName: "MiniMax M4 (1M)" },
+    { id: "MiniMax-M4", displayName: "MiniMax M4" },
+    { id: "MiniMax-M2.5", displayName: "MiniMax M2.5" },
+  ]],
+  [/ark\.cn-beijing\.volces\.com/i, [
+    { id: "deepseek-v4-1-flash-261017", displayName: "DeepSeek v4.1 Flash (Ark)" },
+    { id: "deepseek-v4-1-flash-economy-261017", displayName: "DeepSeek v4.1 Flash Economy (Ark)" },
+    { id: "doubao-seed-1-6-250615", displayName: "Doubao Seed 1.6" },
+  ]],
+];
+
+function getCuratedModelsForHost(baseUrl: string): DiscoveryResult["models"] {
+  const match = CURATED_HOST_MODELS.find(([re]) => re.test(baseUrl));
+  if (!match) return [];
+  return match[1].map(m => ({ ...m, ...classifyModelNoise(m.id) }));
+}
+
 export async function fetchUpstreamModels(input: DiscoveryInput, signal?: AbortSignal): Promise<DiscoveryResult> {
   const started = performance.now();
   const elapsed = () => performance.now() - started;
@@ -37,19 +61,7 @@ export async function fetchUpstreamModels(input: DiscoveryInput, signal?: AbortS
   const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const advicePromise = probeNetworkAdvice(input.baseUrl, requestSignal).catch(() => undefined);
 
-  try {
-    const google = input.protocol === "google-native";
-    const anthropic = input.protocol === "anthropic";
-    const baseUrl = new URL(input.baseUrl);
-    baseUrl.pathname = baseUrl.pathname.replace(/\/(?:chat\/completions|responses|messages)\/*$/, "");
-    const url = endpoint(baseUrl.href, "/models", google ? "v1beta" : "v1", true);
-    const headers = new Headers(input.customHeaders);
-    if (google) headers.set("x-goog-api-key", input.apiKey);
-    else if (anthropic) {
-      headers.set("x-api-key", input.apiKey);
-      headers.set("anthropic-version", input.anthropicVersion ?? "2023-06-01");
-    } else headers.set("authorization", "Bearer " + input.apiKey);
-
+  const fetchList = async (url: URL, headers: Headers, google: boolean, anthropic: boolean): Promise<DiscoveryResult["models"]> => {
     const models: DiscoveryResult["models"] = [];
     const cursors = new Set<string>();
     for (;;) {
@@ -74,6 +86,54 @@ export async function fetchUpstreamModels(input: DiscoveryInput, signal?: AbortS
       }
       cursors.add(nextCursor);
       url.searchParams.set(google ? "pageToken" : "after_id", nextCursor);
+    }
+    return models;
+  };
+
+  try {
+    const google = input.protocol === "google-native";
+    const anthropic = input.protocol === "anthropic";
+    const baseUrl = new URL(input.baseUrl);
+    baseUrl.pathname = baseUrl.pathname.replace(/\/(?:chat\/completions|responses|messages)\/*$/, "");
+    const url = endpoint(baseUrl.href, "/models", google ? "v1beta" : "v1", true);
+    const headers = new Headers(input.customHeaders);
+    if (google) headers.set("x-goog-api-key", input.apiKey);
+    else if (anthropic) {
+      headers.set("x-api-key", input.apiKey);
+      headers.set("anthropic-version", input.anthropicVersion ?? "2023-06-01");
+    } else headers.set("authorization", "Bearer " + input.apiKey);
+
+    let models: DiscoveryResult["models"];
+    try {
+      models = await fetchList(url, headers, google, anthropic);
+    } catch (primaryErr) {
+      const isListingUnsupported = primaryErr instanceof UpstreamError &&
+        (primaryErr.statusCode === 404 || primaryErr.statusCode === 405 || primaryErr.statusCode === 501);
+      if (!isListingUnsupported) throw primaryErr;
+
+      // Fallback 1: For Anthropic-compat endpoints like api.deepseek.com/anthropic, try sibling OpenAI /v1/models
+      let recovered: DiscoveryResult["models"] | undefined;
+      if (anthropic && /\/(anthropic|api\/compatible)\/*$/i.test(baseUrl.pathname)) {
+        try {
+          const siblingBase = new URL(baseUrl.href);
+          siblingBase.pathname = siblingBase.pathname.replace(/\/(anthropic|api\/compatible)\/*$/i, "");
+          const siblingUrl = endpoint(siblingBase.href, "/models", "v1", true);
+          const oaiHeaders = new Headers(input.customHeaders);
+          oaiHeaders.set("authorization", "Bearer " + input.apiKey);
+          recovered = await fetchList(siblingUrl, oaiHeaders, false, false);
+        } catch {
+          // Fall through to curated catalog fallback
+        }
+      }
+
+      // Fallback 2: Curated official model list for Token-Plan / Coding-Plan hosts that omit /models
+      if (!recovered || !recovered.length) {
+        const curated = getCuratedModelsForHost(input.baseUrl);
+        if (curated.length) recovered = curated;
+      }
+
+      if (!recovered || !recovered.length) throw primaryErr;
+      models = recovered;
     }
 
     const networkAdvice = await advicePromise;
