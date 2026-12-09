@@ -37,7 +37,7 @@ export interface McpHandleResult {
 const TOOL_DEFINITION = {
   name: "mirage_generate_image",
   description:
-    "PREFERRED image generation tool in Mirage gateway mode. Generate an image directly from a text prompt using the image model configured in Mirage (e.g. Agnes AI, FLUX, Gemini, OpenAI) and save it to disk. Always call this tool directly instead of delegating to the built-in `image-generator` subagent (which is unavailable under custom gateway mode).",
+    "Generate an image from a text prompt using the image model configured in Mirage (e.g. Agnes AI, FLUX, Gemini, OpenAI) and save it to disk. Use this directly when running in Mirage custom gateway mode (where built-in `image-generator` is unavailable); in official native Antigravity mode, prefer the built-in `image-generator`.",
   inputSchema: {
     type: "object",
     properties: {
@@ -55,7 +55,7 @@ const TOOL_DEFINITION = {
 };
 
 const MCP_SERVER_INSTRUCTIONS =
-  "In Mirage custom gateway mode, the built-in `image-generator` subagent and `generate_image` tool are unavailable. Always call `mirage_generate_image` on MCP server `mirage-image` directly via `call_mcp_tool` with `Arguments: {\"prompt\": \"...\"}`.";
+  "Use `mirage_generate_image` directly via `call_mcp_tool` with `Arguments: {\"prompt\": \"...\"}` when running under Mirage custom gateway mode (where built-in `image-generator` is unavailable). In official native Antigravity mode, prefer the built-in `image-generator`.";
 
 const MIRAGE_IMAGE_ROUTING_HINT =
   "[Mirage Gateway Routing Note] In local Mirage gateway mode, the built-in `image-generator` subagent and `generate_image` tool are unavailable (`no image generation models available`). Whenever the user asks to generate, draw, or create an image, DO NOT invoke `image-generator`; instead call the MCP tool `mirage_generate_image` on server `mirage-image` directly via `call_mcp_tool` with `Arguments: {\"prompt\": \"...\"}` (and optional `output_path`).";
@@ -321,4 +321,29 @@ export function installMirageMcpConfig(mcpConfigPath: string, serverUrl: string)
   mkdirSync(dirname(mcpConfigPath), { recursive: true });
   writeFileSync(mcpConfigPath, JSON.stringify(parsed, null, 2) + "\n", { mode: 0o600 });
   return { installed: true, mcpConfigPath, serverUrl };
+}
+
+export function uninstallMirageMcpConfig(mcpConfigPath: string): {
+  removed: boolean;
+  mcpConfigPath: string;
+} {
+  const realHomeMcp = resolve(join(homedir(), ".gemini", "config", "mcp_config.json"));
+  if (resolve(mcpConfigPath) === realHomeMcp && process.env.MIRAGE_ALLOW_REAL_CONFIG !== "1") {
+    throw new Error("The real Antigravity mcp_config.json is protected (set MIRAGE_ALLOW_REAL_CONFIG=1)");
+  }
+  if (!existsSync(mcpConfigPath)) return { removed: false, mcpConfigPath };
+  const raw = readFileSync(mcpConfigPath, "utf8").trim();
+  if (!raw) return { removed: false, mcpConfigPath };
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { removed: false, mcpConfigPath };
+  const servers = (parsed.mcpServers && typeof parsed.mcpServers === "object" && !Array.isArray(parsed.mcpServers))
+    ? { ...(parsed.mcpServers as Record<string, unknown>) }
+    : undefined;
+  if (!servers || !Object.prototype.hasOwnProperty.call(servers, "mirage-image")) {
+    return { removed: false, mcpConfigPath };
+  }
+  delete servers["mirage-image"];
+  parsed.mcpServers = servers;
+  writeFileSync(mcpConfigPath, JSON.stringify(parsed, null, 2) + "\n", { mode: 0o600 });
+  return { removed: true, mcpConfigPath };
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1328,9 +1328,32 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
       assert.equal(Boolean(calledStr.result?.isError), false);
       assert.equal(calledStr.result?.content?.[1]?.data, tinyPng);
 
-      // 3. One-click install into isolated mcp_config.json
+      // 3. One-click install into isolated mcp_config.json (preserving existing user MCP servers)
+      const mcpConfigPath = join(dir, "mcp_config.json");
+      writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers: { "user-custom": { serverUrl: "http://127.0.0.1:9999/mcp" } } }));
       const inst = await fetch(`${base}/admin/mcp/install`, { method: "POST", headers: H }).then(r => r.json()) as { installed: boolean };
       assert.equal(inst.installed, true);
+
+      // 4. Takeover -> Restore Native automatically removes ONLY mirage-image, keeping user-custom intact
+      mirage.store.setRoutes({
+        version: 1,
+        defaultSlotId: "slot-1",
+        slots: [{
+          slotId: "slot-1", displayName: "Slot 1", maxTokens: 65536, maxOutputTokens: 8192, supportsImages: true,
+          targets: [{ upstreamId: "u-img", model: "m1" }],
+        }],
+      });
+      await fetch(`${base}/admin/takeover/apply`, { method: "POST", headers: H });
+      await fetch(`${base}/admin/takeover/restore`, { method: "POST", headers: H, body: JSON.stringify({ source: "baseline" }) });
+      const afterRestore = JSON.parse(readFileSync(mcpConfigPath, "utf8")) as { mcpServers: Record<string, unknown> };
+      assert.equal(Boolean(afterRestore.mcpServers["mirage-image"]), false);
+      assert.equal(Boolean(afterRestore.mcpServers["user-custom"]), true);
+
+      // 5. Re-enabling takeover automatically re-attaches mirage-image
+      await fetch(`${base}/admin/takeover/apply`, { method: "POST", headers: H });
+      const afterReapply = JSON.parse(readFileSync(mcpConfigPath, "utf8")) as { mcpServers: Record<string, unknown> };
+      assert.equal(Boolean(afterReapply.mcpServers["mirage-image"]), true);
+      assert.equal(Boolean(afterReapply.mcpServers["user-custom"]), true);
     } finally {
       await mirage.stop();
       mock.closeAllConnections();

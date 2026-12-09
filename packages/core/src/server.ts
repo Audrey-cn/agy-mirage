@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -14,7 +15,8 @@ import { CapabilitySidecarStore } from "./capabilities/sidecars-store.js";
 import { executeImageSidecar, isImageGenerationRequest } from "./capabilities/image-sidecar.js";
 import { detectFastTierTask, resolveFastTierTarget } from "./capabilities/fast-tier.js";
 import {
-  getMirageMcpStatus, handleMcpRequest, injectMirageImageMcpHint, installMirageMcpConfig, resolveAntigravityMcpConfigPath,
+  getMirageMcpStatus, handleMcpRequest, injectMirageImageMcpHint, installMirageMcpConfig,
+  resolveAntigravityMcpConfigPath, uninstallMirageMcpConfig,
 } from "./capabilities/mcp-server.js";
 import {
   buildGroundedRequestBody, buildGroundingMetadata, extractSearchQuery,
@@ -706,7 +708,12 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       case "POST /admin/mcp/install": {
         const mcpPath = resolveAntigravityMcpConfigPath(options.configPath);
         const mcpUrl = `http://${HOST}:${listeningPort()}/mcp`;
-        return json(res, 200, installMirageMcpConfig(mcpPath, mcpUrl));
+        const installed = installMirageMcpConfig(mcpPath, mcpUrl);
+        try {
+          mkdirSync(store.dataDir, { recursive: true, mode: 0o700 });
+          writeFileSync(join(store.dataDir, "mcp-image-auto.flag"), "1\n", { mode: 0o600 });
+        } catch { /* best effort */ }
+        return json(res, 200, installed);
       }
       case "POST /admin/antigravity/restart": {
         const realAgyConfig = resolve(join(homedir(), ".gemini", "config", "config.json"));
@@ -774,11 +781,32 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         const source = url.searchParams.get("source") ?? undefined;
         return json(res, 200, takeover.previewTakeoverDiff(store.getRoutes(), "", source));
       }
-      case "POST /admin/takeover/apply": return json(res, 200, takeover.takeover(store.getRoutes(), bridgeToken));
+      case "POST /admin/takeover/apply": {
+        const report = takeover.takeover(store.getRoutes(), bridgeToken);
+        const flagPath = join(store.dataDir, "mcp-image-auto.flag");
+        if (existsSync(flagPath)) {
+          try {
+            const mcpPath = resolveAntigravityMcpConfigPath(options.configPath);
+            const mcpUrl = `http://${HOST}:${listeningPort()}/mcp`;
+            installMirageMcpConfig(mcpPath, mcpUrl);
+          } catch { /* best-effort auto-reattach */ }
+        }
+        return json(res, 200, report);
+      }
       case "POST /admin/takeover/restore": {
         const { source = "baseline" } = object(await readBody(req));
         if (typeof source !== "string") throw new Error("Invalid restore source");
-        return json(res, 200, takeover.restore(source));
+        const report = takeover.restore(source);
+        try {
+          const mcpPath = resolveAntigravityMcpConfigPath(options.configPath);
+          const mcpUrl = `http://${HOST}:${listeningPort()}/mcp`;
+          if (getMirageMcpStatus(mcpPath, mcpUrl).installed) {
+            mkdirSync(store.dataDir, { recursive: true, mode: 0o700 });
+            writeFileSync(join(store.dataDir, "mcp-image-auto.flag"), "1\n", { mode: 0o600 });
+            uninstallMirageMcpConfig(mcpPath);
+          }
+        } catch { /* best-effort cleanup */ }
+        return json(res, 200, report);
       }
       case "POST /admin/probe": {
         const probe = object(await readBody(req));
