@@ -1,5 +1,5 @@
 import { isPublicHttpUrl } from "../capabilities/url-context.js";
-import { mapEffortToOpenAI, resolveThinkingEffort, sanitizeSchema } from "../sanitizer/index.js";
+import { mapEffortToOpenAI, resolveModelQuirkProfile, resolveThinkingEffort, sanitizeSchema } from "../sanitizer/index.js";
 import type { GenAIInlineData, GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
 import {
   type AdapterContext, type AdapterOptions, type AdapterResult, UpstreamError,
@@ -111,15 +111,19 @@ export function buildOpenAIResponsesRequest(
       audits.push({ rule: "tool_config_mapped", detail: "Mapped toolConfig AUTO -> tool_choice: auto" });
     }
   }
+  const profile = resolveModelQuirkProfile(model, upstream.baseUrl);
+  const omitSet = new Set<string>([...(flags.omitParams ?? []), ...profile.omitParams]);
   const limit = maxTokens(body, upstream, opts, audits);
   if (limit !== undefined) request.max_output_tokens = limit;
   const { effort } = resolveThinkingEffort(opts.effort, body);
-  if (effort) {
+  if (effort && !opts.disableThinking) {
     const mapped = mapEffortToOpenAI(effort);
     request.reasoning = { effort: mapped };
     audits.push({ rule: "thinking_effort_mapped", detail: "Mapped OpenAI Responses effort to " + mapped });
   }
   const gen = body.generationConfig;
+  if (gen?.temperature !== undefined && !omitSet.has("temperature")) request.temperature = gen.temperature;
+  if (gen?.topP !== undefined && !omitSet.has("top_p")) request.top_p = gen.topP;
   if (gen?.responseMimeType?.toLowerCase() === "application/json" || gen?.responseSchema) {
     if (gen.responseSchema) {
       const cleanSchema = flags.sanitizeSchema ? sanitizeSchema(gen.responseSchema, audits) : gen.responseSchema;

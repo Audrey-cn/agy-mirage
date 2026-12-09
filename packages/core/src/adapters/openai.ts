@@ -1,5 +1,5 @@
 import { isPublicHttpUrl } from "../capabilities/url-context.js";
-import { InlineThinkSplitter, mapEffortToOpenAI, resolveThinkingEffort, sanitizeSchema } from "../sanitizer/index.js";
+import { InlineThinkSplitter, mapEffortToOpenAI, resolveModelQuirkProfile, resolveThinkingEffort, sanitizeSchema } from "../sanitizer/index.js";
 import type { GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
 import {
   type AdapterContext, type AdapterOptions, type AdapterResult, UpstreamError,
@@ -149,20 +149,24 @@ export function buildOpenAIRequest(
       audits.push({ rule: "tool_config_mapped", detail: "Mapped toolConfig AUTO -> tool_choice: auto" });
     }
   }
+  const profile = resolveModelQuirkProfile(model, upstream.baseUrl);
+  const omitSet = new Set<string>([...(flags.omitParams ?? []), ...profile.omitParams]);
   const limit = maxTokens(body, upstream, opts, audits);
-  if (limit !== undefined) request.max_tokens = limit;
+  if (limit !== undefined) {
+    if (profile.useMaxCompletionTokens) request.max_completion_tokens = limit;
+    else request.max_tokens = limit;
+  }
   const sampling = { temperature: generation?.temperature, top_p: generation?.topP, stop: generation?.stopSequences };
   for (const key of ["temperature", "top_p", "stop"] as const) {
-    if (sampling[key] !== undefined && !flags.omitParams?.includes(key)) request[key] = sampling[key];
+    if (sampling[key] !== undefined && !omitSet.has(key)) request[key] = sampling[key];
   }
   if (effort && !opts.disableThinking) {
     request.reasoning_effort = mapEffortToOpenAI(effort);
     audits.push({ rule: "thinking_effort_mapped", detail: "Mapped OpenAI effort to " + request.reasoning_effort });
   } else if (opts.disableThinking) {
-    const host = upstream.baseUrl.toLowerCase();
-    if (host.includes("volces.com") || host.includes("bigmodel.cn")) {
+    if (profile.disableThinkingDialect === "thinking_disabled") {
       request.thinking = { type: "disabled" };
-    } else if (host.includes("dashscope.aliyuncs.com")) {
+    } else if (profile.disableThinkingDialect === "enable_thinking_false") {
       request.enable_thinking = false;
     }
   }

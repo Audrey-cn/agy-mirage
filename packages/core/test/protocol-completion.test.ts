@@ -20,6 +20,7 @@ import {
   htmlToCleanText,
   InlineThinkSplitter,
   isPublicHttpUrl,
+  resolveModelQuirkProfile,
   salvageToolArguments,
   type GenAIRequestBody,
   type SanitizerAuditEvent,
@@ -807,7 +808,7 @@ describe("P0-3: Tool-Call & Thinking-Chain Protocol Hardening", () => {
         defaultSlotId: "oai",
         slots: [{
           slotId: "oai", displayName: "OAI", maxTokens: 131072, maxOutputTokens: 4096, supportsImages: false,
-          targets: [{ upstreamId: "u-oai", model: "o3-mini" }],
+          targets: [{ upstreamId: "u-oai", model: "custom-strict-model" }],
         }],
       });
 
@@ -1067,5 +1068,49 @@ describe("P1-5: Multi-Client Inbound Parity (Codex /v1/responses & Claude /v1/me
       mock.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("P2-6: Provider-Aware Model Quirk Auto-Profiles", () => {
+  it("auto-applies max_completion_tokens and omits temperature/top_p for o3-mini / gpt-5 / deepseek-reasoner while preserving them for gpt-4o", () => {
+    const body: GenAIRequestBody = {
+      contents: [{ role: "user", parts: [{ text: "Solve this." }] }],
+      generationConfig: { maxOutputTokens: 512, temperature: 0.7, topP: 0.9 },
+    };
+
+    // 1. o3-mini / gpt-5 -> max_completion_tokens + omit temperature/top_p
+    const o3 = buildOpenAIRequest("o3-mini", body, false, baseUpstream, {}, []);
+    assert.equal(o3.max_completion_tokens, 512);
+    assert.equal(o3.max_tokens, undefined);
+    assert.equal(o3.temperature, undefined);
+    assert.equal(o3.top_p, undefined);
+
+    const gpt5Resp = buildOpenAIResponsesRequest("gpt-5", body, false, baseUpstream, {}, []);
+    assert.equal(gpt5Resp.max_output_tokens, 512);
+    assert.equal(gpt5Resp.temperature, undefined);
+
+    // 2. deepseek-reasoner -> omit temperature/top_p
+    const r1 = buildOpenAIRequest("deepseek-reasoner", body, false, baseUpstream, {}, []);
+    assert.equal(r1.max_tokens, 512);
+    assert.equal(r1.temperature, undefined);
+    assert.equal(r1.top_p, undefined);
+
+    // 3. qwen3 -> disableThinking uses enable_thinking: false
+    const qwen = buildOpenAIRequest("qwen3-235b", body, false, baseUpstream, { disableThinking: true }, []);
+    assert.equal(qwen.enable_thinking, false);
+
+    // 4. gpt-4o -> generic profile preserves temperature/top_p on both Chat & Responses
+    const gpt4o = buildOpenAIRequest("gpt-4o", body, false, baseUpstream, {}, []);
+    assert.equal(gpt4o.max_tokens, 512);
+    assert.equal(gpt4o.temperature, 0.7);
+    assert.equal(gpt4o.top_p, 0.9);
+
+    const gpt4oResp = buildOpenAIResponsesRequest("gpt-4o", body, false, baseUpstream, {}, []);
+    assert.equal(gpt4oResp.temperature, 0.7);
+    assert.equal(gpt4oResp.top_p, 0.9);
+
+    // 5. Profile family classification sanity check
+    assert.equal(resolveModelQuirkProfile("MiniMax-M4").family, "minimax");
+    assert.equal(resolveModelQuirkProfile("doubao-seed-1-6").disableThinkingDialect, "thinking_disabled");
   });
 });

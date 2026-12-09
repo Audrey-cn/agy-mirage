@@ -19,3 +19,5 @@ export {
   resolveBuiltInGuardProfile,
 } from "./thought-guard.js";
 export type { BuiltInGuardProfile, RunawayReason, ThoughtGuardOptions } from "./thought-guard.js";
+export { resolveModelQuirkProfile } from "./model-profiles.js";
+export type { DisableThinkingDialect, ModelQuirkProfile } from "./model-profiles.js";
