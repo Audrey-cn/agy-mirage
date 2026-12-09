@@ -1,148 +1,100 @@
 <div align="center">
 
-# 🌌 Mirage (`agy-mirage`)
+<img src="./apps/desktop/branding/icon.png" width="84" alt="Mirage" />
 
-**Universal GenAI Gateway &amp; Capability Completion Control Deck for Antigravity Desktop / CLI**  
-*Turn any OpenAI, Anthropic, Responses, or Google-native LLM into a first-class Antigravity citizen — locally, privately, and with zero config residue.*
+# Mirage
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Release](https://img.shields.io/github/v/release/Audrey-cn/agy-mirage?color=0ea5e9)](https://github.com/Audrey-cn/agy-mirage/releases)
-[![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux-10b981.svg)](https://github.com/Audrey-cn/agy-mirage/releases)
-[![CI](https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml/badge.svg)](./.github/workflows/ci.yml)
-[![Node](https://img.shields.io/badge/Node-%3E%3D22-6366f1.svg)](./package.json)
+**Switch providers from Antigravity’s model menu and keep the conversation going.**
 
-[简体中文](./README.md) · **English** · [Contributing](./CONTRIBUTING.md) · [Download Releases](https://github.com/Audrey-cn/agy-mirage/releases)
+[Download](https://github.com/Audrey-cn/agy-mirage/releases/latest) · [Quick start](#quick-start) · [Connect other clients](#connect-other-clients) · [简体中文](./README.md)
 
-<br />
+[![Release](https://img.shields.io/github/v/release/Audrey-cn/agy-mirage?color=3979d7)](https://github.com/Audrey-cn/agy-mirage/releases/latest)
+[![CI](https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml/badge.svg)](https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-64748b)](./LICENSE)
 
-<img src="./docs/assets/preview-routing-dark.png" alt="Mirage · Model routing" width="880" />
+<img src="./docs/assets/mirage-walkthrough-en.gif" width="960" alt="Switch Development from Vector to Relay, check the next request, and toggle light and dark modes" />
 
-<sub><i>Model routing in dark mode · Local test data</i></sub>
+<sub>17-second desktop recording with local mock providers. Latency and usage figures are illustrative.</sub><br/>
+<sub><a href="./docs/assets/preview-routing-dark-en.png">Full-size screenshot</a> · <a href="./docs/assets/preview-slots-light-en.png">Light mode</a></sub>
 
 </div>
 
----
+Mirage is a local model gateway. Give a model a stable name, called a slot, then assign a primary provider and a fallback. For example, switch the Development slot from Vector to Relay and your client can keep using the same slot ID. Open Requests to see which model answered, how long it took and whether a fallback was used.
 
-## Why Mirage?
+## Quick start
 
-Pointing Antigravity directly at a third-party OpenAI- or Anthropic-compatible endpoint breaks native tools, vision, image generation, prompt caching, and thinking budgets. Mirage runs a **100% local loopback gateway (`127.0.0.1:18765`)** that transparently heals protocol gaps and completes native capabilities:
+Choose a file from [GitHub Releases](https://github.com/Audrey-cn/agy-mirage/releases/latest). The `*` below stands for the version number.
 
-| Area | Raw Third-Party Endpoint | With Mirage |
-| :--- | :--- | :--- |
-| **Native `search_web`** | Fails or returns empty on non-Gemini models | **4-tier Web Search cascade** (Gemini Grounding → Tavily / Bocha / Brave / SearXNG → No-key Google News RSS / MDN / HN / Live Weather + top-3 page body extraction) with strict anti-hallucination grounding |
-| **Image Generation** | Fails with `no image generation models available` | **Built-in `/mcp` Streamable HTTP server** (`mirage_generate_image` via Agnes AI / FLUX / OpenAI / Gemini) + Turn-1 cache-safe routing hint + zero-residue auto-cleanup on Restore Native |
-| **Vision on Text-Only Models** | HTTP 400 or dropped images | **Vision Relay**: base64 magic-byte MIME sniffing (fixes mislabeled `.jpg` as `image/png`), vision sidecar relay to text primary, 0ms LRU cache |
-| **Subagent Brain Routing** | `browser` / `research` forced onto slow/expensive primary | **Deterministic tool-fingerprint routing**: preserves 100% of Antigravity's native WebView browser & read-only sandbox while routing `browser` (fast vision), `research` (cheap long-context), and `Fast-Tier` (titles/compaction) |
-| **Runaway Thinking & Stalls** | Reasoning models burn entire context with zero answer | **Thought Guard + Stream Watchdog**: auto-strict profiles for high-risk reasoning models + 2nd-pass "thought continuation convergence" rescue |
-| **Prompt Caching** | Broken by dynamic injections & unstable tool IDs | **Static prefix + deterministic `tool_call_id`**: verified **95%–98% cache hit rate** in multi-turn sessions |
-| **Thinking Tiers & Slot Order** | Duplicate model rows & drifted ordering | **1:1 drag-and-drop slot order + native collapsed thinking-level submenu** + auto-adaptation (`none` / 2-tier toggle / 3–4-tier levels) |
+| Platform | Download |
+| --- | --- |
+| macOS · Apple silicon | `Mirage-*-arm64.dmg` |
+| macOS · Intel | `Mirage-*.dmg` without the `arm64` suffix |
+| Windows · x64 | `Mirage.Setup.*.exe` installer or `Mirage.*.exe` portable |
+| Linux · x64 | `Mirage-*-linux-x86_64.AppImage` or `Mirage-*-linux-amd64.deb` |
 
----
+Apple has not notarized the macOS builds. Check the download source and `SHA256SUMS.txt`, and review your operating system’s security prompts.
 
-## Architecture
+1. **Add a provider.** In Providers, enter the endpoint, protocol and API key, then select a model. You can also import existing settings.
+2. **Create a route.** In Model routing, create a slot, choose the primary model and optionally add a fallback. A live route test sends a real request and may incur charges.
+3. **Enable the bridge.** Save your work, select Enable bridge and confirm the backup and configuration change. Restart Antigravity and choose the new slot in a conversation.
+4. **Verify the route.** Send a short message. In Mirage, open Requests and match the time, slot, provider and response status.
 
-```mermaid
-flowchart LR
-  subgraph Clients["Multi-Client Inbound Parity"]
-    AGY["Antigravity Desktop / CLI<br/>GenAI /v1beta + MCP /mcp"]
-    CDX["Codex Desktop / CLI<br/>/v1/responses · /v1/chat/completions"]
-    CC["Claude Code / Desktop<br/>/v1/messages · count_tokens"]
-  end
+**To restore your previous configuration**, open Model routing → Restore, choose the configuration from before the bridge and restart Antigravity. If you previously used a different gateway, this restores it. Choose direct access to remove the gateway and custom model list. Historical snapshots are under Settings → Config & Backups.
 
-  subgraph Mirage["Mirage Local Gateway (127.0.0.1:18765)"]
-    direction TB
-    S1["Protocol Sanitizer & Self-Healing<br/>int64 Schema · OBJECT Arg Coercion · Orphan tool_call Heal · Multimodal countTokens"]
-    S2["Capability Completion & Routing<br/>4-Tier Web Search · MCP Image Server · Vision Relay · Subagent Brain Routing"]
-    S3["Resilience & Cost Guard<br/>Prompt Cache Shield · Thought Guard · Overflow Compaction · Multi-Key Pool · Direct/Proxy"]
-    S1 --> S2 --> S3
-  end
+> Keep Mirage running in the background while the bridge is active. Changing the primary provider generally takes effect on the next request. Follow the restart prompt after enabling or restoring the bridge or changing the client’s model list.
 
-  subgraph Upstreams["Any Upstream LLM Provider"]
-    U1["OpenAI / Responses Compatible<br/>GPT / DeepSeek / Agnes / SiliconFlow"]
-    U2["Anthropic Compatible<br/>Claude / MiMo / MiniMax / Volcengine Ark"]
-    U3["Google Native<br/>Gemini 2.5 / 3 / 4"]
-  end
+## Workspace
 
-  AGY --> Mirage
-  CDX --> Mirage
-  CC --> Mirage
-  Mirage --> U1
-  Mirage --> U2
-  Mirage --> U3
-```
+| [Capabilities](./docs/assets/preview-capabilities-dark-en.png) | [Requests](./docs/assets/preview-inspector-en.png) |
+| --- | --- |
+| ![Search, vision and image settings](./docs/assets/preview-capabilities-dark-en.png) | ![Usage and per-request model details](./docs/assets/preview-inspector-en.png) |
+| Configure search, vision relay, image generation through MCP and subagent routing. | Review request details, errors and usage. Copy a redacted diagnostic report. |
 
----
+- **Routing and orchestration.** Create slots for chat, development and research. In Orchestration, choose different models for different roles. One task can make multiple billable calls.
+- **Notifications and recovery.** Cycle through pending notices. Select a background error notification to open the matching request. Delivery depends on system permissions and preferences.
+- **Language and appearance.** Use the toolbar to switch between English and Simplified Chinese or light and dark themes.
 
-## Screenshots
+## Connect other clients
 
-Start in **Providers** to add or import a model, then create and test your first slot under **Model routing**. For local API access alone, open **Clients** and skip the Antigravity bridge.
+For local API access alone, skip the Antigravity bridge. Open Clients and copy the endpoint, local access key and slot ID for the protocol your application uses. The default address is `127.0.0.1:18765`. Check the running app for the actual port.
 
-**Model slots** and **Orchestration** share a page. Select a slot to change providers, edit fallbacks or inspect its latest request. Switch between English and Simplified Chinese or light and dark mode in the toolbar or under **Settings → General**. These desktop screenshots use a local test provider.
+| Protocol | Common endpoints |
+| --- | --- |
+| Google GenAI | `/v1beta/models`, `:generateContent`, `:streamGenerateContent` |
+| OpenAI-compatible | `/v1/models`, `/v1/chat/completions`, `/v1/responses` |
+| Anthropic-compatible | `/v1/messages`, `/v1/messages/count_tokens` |
+| Image generation over MCP | `/mcp` with its own authorization header |
 
-<table>
-  <tr>
-    <td width="50%">
-      <img src="./docs/assets/preview-slots-light.png" alt="Model Slots Light Mode" />
-      <p align="center"><b>Model Slots (Light)</b> — 1:1 drag-and-drop ordering, unified slots &amp; orchestrator groups, capability badges</p>
-    </td>
-    <td width="50%">
-      <img src="./docs/assets/preview-capabilities-dark.png" alt="Capabilities Deck Dark Mode" />
-      <p align="center"><b>Capabilities (Dark)</b> — Web Search, MCP Image, Thought Guard, Direct/Proxy Benchmark &amp; Subagent Brain Routing</p>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2">
-      <img src="./docs/assets/preview-inspector.png" alt="Live Inspector" />
-      <p align="center"><b>Requests</b> — Real-time request feed, cache hit stats, silent-fix audit trail &amp; redacted diagnostic bundle</p>
-    </td>
-  </tr>
-</table>
+**Migrating from older builds.** For a 401 response, replace the old `mirage-local` placeholder with the key shown in Clients. Administration, model requests, the Antigravity bridge and image MCP have separate credentials. Keep upstream keys and admin tokens out of client settings.
 
----
+**Where data goes.** Mirage stores its configuration and credentials under `~/.agy-mirage/` by default. Requests go to your selected providers. Search, vision relay and image generation may send relevant content to additional services. Before switching providers, check that you can share the conversation context with the new service. Keep local configurations, backups and keys private.
 
-## Quick Start
+## Desktop updates
 
-### Local access and upgrades
+Open Settings → About and choose Check for updates. Mirage contacts GitHub on demand and offers a matching installer for a newer stable release. After checking the file size and SHA-256, it reveals the package in the file manager. Save your work, quit Mirage, install the update and reopen the app to verify the version and gateway status.
 
-- Replace the old `mirage-local` placeholder in third-party clients and CC Switch with the local access key from Clients. CLI users can read `client.token` in their data directory. Use Bearer, `x-api-key` or `x-goog-api-key`. Share this key only with trusted clients. Admin, bridge and MCP credentials are separate.
-- If an older Antigravity setup returns 401, reapply the bridge or reinstall the image MCP integration and restart the client. Images use unique names in `generated-images`. Custom output paths are rejected. URL Context connects directly to validated public addresses.
-- The main restore action returns to the last pre-bridge snapshot. Settings also offers the original baseline and official mode. The development sandbox disables host application discovery and CC Switch import.
+If your build lacks the update button, use the [latest release](https://github.com/Audrey-cn/agy-mirage/releases/latest). The checksum manifest and installer share a release channel. Review the operating system’s signing prompts as well.
 
-### Option 1: Download Prebuilt Desktop App (Recommended)
-Grab the installer for your OS from [**GitHub Releases**](https://github.com/Audrey-cn/agy-mirage/releases):
-- **macOS**: `Mirage-*-arm64.dmg` (Apple Silicon) or `Mirage-*-x64.dmg` (Intel) — if Gatekeeper warns on unsigned open-source builds, run `xattr -cr /Applications/Mirage.app`.
-- **Windows**: `Mirage Setup *.exe` (installer) or `Mirage *.exe` (portable)
-- **Linux**: `Mirage-*.AppImage` or `Mirage-*.deb`
+## Local development
 
-### Option 2: Run from Source / Isolated Sandbox
-Requires **Node.js >= 22**:
+Use Node.js 22 or later. The sandbox uses temporary settings and mock providers. Its preview URL contains a temporary admin token. Keep that URL private.
 
 ```bash
 git clone https://github.com/Audrey-cn/agy-mirage.git
 cd agy-mirage
-npm install
-
-# Zero-risk local sandbox (never touches real ~/.gemini/config/config.json)
+npm ci
 npm run dev:sandbox
-
-# Launch Electron Desktop App
-npm run start:desktop
-
-# Package installers
-npm run dist:mac
-npm run dist:win
-npm run dist:linux
 ```
 
----
+After stopping the sandbox, choose the command for your task.
 
-## Desktop updates
+| Task | Command |
+| --- | --- |
+| Run the desktop app | `npm run start:desktop` |
+| Run the headless gateway | `npm run build:core`, then `npm run cli -- start --port 18765` |
+| Verify changes | `npm run typecheck && npm run build && npm test` |
+| Package on the target OS | `npm run dist:mac`, `npm run dist:win`, `npm run dist:linux` |
 
-Open Settings → About and choose Check for updates. Mirage contacts [GitHub Releases](https://github.com/Audrey-cn/agy-mirage/releases/latest) on demand and offers a matching installer only for a newer stable release. After verifying its size and SHA-256, Mirage reveals the download in your file manager. Save your work and quit Mirage before installing. This briefly interrupts an active bridge.
+The desktop app and CLI share a default port. Run one at a time or choose a different port. Explore the [protocol adapters](./packages/core/src/adapters), [schema and stream handling](./packages/core/src/sanitizer), [routing and circuit breakers](./packages/core/src/router), [configuration recovery](./packages/core/src/config/takeover.ts) and [update verification](./apps/desktop/src/updates.ts).
 
-The checksum manifest and installer come from the same release channel. Review the operating system’s signing prompts. Mirage never runs the installer silently.
-
-## License & Upstream Contributions
-
-- Released under the **[MIT License](./LICENSE)** — 100% local-first, zero telemetry, keys stored locally in `~/.agy-mirage/`.
-- **Pull Requests & Issues are warmly welcome!** See [**CONTRIBUTING.md**](./CONTRIBUTING.md) for dev setup, provider preset additions, and test guidelines.
+[Contributing](./CONTRIBUTING.md) · [Report a problem](https://github.com/Audrey-cn/agy-mirage/issues) · [MIT license](./LICENSE)
