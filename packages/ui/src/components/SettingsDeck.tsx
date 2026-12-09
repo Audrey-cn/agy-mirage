@@ -12,6 +12,7 @@ export interface SettingsDeckProps {
   onRestore: (source: string) => Promise<void>;
   onExportBundle: () => Promise<void>;
   onImportBundle: (file: File) => Promise<void>;
+  onOpenWelcome?: () => void;
   connectionBar: React.ReactNode;
 }
 
@@ -26,6 +27,7 @@ export default function SettingsDeck({
   onRestore,
   onExportBundle,
   onImportBundle,
+  onOpenWelcome,
   connectionBar,
 }: SettingsDeckProps) {
   const {t, lang} = useI18n();
@@ -83,16 +85,23 @@ export default function SettingsDeck({
     <div>
       <div className="view-heading">
         <h2>{L('设置与关于', 'Settings & About')}</h2>
-        <div className="eco-tabs" role="tablist">
-          {([
-            ['engine', L('守护引擎', 'Guard Engine')],
-            ['backups', L('配置与备份', 'Config & Backups')],
-            ['about', L('关于与声明', 'About')],
-          ] as [SettingsTab, string][]).map(([k, label]) => (
-            <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>
-              {label}
+        <div style={{display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap'}}>
+          {onOpenWelcome && (
+            <button type="button" className="secondary-button" style={{padding: '5px 10px', fontSize: 11.5}} onClick={onOpenWelcome}>
+              {L('查看新手导览', 'Quick Guide')}
             </button>
-          ))}
+          )}
+          <div className="eco-tabs" role="tablist">
+            {([
+              ['engine', L('守护引擎', 'Guard Engine')],
+              ['backups', L('配置与备份', 'Config & Backups')],
+              ['about', L('关于与声明', 'About')],
+            ] as [SettingsTab, string][]).map(([k, label]) => (
+              <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

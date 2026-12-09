@@ -19,12 +19,14 @@ export interface Props {
  onSaveCapabilityOverride?:(payload:{upstreamId:string;model:string;supportsImages?:boolean;supportsThinking?:boolean})=>Promise<void>;
  probe?:(id:string)=>Promise<string>;
  onProbe?:(slotId:string,live:boolean)=>Promise<ProbeResult>;
+ onNavigate?:(page:'capabilities'|'orchestrator')=>void;
  takeover?:Takeover|null;takeoverPreview?:{before:unknown;after:unknown}|null;
  onApplyTakeover?:()=>void;onRestoreTakeover?:(source:string)=>void;onLoadTakeoverPreview?:()=>void;
 }
-export default function RoutingMatrix({routes,upstreams,capabilities=[],onSaveCapabilityOverride,save,probe,onProbe}:Props) {
+export default function RoutingMatrix({routes,upstreams,capabilities=[],onSaveCapabilityOverride,save,probe,onProbe,onNavigate}:Props) {
  const {t,lang}=useI18n();
  const L=LABELS[lang];
+ const [nudgeDismissed,setNudgeDismissed]=useState(()=>localStorage.getItem('mirage-slot-nudge-dismissed')==='1');
  const [draft,setDraft]=useState<Slot|null>(null);
  const [origin,setOrigin]=useState('');
  const [originModel,setOriginModel]=useState('');
@@ -66,6 +68,14 @@ export default function RoutingMatrix({routes,upstreams,capabilities=[],onSaveCa
     <button className="icon-button danger" data-tooltip={lang==='zh'?'删除槽位':'Delete slot'} aria-label={lang==='zh'?'删除槽位':'Delete slot'} onClick={()=>remove(s)}><Trash2 size={14}/></button>
    </div>
   </div>})}{Array.from({length:Math.max(1,MIN_POSITIONS-slots.length)},(_,i)=><button key={i} className="dashed-slot-card" onClick={()=>open()}><Plus size={14}/> {fill(t.routing.emptySlot,{n:slots.length+i+1})}</button>)}</div>
+  {!nudgeDismissed&&onNavigate&&slots.length>0&&<div className="slot-nudge">
+   <span>{lang==='zh'?'💡 想让纯文本主力模型也能联网搜索、视觉看图或自动防空转？':'💡 Want Web Search, vision relay, or runaway-thinking guard on text models?'}</span>
+   <div style={{display:'flex',alignItems:'center',gap:8}}>
+    <button type="button" className="text-button" onClick={()=>onNavigate('capabilities')}>{lang==='zh'?'前往能力补齐 →':'Capabilities →'}</button>
+    <button type="button" className="text-button" onClick={()=>onNavigate('orchestrator')}>{lang==='zh'?'协同编排 →':'Orchestrator →'}</button>
+    <button type="button" className="icon-button" aria-label={t.modal.close} onClick={()=>{setNudgeDismissed(true);localStorage.setItem('mirage-slot-nudge-dismissed','1')}}><X size={13}/></button>
+   </div>
+  </div>}
 
   {draft&&<div className="modal-backdrop" onClick={()=>setDraft(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
    <div className="modal-header"><h3>{draft.displayName||t.routing.newSlot}</h3><button className="icon-button" title={t.modal.close} aria-label={t.modal.close} onClick={()=>setDraft(null)}><X size={16}/></button></div>
