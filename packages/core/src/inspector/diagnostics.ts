@@ -1,3 +1,4 @@
+import type { CapabilitySidecarStore } from "../capabilities/sidecars-store.js";
 import type { ConfigTakeoverManager } from "../config/takeover.js";
 import type { CapabilityStore } from "../inspector/capabilities.js";
 import type { ErrorLogStore } from "../inspector/error-log.js";
@@ -61,6 +62,7 @@ export async function runGlobalDiagnostics(deps: {
   keyPool: UpstreamKeyPool;
   capabilities: CapabilityStore;
   errorLogs: ErrorLogStore;
+  sidecars?: CapabilitySidecarStore;
   signal: AbortSignal;
   deepProbe?: boolean;
 }): Promise<GlobalDiagnosticsReport> {
@@ -232,6 +234,45 @@ export async function runGlobalDiagnostics(deps: {
         }
       }
     }
+  }
+
+  // ── 3b. Native Capability Sidecars (Web Search & Image) ──
+  if (deps.sidecars) {
+    const eff = deps.sidecars.getEffectiveStatus(upstreams);
+    items.push({
+      id: "cap-web-search",
+      category: "environment",
+      severity: eff.search.activeTier === "off" ? "warn" : "ok",
+      titleZh: `联网搜索承接：${eff.search.activeLabel}`,
+      titleEn: `Web Search Sidecar: ${eff.search.activeTier}`,
+      detailZh: eff.search.activeTier === "bing-rss"
+        ? "当前使用大陆直连免 Key 兜底（Bing 中文 RSS），可开箱使用；在「路由映射 → 能力增强」配置免费 Tavily 或 Gemini 通道可升级高精度引用。"
+        : eff.search.activeTier === "off"
+          ? "联网搜索承接已关闭，非 Gemini 槽位调用 search_web 将无法联网。"
+          : "非 Gemini 槽位调用 search_web 时将自动分流并合成标准引用卡片。",
+      detailEn: eff.search.activeTier === "bing-rss"
+        ? "Zero-key Bing CN RSS fallback active; configure Tavily or Gemini for higher precision."
+        : "Automatic web search grounding is ready for non-Gemini slots.",
+      ...(eff.search.activeTier === "off" || eff.search.activeTier === "bing-rss"
+        ? { action: { kind: "navigate" as const, page: "routing" as const, labelZh: "能力增强设置 →", labelEn: "Capability Settings →" } }
+        : {}),
+    });
+    items.push({
+      id: "cap-image-sidecar",
+      category: "environment",
+      severity: eff.image.ready ? "ok" : "warn",
+      titleZh: `图片生成承接：${eff.image.activeLabel}`,
+      titleEn: `Image Sidecar: ${eff.image.ready ? "ready" : "soft-degraded"}`,
+      detailZh: eff.image.ready
+        ? `已就绪，遇到生图请求将自动分流至 ${eff.image.resolvedUpstreamName} (${eff.image.resolvedModel})。`
+        : "当前未绑定生图通道，遇到生图请求时将返回友好软降级提示（不会报错崩溃）。",
+      detailEn: eff.image.ready
+        ? `Ready via ${eff.image.resolvedUpstreamName} (${eff.image.resolvedModel}).`
+        : "No image upstream configured; image requests gracefully soft-degrade without errors.",
+      ...(!eff.image.ready
+        ? { action: { kind: "navigate" as const, page: "routing" as const, labelZh: "去绑定生图 →", labelEn: "Configure Image →" } }
+        : {}),
+    });
   }
 
   // ── 4. Network & Outbound Proxy Handshake (0 Token, concurrent /models probe) ──

@@ -1,11 +1,17 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { UpstreamError } from "./adapters/index.js";
+import { executeGoogleNative, UpstreamError } from "./adapters/index.js";
 import {
   anthropicToGenAI, createAnthropicSseTranslator, createOpenAISseTranslator,
   genAIFrameToAnthropicMessage, genAIFrameToOpenAIChat, openaiToGenAI,
 } from "./adapters/inbound.js";
+import { CapabilitySidecarStore } from "./capabilities/sidecars-store.js";
+import { executeImageSidecar, isImageGenerationRequest } from "./capabilities/image-sidecar.js";
+import {
+  buildGroundedRequestBody, buildGroundingMetadata, extractSearchQuery,
+  hasWebSearchTool, resolveGeminiSearchUpstream, runExternalSearchCascade,
+} from "./capabilities/web-search.js";
 import { ConfigTakeoverManager } from "./config/takeover.js";
 import { object } from "./config/atomic.js";
 import { InspectorRingBuffer, summarizeGenAIRequest } from "./inspector/ring-buffer.js";
@@ -213,6 +219,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
   const usageStats = new UsageStatsStore(store.dataDir);
   const capabilities = new CapabilityStore(store.dataDir);
   const errorLogs = new ErrorLogStore(store.dataDir);
+  const sidecars = new CapabilitySidecarStore(store.dataDir);
   const takeover = new ConfigTakeoverManager({
     dataDir: store.dataDir, configPath: options.configPath,
     ccSwitchLiveStatePath: options.ccSwitchLiveStatePath, bridgeUrl: "http://" + HOST + ":" + port,
@@ -243,6 +250,56 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       body, slot, signal, audits: [],
     };
     const stateless = statelessProfile(req);
+    const summary = summarizeGenAIRequest(body);
+    const sidecarCfg = sidecars.get();
+
+    // ── Capability Sidecar 1: Image Generation Modality Interception & Soft Degradation ──
+    if (!stateless && !ctx.countTokens && sidecarCfg.image.mode !== "off" && isImageGenerationRequest(model || slotId, body)) {
+      const allUpstreams = store.getUpstreams().upstreams;
+      const imgResult = await executeImageSidecar({
+        requestedModel: model || slotId,
+        body,
+        config: sidecarCfg,
+        upstreams: allUpstreams,
+        signal,
+        audits: ctx.audits,
+      });
+      const outFrame = imgResult.frame;
+      if (isStream) {
+        sse(res);
+        const sseTranslator = inboundFormat === "openai"
+          ? createOpenAISseTranslator(model || slotId)
+          : inboundFormat === "anthropic"
+            ? createAnthropicSseTranslator(model || slotId)
+            : undefined;
+        const rawChunk = "data: " + JSON.stringify(outFrame) + "\n\n";
+        const payloads = sseTranslator ? [...sseTranslator.transform(rawChunk), ...sseTranslator.finish()] : [rawChunk];
+        for (const item of payloads) {
+          if (!res.write(item)) await once(res, "drain", { signal });
+        }
+        res.end();
+      } else {
+        const out = inboundFormat === "openai"
+          ? genAIFrameToOpenAIChat(outFrame, model || slotId)
+          : inboundFormat === "anthropic"
+            ? genAIFrameToAnthropicMessage(outFrame, model || slotId)
+            : outFrame;
+        json(res, 200, out);
+      }
+      inspector.push({
+        id: ctx.requestId, timestamp: new Date().toISOString(), slotId,
+        upstreamId: imgResult.upstream?.id ?? "mirage-image-sidecar",
+        upstreamName: imgResult.upstream?.name ?? "Mirage Image Sidecar",
+        protocol: imgResult.upstream?.protocol ?? "google-native",
+        targetModel: imgResult.model, isStream, statusCode: 200,
+        ttfbMs: performance.now() - start, totalMs: performance.now() - start,
+        hasImages: summary.imageCount > 0, imageCount: summary.imageCount,
+        toolCount: summary.toolCount, sanitizations: ctx.audits, failoverAttempts: [],
+        inboundSummary: summary,
+      });
+      return;
+    }
+
     const plan: ResolvedExecutionPlan = stateless
       ? {
           transformedBody: body,
@@ -252,8 +309,8 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           }],
         }
       : await pipeline.resolve(ctx, id => store.getUpstream(id));
-    const summary = summarizeGenAIRequest(body);
     const attempts: InspectorRecord["failoverAttempts"] = [];
+
     let selected: (typeof plan.targets)[number] | undefined;
     let ttfbMs: number | undefined;
     let statusCode = 200;
@@ -271,6 +328,90 @@ export function createMirageServer(options: MirageServerOptions = {}) {
               ? createAnthropicSseTranslator(model || slotId)
               : undefined)
         : undefined;
+
+      // ── Capability Sidecar 2: 4-Tier Web Search Grounding Cascade ──
+      let synthesizedGrounding: ReturnType<typeof buildGroundingMetadata> | undefined;
+      const primaryIsGoogle = plan.targets[0]?.upstream.protocol === "google-native";
+      if (!ctx.countTokens && !primaryIsGoogle && sidecarCfg.search.mode !== "off" && hasWebSearchTool(plan.transformedBody)) {
+        const allUpstreams = store.getUpstreams().upstreams;
+        const geminiSearch = resolveGeminiSearchUpstream(sidecarCfg, allUpstreams);
+        let geminiHandled = false;
+        if (geminiSearch) {
+          const searchModel = sidecarCfg.search.geminiModel || geminiSearch.defaultModel || "gemini-2.5-flash";
+          let wroteAny = false;
+          try {
+            selected = { upstream: geminiSearch, model: searchModel };
+            const gRes = await executeGoogleNative({
+              upstream: geminiSearch,
+              model: searchModel,
+              body: plan.transformedBody,
+              options: {},
+              signal,
+              isStream,
+              incomingHeaders,
+              audits: ctx.audits,
+              onFirstChunk() { ttfbMs = performance.now() - start; },
+              async writeSse(chunk) {
+                wroteAny = true;
+                signal.throwIfAborted();
+                if (!res.headersSent) sse(res);
+                const payloads = sseTranslator ? sseTranslator.transform(chunk) : [chunk];
+                for (const item of payloads) {
+                  if (!res.write(item)) await once(res, "drain", { signal });
+                }
+              },
+            });
+            ctx.audits.push({
+              rule: "web_search_routed",
+              detail: `Routed googleSearch to Gemini sidecar ${geminiSearch.name} (${searchModel})`,
+            });
+            usage = gRes.usage;
+            if (isStream) {
+              if (sseTranslator) {
+                if (!res.headersSent) sse(res);
+                for (const item of sseTranslator.finish()) {
+                  if (!res.write(item)) await once(res, "drain", { signal });
+                }
+              }
+              res.end();
+            } else {
+              ttfbMs = performance.now() - start;
+              const out = inboundFormat === "openai"
+                ? genAIFrameToOpenAIChat(gRes.response as GenAIStreamFrame, model || slotId)
+                : inboundFormat === "anthropic"
+                  ? genAIFrameToAnthropicMessage(gRes.response as GenAIStreamFrame, model || slotId)
+                  : gRes.response;
+              json(res, 200, out);
+            }
+            geminiHandled = true;
+          } catch (err) {
+            if (signal.aborted || wroteAny) throw err;
+            // Free-tier 403/429 or transient error on Gemini search -> transparently fall through to Tier 2/3!
+            const code = err instanceof UpstreamError ? err.statusCode : 500;
+            attempts.push({
+              upstreamId: geminiSearch.id,
+              model: searchModel,
+              statusCode: code,
+              error: `Gemini search sidecar fallback (HTTP ${code})`,
+            });
+            selected = undefined;
+          }
+        }
+        if (geminiHandled) return;
+
+        const query = extractSearchQuery(plan.transformedBody);
+        if (query) {
+          const searchOut = await runExternalSearchCascade(query, sidecarCfg, sidecars.getResolvedKeys(), signal);
+          plan.transformedBody = buildGroundedRequestBody(plan.transformedBody, searchOut);
+          synthesizedGrounding = buildGroundingMetadata(searchOut.query, searchOut.results);
+          ctx.audits.push({
+            rule: "web_search_synthesized",
+            detail: `Web search via ${searchOut.provider} (${searchOut.results.length} results, ${searchOut.elapsedMs}ms) + synthesized groundingMetadata`,
+            count: searchOut.results.length,
+          });
+        }
+      }
+
       const failoverOptions: FailoverOptions = {
         countTokens: operation === "countTokens", incomingHeaders, attempts,
         circuitBreaker,
@@ -291,6 +432,14 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       const result = await executeWithFailover(ctx, plan, failoverOptions);
       usage = result.usage;
       if (isStream) {
+        if (synthesizedGrounding && !sseTranslator) {
+          if (!res.headersSent) sse(res);
+          const groundingFrame: GenAIStreamFrame = {
+            candidates: [{ index: 0, groundingMetadata: synthesizedGrounding }],
+          };
+          const payload = "data: " + JSON.stringify(groundingFrame) + "\n\n";
+          if (!res.write(payload)) await once(res, "drain", { signal });
+        }
         if (sseTranslator) {
           if (!res.headersSent) sse(res);
           for (const item of sseTranslator.finish()) {
@@ -300,11 +449,15 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         res.end();
       } else {
         ttfbMs = performance.now() - start;
+        const rawFrame = result.response as GenAIStreamFrame;
+        if (synthesizedGrounding && rawFrame?.candidates?.[0]) {
+          rawFrame.candidates[0] = { ...rawFrame.candidates[0], groundingMetadata: synthesizedGrounding };
+        }
         const out = inboundFormat === "openai"
-          ? genAIFrameToOpenAIChat(result.response as GenAIStreamFrame, model || slotId)
+          ? genAIFrameToOpenAIChat(rawFrame, model || slotId)
           : inboundFormat === "anthropic"
-            ? genAIFrameToAnthropicMessage(result.response as GenAIStreamFrame, model || slotId)
-            : result.response;
+            ? genAIFrameToAnthropicMessage(rawFrame, model || slotId)
+            : rawFrame;
         json(res, 200, out);
       }
     } catch (error) {
@@ -475,11 +628,23 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         errorLogs.clear();
         res.writeHead(204).end();
         return;
+      case "GET /admin/capability-sidecars":
+        return json(res, 200, sidecars.getMasked(store.getUpstreams().upstreams));
+      case "PUT /admin/capability-sidecars": {
+        const body = await readBody(req);
+        return json(res, 200, sidecars.set(body, store.getUpstreams().upstreams));
+      }
+      case "POST /admin/capability-sidecars/test-search": {
+        const body = object(await readBody(req));
+        const query = typeof body.query === "string" && body.query.trim() ? body.query.trim() : "Antigravity Mirage";
+        const out = await runExternalSearchCascade(query, sidecars.get(), sidecars.getResolvedKeys(), signal);
+        return json(res, 200, { ok: out.results.length > 0, ...out });
+      }
       case "POST /admin/diagnostics/run": {
         const body = object(await readBody(req));
         const deepProbe = body.deepProbe === true;
         return json(res, 200, await runGlobalDiagnostics({
-          store, takeover, circuitBreaker, keyPool, capabilities, errorLogs, signal, deepProbe,
+          store, takeover, circuitBreaker, keyPool, capabilities, errorLogs, sidecars, signal, deepProbe,
         }));
       }
       case "GET /admin/stats": {

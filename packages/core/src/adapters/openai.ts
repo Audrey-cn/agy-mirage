@@ -54,6 +54,10 @@ export function buildOpenAIRequest(
   const generation = body.generationConfig;
   const { effort } = resolveThinkingEffort(opts.effort, body);
   function image({ mimeType, data }: NonNullable<GenAIPart["inlineData"]>): ContentPart {
+    if (!mimeType.toLowerCase().startsWith("image/")) {
+      audits.push({ rule: "attachment_downgraded", detail: `Downgraded non-image ${mimeType} attachment for OpenAI Chat` });
+      return { type: "text", text: `[Mirage: ${mimeType} attachment omitted — OpenAI Chat only accepts image/* inlineData]` };
+    }
     return flags.downgradeImagesToText
       ? { type: "text", text: imagePlaceholder(mimeType, audits) }
       : { type: "image_url", image_url: { url: "data:" + mimeType + ";base64," + data } };

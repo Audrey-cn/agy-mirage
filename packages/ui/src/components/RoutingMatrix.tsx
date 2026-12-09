@@ -1,6 +1,7 @@
 import {useState} from 'react';
 import {ArrowDown, ArrowUp, Brain, Image, Plus, Shield, SlidersHorizontal, Trash2, X, Zap} from 'lucide-react';
-import type {Effort, ModelCapabilityRecord, ProbeResult, Routes, Slot, Takeover, Upstream} from '../api/client';
+import type {CapabilitySidecarsState, Effort, ModelCapabilityRecord, ProbeResult, Routes, Slot, Takeover, Upstream, WebSearchTestResult} from '../api/client';
+import CapabilitySidecarsCard from './CapabilitySidecarsCard';
 import {fill, useI18n} from '../i18n.js';
 import {lookupModelDefaults} from '../model-defaults';
 import {PROVIDER_PRESETS} from '../presets';
@@ -17,12 +18,15 @@ export interface Props {
  routes:Routes;upstreams:Upstream[];save:(r:Routes)=>Promise<void>;
  capabilities?:ModelCapabilityRecord[];
  onSaveCapabilityOverride?:(payload:{upstreamId:string;model:string;supportsImages?:boolean;supportsThinking?:boolean})=>Promise<void>;
+ sidecars?:CapabilitySidecarsState|null;
+ onSaveSidecars?:(payload:Record<string,unknown>)=>Promise<void>;
+ onTestWebSearch?:(query?:string)=>Promise<WebSearchTestResult>;
  probe?:(id:string)=>Promise<string>;
  onProbe?:(slotId:string,live:boolean)=>Promise<ProbeResult>;
  takeover?:Takeover|null;takeoverPreview?:{before:unknown;after:unknown}|null;
  onApplyTakeover?:()=>void;onRestoreTakeover?:(source:string)=>void;onLoadTakeoverPreview?:()=>void;
 }
-export default function RoutingMatrix({routes,upstreams,capabilities=[],onSaveCapabilityOverride,save,probe,onProbe}:Props) {
+export default function RoutingMatrix({routes,upstreams,capabilities=[],onSaveCapabilityOverride,sidecars=null,onSaveSidecars,onTestWebSearch,save,probe,onProbe}:Props) {
  const {t,lang}=useI18n();
  const L=LABELS[lang];
  const [draft,setDraft]=useState<Slot|null>(null);
@@ -66,6 +70,7 @@ export default function RoutingMatrix({routes,upstreams,capabilities=[],onSaveCa
     <button className="icon-button danger" data-tooltip={lang==='zh'?'删除槽位':'Delete slot'} aria-label={lang==='zh'?'删除槽位':'Delete slot'} onClick={()=>remove(s)}><Trash2 size={14}/></button>
    </div>
   </div>})}{Array.from({length:Math.max(1,MIN_POSITIONS-slots.length)},(_,i)=><button key={i} className="dashed-slot-card" onClick={()=>open()}><Plus size={14}/> {fill(t.routing.emptySlot,{n:slots.length+i+1})}</button>)}</div>
+  {onSaveSidecars&&onTestWebSearch&&<CapabilitySidecarsCard state={sidecars} upstreams={upstreams} onSave={onSaveSidecars} onTestSearch={onTestWebSearch}/>}
 
   {draft&&<div className="modal-backdrop" onClick={()=>setDraft(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
    <div className="modal-header"><h3>{draft.displayName||t.routing.newSlot}</h3><button className="icon-button" title={t.modal.close} aria-label={t.modal.close} onClick={()=>setDraft(null)}><X size={16}/></button></div>

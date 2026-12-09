@@ -166,7 +166,7 @@ export function anthropicToGenAI(raw: unknown): { model: string; isStream: boole
               thought: true,
               ...(typeof b.signature === "string" ? { thoughtSignature: b.signature } : {}),
             });
-          } else if (b.type === "image") {
+          } else if (b.type === "image" || b.type === "document") {
             const src = object(b.source);
             if (src.type === "base64" && typeof src.media_type === "string" && typeof src.data === "string") {
               parts.push({ inlineData: { mimeType: src.media_type, data: src.data } });
@@ -211,19 +211,27 @@ export function anthropicToGenAI(raw: unknown): { model: string; isStream: boole
     }
   }
 
-  const tools = Array.isArray(req.tools)
-    ? [{
-        functionDeclarations: req.tools.flatMap(entry => {
-          const t = object(entry);
-          if (typeof t.name !== "string") return [];
-          return [{
-            name: t.name,
-            description: typeof t.description === "string" ? t.description : undefined,
-            parameters: t.input_schema && typeof t.input_schema === "object" ? t.input_schema as Record<string, unknown> : undefined,
-          }];
-        }),
-      }].filter(g => g.functionDeclarations.length > 0)
-    : undefined;
+  let hasAnthropicWebSearch = false;
+  const fnDecls = Array.isArray(req.tools)
+    ? req.tools.flatMap(entry => {
+        const t = object(entry);
+        const typeStr = typeof t.type === "string" ? t.type : "";
+        if (typeStr.startsWith("web_search")) {
+          hasAnthropicWebSearch = true;
+          return [];
+        }
+        if (typeof t.name !== "string") return [];
+        return [{
+          name: t.name,
+          description: typeof t.description === "string" ? t.description : undefined,
+          parameters: t.input_schema && typeof t.input_schema === "object" ? t.input_schema as Record<string, unknown> : undefined,
+        }];
+      })
+    : [];
+  const tools: GenAIRequestBody["tools"] = [
+    ...(fnDecls.length ? [{ functionDeclarations: fnDecls }] : []),
+    ...(hasAnthropicWebSearch ? [{ googleSearch: {} }] : []),
+  ];
 
   const generationConfig: GenAIRequestBody["generationConfig"] = {};
   if (typeof req.max_tokens === "number" && req.max_tokens > 0) generationConfig.maxOutputTokens = req.max_tokens;

@@ -24,6 +24,10 @@ export function buildOpenAIResponsesRequest(
   const ids = historyToolIds(audits, true);
 
   function image({ mimeType, data }: GenAIInlineData): ContentPart {
+    if (!mimeType.toLowerCase().startsWith("image/")) {
+      audits.push({ rule: "attachment_downgraded", detail: `Downgraded non-image ${mimeType} attachment for OpenAI Responses` });
+      return { type: "input_text", text: `[Mirage: ${mimeType} attachment omitted — unsupported inlineData MIME type]` };
+    }
     return flags.downgradeImagesToText
       ? { type: "input_text", text: imagePlaceholder(mimeType, audits) }
       : { type: "input_image", image_url: "data:" + mimeType + ";base64," + data, detail: "auto" };

@@ -24,7 +24,16 @@ export function buildAnthropicRequest(
   const messages: Array<{ role: "user" | "assistant"; content: Record<string, unknown>[] }> = [];
   const ids = historyToolIds(audits);
   const flags = upstream.sanitizer;
-  function image({ mimeType, data }: NonNullable<GenAIPart["inlineData"]>): Record<string, unknown> {
+  function attachment({ mimeType, data }: NonNullable<GenAIPart["inlineData"]>): Record<string, unknown> {
+    const lower = mimeType.toLowerCase();
+    if (lower === "application/pdf") {
+      audits.push({ rule: "pdf_document_mapped", detail: "Mapped PDF inlineData to native Anthropic document block" });
+      return { type: "document", source: { type: "base64", media_type: "application/pdf", data } };
+    }
+    if (!lower.startsWith("image/")) {
+      audits.push({ rule: "attachment_downgraded", detail: `Downgraded unsupported ${mimeType} attachment for Anthropic` });
+      return { type: "text", text: `[Mirage: ${mimeType} attachment omitted — unsupported by Anthropic Messages API]` };
+    }
     return flags.downgradeImagesToText
       ? { type: "text", text: imagePlaceholder(mimeType, audits) }
       : { type: "image", source: { type: "base64", media_type: mimeType, data } };
@@ -46,7 +55,7 @@ export function buildAnthropicRequest(
       } else if (part.text) {
         content.push({ type: "text", text: part.text });
       }
-      if (part.inlineData) content.push(image(part.inlineData));
+      if (part.inlineData) content.push(attachment(part.inlineData));
       if (part.functionCall && role === "assistant") {
         const { name, id, args } = part.functionCall;
         content.push({ type: "tool_use", id: ids.register(name, id), name, input: args ?? {} });
@@ -55,7 +64,7 @@ export function buildAnthropicRequest(
         const { name, id, response, parts: attachments } = part.functionResponse;
         const idForResult = ids.resolve(name, id);
         const result = typeof response === "string" ? response : JSON.stringify(response ?? null);
-        const images = (attachments ?? []).flatMap(part => part.inlineData ? [image(part.inlineData)] : []);
+        const images = (attachments ?? []).flatMap(part => part.inlineData ? [attachment(part.inlineData)] : []);
         if (idForResult) {
           results.push({
             type: "tool_result", tool_use_id: idForResult,

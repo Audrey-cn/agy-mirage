@@ -209,6 +209,10 @@ export interface GenAIFunctionDeclaration {
 
 export interface GenAITool {
   functionDeclarations?: GenAIFunctionDeclaration[];
+  googleSearch?: Record<string, unknown>;
+  googleSearchRetrieval?: Record<string, unknown>;
+  urlContext?: Record<string, unknown>;
+  codeExecution?: Record<string, unknown>;
 }
 
 export interface GenAIGenerationConfig {
@@ -217,6 +221,7 @@ export interface GenAIGenerationConfig {
   topP?: number;
   topK?: number;
   stopSequences?: string[];
+  responseModalities?: string[];
   thinkingConfig?: {
     thinkingBudget?: number;
     thinkingLevel?: string;
@@ -240,6 +245,20 @@ export interface GenAIUsageMetadata {
   cachedContentTokenCount?: number;
 }
 
+export interface GenAIGroundingMetadata {
+  webSearchQueries?: string[];
+  groundingChunks?: Array<{
+    web?: {
+      uri: string;
+      title: string;
+    };
+  }>;
+  groundingSupports?: Array<{
+    segment?: { startIndex?: number; endIndex?: number; text?: string };
+    groundingChunkIndices?: number[];
+  }>;
+}
+
 export interface GenAIStreamFrame {
   candidates?: Array<{
     content?: {
@@ -247,6 +266,7 @@ export interface GenAIStreamFrame {
       parts: GenAIPart[];
     };
     finishReason?: "STOP" | "MAX_TOKENS" | "SAFETY" | "OTHER" | string;
+    groundingMetadata?: GenAIGroundingMetadata;
     index: number;
   }>;
   usageMetadata?: GenAIUsageMetadata;
@@ -284,7 +304,13 @@ export interface SanitizerAuditEvent {
     | "key_rotated"
     | "history_images_pruned"
     | "context_overflow_failover"
-    | "thinking_runaway_rescued";
+    | "thinking_runaway_rescued"
+    | "web_search_routed"
+    | "web_search_synthesized"
+    | "image_sidecar_routed"
+    | "image_sidecar_unconfigured"
+    | "attachment_downgraded"
+    | "pdf_document_mapped";
   detail: string;
   count?: number;
 }
