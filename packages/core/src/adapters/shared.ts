@@ -271,15 +271,84 @@ export function imagePlaceholder(mimeType: string, audits: SanitizerAuditEvent[]
   return "[Image omitted: " + mimeType + "]";
 }
 
-export function parseArguments(raw: string, ctx: AdapterContext): Record<string, unknown> {
-  if (ctx.upstream.sanitizer.salvageMalformedToolJson) return salvageToolArguments(raw, ctx.audits);
-  try {
-    const value: unknown = JSON.parse(raw || "{}");
-    if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
-  } catch {
-    // Preserve the original payload for the caller.
+export function coerceToolArgsBySchema(
+  toolName: string | undefined,
+  args: Record<string, unknown>,
+  ctx: AdapterContext,
+): Record<string, unknown> {
+  if (!toolName) return args;
+  const decl = (ctx.body.tools ?? [])
+    .flatMap(t => t.functionDeclarations ?? [])
+    .find(d => d.name === toolName);
+  const schemaRoot = (decl?.parameters ?? (decl as unknown as { parametersJsonSchema?: Record<string, unknown> })?.parametersJsonSchema) as
+    | { properties?: Record<string, { type?: string }> }
+    | undefined;
+  const properties = schemaRoot?.properties;
+  if (!properties || typeof properties !== "object") return args;
+
+  let changed = false;
+  const out: Record<string, unknown> = { ...args };
+  for (const [key, val] of Object.entries(args)) {
+    const prop = properties[key];
+    const expectedType = typeof prop?.type === "string" ? prop.type.toLowerCase() : "";
+    if (!expectedType) continue;
+
+    if (expectedType === "object" && typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed.startsWith("{")) {
+        const parsed = salvageToolArguments(trimmed, ctx.audits);
+        if (!("_raw" in parsed)) {
+          out[key] = parsed;
+          changed = true;
+        }
+      }
+    } else if (expectedType === "array" && typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed.startsWith("[")) {
+        try {
+          const parsed: unknown = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {
+            out[key] = parsed;
+            changed = true;
+          }
+        } catch { /* leave as-is */ }
+      }
+    } else if ((expectedType === "integer" || expectedType === "number") && typeof val === "string") {
+      const trimmed = val.trim();
+      if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+        out[key] = Number(trimmed);
+        changed = true;
+      }
+    } else if (expectedType === "boolean" && typeof val === "string") {
+      const lower = val.trim().toLowerCase();
+      if (lower === "true" || lower === "false") {
+        out[key] = lower === "true";
+        changed = true;
+      }
+    } else if (expectedType === "string" && val !== null && typeof val === "object") {
+      out[key] = JSON.stringify(val);
+      changed = true;
+    }
   }
-  return { _raw: raw };
+  if (changed) {
+    ctx.audits.push({ rule: "tool_arg_coerced", detail: `Coerced tool arguments to match declared schema for ${toolName}` });
+  }
+  return out;
+}
+
+export function parseArguments(raw: string, ctx: AdapterContext, toolName?: string): Record<string, unknown> {
+  let parsed: Record<string, unknown> | undefined;
+  if (ctx.upstream.sanitizer.salvageMalformedToolJson) {
+    parsed = salvageToolArguments(raw, ctx.audits);
+  } else {
+    try {
+      const value: unknown = JSON.parse(raw || "{}");
+      if (value && typeof value === "object" && !Array.isArray(value)) parsed = value as Record<string, unknown>;
+    } catch {
+      // Preserve the original payload for the caller.
+    }
+  }
+  return coerceToolArgsBySchema(toolName, parsed ?? { _raw: raw }, ctx);
 }
 
 const SAFE_TOOL_ID_RE = /^[a-zA-Z0-9_-]{1,40}$/;

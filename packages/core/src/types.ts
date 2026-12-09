@@ -305,6 +305,7 @@ export interface SanitizerAuditEvent {
     | "stream_options_downgraded"
     | "think_tag_extracted"
     | "tool_json_salvaged"
+    | "tool_arg_coerced"
     | "image_downgraded"
     | "google_bearer_stripped"
     | "synergy_routed"

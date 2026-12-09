@@ -3,7 +3,7 @@ import { mapEffortToAnthropicBudget, resolveThinkingEffort, sanitizeSchema } fro
 import type { GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
 import {
   type AdapterContext, type AdapterOptions, type AdapterResult, UpstreamError,
-  createSseWriter, endpoint, events, finishReason, formatUpstreamHttpError, frame, historyToolIds, imagePlaceholder, isContextOverflowText,
+  coerceToolArgsBySchema, createSseWriter, endpoint, events, finishReason, formatUpstreamHttpError, frame, historyToolIds, imagePlaceholder, isContextOverflowText,
   maxTokens, normalizeImageMime, parseArguments, post, readJson, requireOk, systemText, tokenUsage,
 } from "./shared.js";
 
@@ -267,13 +267,15 @@ export function buildAnthropicRequest(
   return request;
 }
 
-function blockPart(block: AnthropicBlock): GenAIPart | undefined {
+function blockPart(block: AnthropicBlock, ctx?: AdapterContext): GenAIPart | undefined {
   if (block.type === "text" && block.text) return { text: block.text };
   if (block.type === "thinking" && (block.thinking || block.signature)) {
     return { text: block.thinking ?? "", thought: true, thoughtSignature: block.signature };
   }
   if (block.type === "tool_use" && block.name) {
-    return { functionCall: { id: block.id, name: block.name, args: block.input ?? {} } };
+    const rawArgs = block.input ?? {};
+    const args = ctx ? coerceToolArgsBySchema(block.name, rawArgs, ctx) : rawArgs;
+    return { functionCall: { id: block.id, name: block.name, args } };
   }
   return undefined;
 }
@@ -368,7 +370,7 @@ export async function executeAnthropic(ctx: AdapterContext): Promise<AdapterResu
     const u = result.usage;
     const usage = u ? anthropicUsage(u.input_tokens, u.output_tokens, u.cache_read_input_tokens, u.cache_creation_input_tokens) : undefined;
     return {
-      response: frame(result.content.flatMap(block => blockPart(block) ?? []), finishReason(result.stop_reason ?? "end_turn"), usage),
+      response: frame(result.content.flatMap(block => blockPart(block, ctx) ?? []), finishReason(result.stop_reason ?? "end_turn"), usage),
       usage,
     };
   }
@@ -409,8 +411,8 @@ export async function executeAnthropic(ctx: AdapterContext): Promise<AdapterResu
         break;
       case "content_block_stop":
         if (active?.block.type === "tool_use") {
-          const args = active.json ? parseArguments(active.json, ctx) : active.block.input;
-          part = blockPart({ ...active.block, input: args });
+          const args = active.json ? parseArguments(active.json, ctx, active.block.name) : active.block.input;
+          part = blockPart({ ...active.block, input: args }, ctx);
         } else if (active?.signature) {
           part = { text: "", thought: true, thoughtSignature: active.signature };
         }

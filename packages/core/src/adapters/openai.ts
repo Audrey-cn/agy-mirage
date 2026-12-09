@@ -311,7 +311,7 @@ class ChoiceState {
     }
     if (includeTools) {
       for (const [, tool] of [...this.tools].sort(([a], [b]) => a - b)) {
-        if (tool.name) parts.push({ functionCall: { id: tool.id, name: tool.name, args: parseArguments(tool.args, this.ctx) } });
+        if (tool.name) parts.push({ functionCall: { id: tool.id, name: tool.name, args: parseArguments(tool.args, this.ctx, tool.name) } });
       }
     }
     this.tools.clear();

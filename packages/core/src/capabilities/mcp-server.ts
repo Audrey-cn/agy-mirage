@@ -9,6 +9,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { salvageToolArguments } from "../sanitizer/tool-json.js";
 import type { SanitizerAuditEvent, UpstreamProfile } from "../types.js";
 import { executeImageSidecar } from "./image-sidecar.js";
 import type { CapabilitySidecarsConfig } from "./sidecars-store.js";
@@ -98,21 +99,23 @@ export async function handleMcpRequest(raw: unknown, ctx: McpHandleContext): Pro
     case "tools/call": {
       const params = (req.params && typeof req.params === "object") ? req.params : {};
       const toolName = typeof params.name === "string" ? params.name : "";
-      const args = (params.arguments && typeof params.arguments === "object")
-        ? (params.arguments as Record<string, unknown>)
-        : {};
+      const audits: SanitizerAuditEvent[] = [];
+      const args = parseMcpArguments(params.arguments, audits);
       if (toolName !== "mirage_generate_image") {
         return rpcErr(id, -32601, `Unknown MCP tool: ${toolName}`);
       }
-      const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+      const prompt = firstNonEmptyString(args.prompt, args.Prompt, args.description, args.text, args.query);
       if (!prompt) {
+        const receivedType = typeof params.arguments;
+        const receivedKeys = Object.keys(args);
         return rpcOk(id, {
           isError: true,
-          content: [{ type: "text", text: "Missing required argument: prompt" }],
+          content: [{
+            type: "text",
+            text: `Missing required argument: prompt (received type=${receivedType}, keys=[${receivedKeys.join(", ")}])`,
+          }],
         });
       }
-
-      const audits: SanitizerAuditEvent[] = [];
       try {
         const imgResult = await executeImageSidecar({
           requestedModel: "mirage-mcp-image",
@@ -148,7 +151,7 @@ export async function handleMcpRequest(raw: unknown, ctx: McpHandleContext): Pro
         }
 
         const ext = extensionForMime(inline.mimeType || "image/png");
-        const requestedOut = typeof args.output_path === "string" ? args.output_path.trim() : "";
+        const requestedOut = firstNonEmptyString(args.output_path, args.outputPath, args.path);
         let targetPath: string;
         if (requestedOut && isAbsolute(requestedOut)) {
           targetPath = extname(requestedOut) ? requestedOut : `${requestedOut}${ext}`;
@@ -200,6 +203,39 @@ export async function handleMcpRequest(raw: unknown, ctx: McpHandleContext): Pro
     default:
       return rpcErr(id, -32601, `Method not found: ${method}`);
   }
+}
+
+function firstNonEmptyString(...values: unknown[]): string {
+  for (const val of values) {
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return "";
+}
+
+function parseMcpArguments(raw: unknown, audits: SanitizerAuditEvent[]): Record<string, unknown> {
+  let current: unknown = raw;
+  for (let i = 0; i < 2 && typeof current === "string"; i++) {
+    const trimmed = current.trim();
+    if (!trimmed) return {};
+    try {
+      current = JSON.parse(trimmed);
+      continue;
+    } catch {
+      const salvaged = salvageToolArguments(trimmed, audits);
+      if (!("_raw" in salvaged)) return salvaged;
+      return {};
+    }
+  }
+  if (!current || typeof current !== "object" || Array.isArray(current)) return {};
+  const obj = current as Record<string, unknown>;
+  if (!obj.prompt && !obj.Prompt) {
+    const nested = obj.Arguments ?? obj.arguments;
+    if (nested !== undefined) {
+      const unwrapped = parseMcpArguments(nested, audits);
+      if (Object.keys(unwrapped).length > 0) return unwrapped;
+    }
+  }
+  return obj;
 }
 
 export function resolveAntigravityMcpConfigPath(agyConfigPath?: string): string {

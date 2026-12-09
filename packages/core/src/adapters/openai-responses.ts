@@ -210,7 +210,7 @@ interface ResponsesEvent {
 function toolPart(item: OutputItem, ctx: AdapterContext): GenAIPart | undefined {
   if (item.type !== "function_call" || !item.name) return undefined;
   return { functionCall: {
-    id: item.call_id ?? item.id, name: item.name, args: parseArguments(item.arguments ?? "", ctx),
+    id: item.call_id ?? item.id, name: item.name, args: parseArguments(item.arguments ?? "", ctx, item.name),
   } };
 }
 

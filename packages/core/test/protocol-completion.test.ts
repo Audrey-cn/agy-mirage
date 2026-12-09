@@ -1317,6 +1317,17 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
       assert.equal(called.result?.content?.[1]?.type, "image");
       assert.equal(called.result?.content?.[1]?.data, tinyPng);
 
+      // 2b. MCP tools/call with stringified arguments JSON (when an MCP bridge forwards raw string)
+      const calledStr = await fetch(`${base}/mcp`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 4, method: "tools/call",
+          params: { name: "mirage_generate_image", arguments: JSON.stringify({ prompt: "A blue prism" }) },
+        }),
+      }).then(r => r.json()) as { result?: { isError?: boolean; content?: Array<{ type: string; data?: string }> } };
+      assert.equal(Boolean(calledStr.result?.isError), false);
+      assert.equal(calledStr.result?.content?.[1]?.data, tinyPng);
+
       // 3. One-click install into isolated mcp_config.json
       const inst = await fetch(`${base}/admin/mcp/install`, { method: "POST", headers: H }).then(r => r.json()) as { installed: boolean };
       assert.equal(inst.installed, true);
@@ -1326,5 +1337,37 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
       mock.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("coerces stringified OBJECT tool arguments (e.g. call_mcp_tool.Arguments) back to real objects", async () => {
+    const { coerceToolArgsBySchema } = await import("../src/adapters/shared.js");
+    const audits: SanitizerAuditEvent[] = [];
+    const ctx = {
+      body: {
+        tools: [{
+          functionDeclarations: [{
+            name: "call_mcp_tool",
+            parameters: {
+              type: "OBJECT",
+              properties: {
+                ServerName: { type: "STRING" },
+                ToolName: { type: "STRING" },
+                Arguments: { type: "OBJECT" },
+              },
+            },
+          }],
+        }],
+      },
+      audits,
+    } as unknown as Parameters<typeof coerceToolArgsBySchema>[2];
+
+    const coerced = coerceToolArgsBySchema("call_mcp_tool", {
+      ServerName: "mirage-image",
+      ToolName: "mirage_generate_image",
+      Arguments: "{\"prompt\": \"A cute Shiba Inu\", \"output_path\": \"/tmp/shiba.png\"}",
+    }, ctx);
+
+    assert.deepEqual(coerced.Arguments, { prompt: "A cute Shiba Inu", output_path: "/tmp/shiba.png" });
+    assert.ok(audits.some(a => a.rule === "tool_arg_coerced"));
   });
 });
