@@ -1370,4 +1370,25 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
     assert.deepEqual(coerced.Arguments, { prompt: "A cute Shiba Inu", output_path: "/tmp/shiba.png" });
     assert.ok(audits.some(a => a.rule === "tool_arg_coerced"));
   });
+
+  it("injects static cache-safe Mirage MCP image routing hint only when call_mcp_tool is present", async () => {
+    const { injectMirageImageMcpHint } = await import("../src/capabilities/mcp-server.js");
+    const noMcp: GenAIRequestBody = {
+      systemInstruction: { parts: [{ text: "Base prompt" }] },
+      contents: [{ role: "user", parts: [{ text: "Draw a cat" }] }],
+      tools: [{ functionDeclarations: [{ name: "read_file" }] }],
+    };
+    assert.equal(injectMirageImageMcpHint(noMcp), noMcp);
+
+    const withMcp: GenAIRequestBody = {
+      systemInstruction: { parts: [{ text: "Base prompt" }] },
+      contents: [{ role: "user", parts: [{ text: "Draw a cat" }] }],
+      tools: [{ functionDeclarations: [{ name: "call_mcp_tool" }] }],
+    };
+    const once = injectMirageImageMcpHint(withMcp);
+    assert.equal(once.systemInstruction?.parts?.length, 2);
+    assert.ok(once.systemInstruction?.parts?.[1]?.text?.includes("mirage_generate_image"));
+    // Idempotent across turns
+    assert.equal(injectMirageImageMcpHint(once), once);
+  });
 });

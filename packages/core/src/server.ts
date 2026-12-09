@@ -14,7 +14,7 @@ import { CapabilitySidecarStore } from "./capabilities/sidecars-store.js";
 import { executeImageSidecar, isImageGenerationRequest } from "./capabilities/image-sidecar.js";
 import { detectFastTierTask, resolveFastTierTarget } from "./capabilities/fast-tier.js";
 import {
-  getMirageMcpStatus, handleMcpRequest, installMirageMcpConfig, resolveAntigravityMcpConfigPath,
+  getMirageMcpStatus, handleMcpRequest, injectMirageImageMcpHint, installMirageMcpConfig, resolveAntigravityMcpConfigPath,
 } from "./capabilities/mcp-server.js";
 import {
   buildGroundedRequestBody, buildGroundingMetadata, extractSearchQuery,
@@ -338,6 +338,17 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           }],
         }
       : await pipeline.resolve(ctx, id => store.getUpstream(id));
+
+    // When Mirage's Image Sidecar + MCP image server are active, steer Antigravity's main agent
+    // directly to `mirage_generate_image` on Turn 1 instead of wasting retries on the cloud-only
+    // `image-generator` subagent. Static append preserves 100% Prompt Cache hit rate.
+    if (!stateless && !ctx.countTokens && sidecarCfg.image.mode !== "off") {
+      const mcpPath = resolveAntigravityMcpConfigPath(options.configPath);
+      const mcpUrl = `http://${HOST}:${listeningPort()}/mcp`;
+      if (getMirageMcpStatus(mcpPath, mcpUrl).installed) {
+        plan.transformedBody = injectMirageImageMcpHint(plan.transformedBody);
+      }
+    }
     const attempts: InspectorRecord["failoverAttempts"] = [];
 
     let selected: (typeof plan.targets)[number] | undefined;

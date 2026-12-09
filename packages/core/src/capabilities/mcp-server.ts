@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { salvageToolArguments } from "../sanitizer/tool-json.js";
-import type { SanitizerAuditEvent, UpstreamProfile } from "../types.js";
+import type { GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
 import { executeImageSidecar } from "./image-sidecar.js";
 import type { CapabilitySidecarsConfig } from "./sidecars-store.js";
 
@@ -37,7 +37,7 @@ export interface McpHandleResult {
 const TOOL_DEFINITION = {
   name: "mirage_generate_image",
   description:
-    "Generate an image from a text prompt using the image generation model configured in Mirage (e.g. Agnes AI, FLUX, Gemini, OpenAI) and save it to disk. Use this tool whenever the user asks to generate, draw, or create an image.",
+    "PREFERRED image generation tool in Mirage gateway mode. Generate an image directly from a text prompt using the image model configured in Mirage (e.g. Agnes AI, FLUX, Gemini, OpenAI) and save it to disk. Always call this tool directly instead of delegating to the built-in `image-generator` subagent (which is unavailable under custom gateway mode).",
   inputSchema: {
     type: "object",
     properties: {
@@ -53,6 +53,32 @@ const TOOL_DEFINITION = {
     required: ["prompt"],
   },
 };
+
+const MCP_SERVER_INSTRUCTIONS =
+  "In Mirage custom gateway mode, the built-in `image-generator` subagent and `generate_image` tool are unavailable. Always call `mirage_generate_image` on MCP server `mirage-image` directly via `call_mcp_tool` with `Arguments: {\"prompt\": \"...\"}`.";
+
+const MIRAGE_IMAGE_ROUTING_HINT =
+  "[Mirage Gateway Routing Note] In local Mirage gateway mode, the built-in `image-generator` subagent and `generate_image` tool are unavailable (`no image generation models available`). Whenever the user asks to generate, draw, or create an image, DO NOT invoke `image-generator`; instead call the MCP tool `mirage_generate_image` on server `mirage-image` directly via `call_mcp_tool` with `Arguments: {\"prompt\": \"...\"}` (and optional `output_path`).";
+
+export function injectMirageImageMcpHint(body: GenAIRequestBody): GenAIRequestBody {
+  const hasCallMcpTool = (body.tools ?? []).some(t =>
+    (t.functionDeclarations ?? []).some(fn => fn.name === "call_mcp_tool"),
+  );
+  if (!hasCallMcpTool) return body;
+
+  const existing = body.systemInstruction ?? body.system_instruction;
+  const existingParts = existing?.parts ?? [];
+  if (existingParts.some(p => typeof p.text === "string" && p.text.includes("[Mirage Gateway Routing Note]"))) {
+    return body;
+  }
+  const nextSystem = {
+    ...existing,
+    parts: [...existingParts, { text: MIRAGE_IMAGE_ROUTING_HINT }],
+  };
+  return body.system_instruction && !body.systemInstruction
+    ? { ...body, system_instruction: nextSystem }
+    : { ...body, systemInstruction: nextSystem };
+}
 
 function rpcOk(id: string | number | null, result: unknown): McpHandleResult {
   return { status: 200, body: { jsonrpc: "2.0", id, result }, audits: [] };
@@ -90,6 +116,7 @@ export async function handleMcpRequest(raw: unknown, ctx: McpHandleContext): Pro
         protocolVersion: clientVersion,
         capabilities: { tools: {} },
         serverInfo: { name: "mirage-image", version: "0.3.0" },
+        instructions: MCP_SERVER_INSTRUCTIONS,
       });
     }
     case "ping":
