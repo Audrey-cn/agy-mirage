@@ -27,6 +27,7 @@ export function openaiToGenAI(raw: unknown): { model: string; isStream: boolean;
   const isStream = req.stream === true;
   const sysParts: GenAIPart[] = [];
   const contents: GenAIContent[] = [];
+  const toolNamesById = new Map<string, string>();
 
   if (Array.isArray(req.messages)) {
     for (const entry of req.messages) {
@@ -46,7 +47,7 @@ export function openaiToGenAI(raw: unknown): { model: string; isStream: boolean;
 
       if (role === "tool") {
         const toolCallId = typeof msg.tool_call_id === "string" ? msg.tool_call_id : undefined;
-        const name = typeof msg.name === "string" ? msg.name : "tool";
+        const name = (typeof msg.name === "string" && msg.name) || (toolCallId ? toolNamesById.get(toolCallId) : undefined) || "tool";
         contents.push({
           role: "user",
           parts: [{ functionResponse: { id: toolCallId, name, response: msg.content ?? "" } }],
@@ -69,6 +70,7 @@ export function openaiToGenAI(raw: unknown): { model: string; isStream: boolean;
             const urlObj = typeof b.image_url === "string" ? b.image_url : String(object(b.image_url).url ?? "");
             const inline = parseDataUrl(urlObj);
             if (inline) parts.push({ inlineData: inline });
+            else if (/^https?:\/\//i.test(urlObj)) parts.push({ fileData: { mimeType: "image/jpeg", fileUri: urlObj } });
           }
         }
       }
@@ -77,9 +79,11 @@ export function openaiToGenAI(raw: unknown): { model: string; isStream: boolean;
           const call = object(tc);
           const fn = object(call.function);
           if (typeof fn.name === "string") {
+            const callId = typeof call.id === "string" ? call.id : undefined;
+            if (callId) toolNamesById.set(callId, fn.name);
             parts.push({
               functionCall: {
-                id: typeof call.id === "string" ? call.id : undefined,
+                id: callId,
                 name: fn.name,
                 args: safeJson(fn.arguments),
               },
@@ -119,6 +123,18 @@ export function openaiToGenAI(raw: unknown): { model: string; isStream: boolean;
   else if (Array.isArray(req.stop)) generationConfig.stopSequences = req.stop.filter((s): s is string => typeof s === "string");
   if (typeof req.reasoning_effort === "string") {
     generationConfig.thinkingConfig = { thinkingLevel: req.reasoning_effort };
+  }
+  if (req.response_format && typeof req.response_format === "object") {
+    const rf = object(req.response_format);
+    if (rf.type === "json_object") {
+      generationConfig.responseMimeType = "application/json";
+    } else if (rf.type === "json_schema") {
+      generationConfig.responseMimeType = "application/json";
+      const js = object(rf.json_schema);
+      if (js.schema && typeof js.schema === "object") {
+        generationConfig.responseSchema = js.schema as Record<string, unknown>;
+      }
+    }
   }
 
   let toolConfig: GenAIRequestBody["toolConfig"];
@@ -166,6 +182,7 @@ export function anthropicToGenAI(raw: unknown): { model: string; isStream: boole
   }
 
   const contents: GenAIContent[] = [];
+  const toolNamesById = new Map<string, string>();
   if (Array.isArray(req.messages)) {
     for (const entry of req.messages) {
       const msg = object(entry);
@@ -188,17 +205,22 @@ export function anthropicToGenAI(raw: unknown): { model: string; isStream: boole
             const src = object(b.source);
             if (src.type === "base64" && typeof src.media_type === "string" && typeof src.data === "string") {
               parts.push({ inlineData: { mimeType: src.media_type, data: src.data } });
+            } else if (src.type === "url" && typeof src.url === "string") {
+              parts.push({ fileData: { mimeType: b.type === "document" ? "application/pdf" : "image/jpeg", fileUri: src.url } });
             }
           } else if (b.type === "tool_use" && typeof b.name === "string") {
+            const callId = typeof b.id === "string" ? b.id : undefined;
+            if (callId) toolNamesById.set(callId, b.name);
             parts.push({
               functionCall: {
-                id: typeof b.id === "string" ? b.id : undefined,
+                id: callId,
                 name: b.name,
                 args: safeJson(b.input),
               },
             });
           } else if (b.type === "tool_result") {
             const toolId = typeof b.tool_use_id === "string" ? b.tool_use_id : undefined;
+            const resolvedName = (toolId ? toolNamesById.get(toolId) : undefined) || "tool";
             const attachments: GenAIPart[] = [];
             let textResp = "";
             if (typeof b.content === "string") textResp = b.content;
@@ -217,8 +239,8 @@ export function anthropicToGenAI(raw: unknown): { model: string; isStream: boole
             parts.push({
               functionResponse: {
                 id: toolId,
-                name: "tool",
-                response: textResp,
+                name: resolvedName,
+                response: b.is_error === true ? { is_error: true, error: textResp } : textResp,
                 ...(attachments.length ? { parts: attachments } : {}),
               },
             });
@@ -510,14 +532,19 @@ export function createAnthropicSseTranslator(model: string) {
       if (cand?.finishReason) stopReason = mapFinishToAnthropic(cand.finishReason, hasTools);
       for (const p of cand?.content?.parts ?? []) {
         ensureStart(out);
-        if (p.thought && p.text) {
+        if (p.thought && (p.text || p.thoughtSignature)) {
           if (activeType !== "thinking") {
             closeActive(out);
             blockIndex++;
             activeType = "thinking";
             out.push(emit("content_block_start", { type: "content_block_start", index: blockIndex, content_block: { type: "thinking", thinking: "" } }));
           }
-          out.push(emit("content_block_delta", { type: "content_block_delta", index: blockIndex, delta: { type: "thinking_delta", thinking: p.text } }));
+          if (p.text) {
+            out.push(emit("content_block_delta", { type: "content_block_delta", index: blockIndex, delta: { type: "thinking_delta", thinking: p.text } }));
+          }
+          if (p.thoughtSignature) {
+            out.push(emit("content_block_delta", { type: "content_block_delta", index: blockIndex, delta: { type: "signature_delta", signature: p.thoughtSignature } }));
+          }
         } else if (p.text) {
           if (activeType !== "text") {
             closeActive(out);
@@ -552,11 +579,292 @@ export function createAnthropicSseTranslator(model: string) {
         type: "message_delta",
         delta: { stop_reason: hasTools ? "tool_use" : stopReason, stop_sequence: null },
         usage: {
+          input_tokens: lastUsage?.promptTokenCount ?? 0,
           output_tokens: lastUsage?.candidatesTokenCount ?? 0,
           ...(lastUsage?.cachedContentTokenCount ? { cache_read_input_tokens: lastUsage.cachedContentTokenCount } : {}),
         },
       }));
       out.push(emit("message_stop", { type: "message_stop" }));
+      return out;
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI Responses API Inbound (POST /v1/responses — Codex Desktop / CLI)
+// ---------------------------------------------------------------------------
+
+export function openaiResponsesToGenAI(raw: unknown): { model: string; isStream: boolean; body: GenAIRequestBody } {
+  const req = object(raw);
+  const model = typeof req.model === "string" ? req.model.trim() : "";
+  const isStream = req.stream === true;
+  const sysParts: GenAIPart[] = [];
+  if (typeof req.instructions === "string" && req.instructions.trim()) {
+    sysParts.push({ text: req.instructions });
+  }
+
+  const contents: GenAIContent[] = [];
+  const toolNamesById = new Map<string, string>();
+  const pushContentParts = (role: "user" | "model", content: unknown) => {
+    const parts: GenAIPart[] = [];
+    if (typeof content === "string" && content) {
+      parts.push({ text: content });
+    } else if (Array.isArray(content)) {
+      for (const item of content) {
+        const b = object(item);
+        if ((b.type === "input_text" || b.type === "output_text" || b.type === "text") && typeof b.text === "string") {
+          parts.push({ text: b.text });
+        } else if (b.type === "input_image" || b.type === "image_url") {
+          const urlStr = typeof b.image_url === "string" ? b.image_url : String(object(b.image_url).url ?? "");
+          const inline = parseDataUrl(urlStr);
+          if (inline) parts.push({ inlineData: inline });
+          else if (/^https?:\/\//i.test(urlStr)) parts.push({ fileData: { mimeType: "image/jpeg", fileUri: urlStr } });
+        }
+      }
+    }
+    if (parts.length) contents.push({ role, parts });
+  };
+
+  if (typeof req.input === "string") {
+    if (req.input) contents.push({ role: "user", parts: [{ text: req.input }] });
+  } else if (Array.isArray(req.input)) {
+    for (const entry of req.input) {
+      if (typeof entry === "string") {
+        if (entry) contents.push({ role: "user", parts: [{ text: entry }] });
+        continue;
+      }
+      const item = object(entry);
+      if (item.type === "function_call" && typeof item.name === "string") {
+        const callId = typeof item.call_id === "string" ? item.call_id : (typeof item.id === "string" ? item.id : undefined);
+        if (callId) toolNamesById.set(callId, item.name);
+        contents.push({
+          role: "model",
+          parts: [{ functionCall: { id: callId, name: item.name, args: safeJson(item.arguments) } }],
+        });
+        continue;
+      }
+      if (item.type === "function_call_output") {
+        const callId = typeof item.call_id === "string" ? item.call_id : undefined;
+        const name = (callId ? toolNamesById.get(callId) : undefined) || "tool";
+        contents.push({
+          role: "user",
+          parts: [{ functionResponse: { id: callId, name, response: item.output ?? "" } }],
+        });
+        continue;
+      }
+      const role = typeof item.role === "string" ? item.role : "user";
+      if (role === "system" || role === "developer") {
+        if (typeof item.content === "string" && item.content) sysParts.push({ text: item.content });
+        else if (Array.isArray(item.content)) {
+          for (const sub of item.content) {
+            const s = object(sub);
+            if (typeof s.text === "string") sysParts.push({ text: s.text });
+          }
+        }
+        continue;
+      }
+      pushContentParts(role === "assistant" ? "model" : "user", item.content);
+    }
+  }
+
+  let hasWebSearch = false;
+  const fnDecls = Array.isArray(req.tools)
+    ? req.tools.flatMap(entry => {
+        const t = object(entry);
+        const typeStr = typeof t.type === "string" ? t.type : "";
+        if (typeStr.startsWith("web_search")) {
+          hasWebSearch = true;
+          return [];
+        }
+        if (typeof t.name !== "string") return [];
+        return [{
+          name: t.name,
+          description: typeof t.description === "string" ? t.description : undefined,
+          parameters: t.parameters && typeof t.parameters === "object" ? t.parameters as Record<string, unknown> : undefined,
+        }];
+      })
+    : [];
+  const tools: GenAIRequestBody["tools"] = [
+    ...(fnDecls.length ? [{ functionDeclarations: fnDecls }] : []),
+    ...(hasWebSearch ? [{ googleSearch: {} }] : []),
+  ];
+
+  const generationConfig: GenAIRequestBody["generationConfig"] = {};
+  if (typeof req.max_output_tokens === "number" && req.max_output_tokens > 0) {
+    generationConfig.maxOutputTokens = req.max_output_tokens;
+  }
+  if (typeof req.temperature === "number") generationConfig.temperature = req.temperature;
+  if (typeof req.top_p === "number") generationConfig.topP = req.top_p;
+  if (req.reasoning && typeof req.reasoning === "object") {
+    const r = object(req.reasoning);
+    if (typeof r.effort === "string") generationConfig.thinkingConfig = { thinkingLevel: r.effort };
+  }
+  if (req.text && typeof req.text === "object") {
+    const fmt = object(object(req.text).format);
+    if (fmt.type === "json_object") {
+      generationConfig.responseMimeType = "application/json";
+    } else if (fmt.type === "json_schema") {
+      generationConfig.responseMimeType = "application/json";
+      if (fmt.schema && typeof fmt.schema === "object") {
+        generationConfig.responseSchema = fmt.schema as Record<string, unknown>;
+      }
+    }
+  }
+
+  let toolConfig: GenAIRequestBody["toolConfig"];
+  if (req.tool_choice === "none") toolConfig = { functionCallingConfig: { mode: "NONE" } };
+  else if (req.tool_choice === "auto") toolConfig = { functionCallingConfig: { mode: "AUTO" } };
+  else if (req.tool_choice === "required") toolConfig = { functionCallingConfig: { mode: "ANY" } };
+  else if (req.tool_choice && typeof req.tool_choice === "object") {
+    const tc = object(req.tool_choice);
+    if (typeof tc.name === "string" && tc.name) {
+      toolConfig = { functionCallingConfig: { mode: "ANY", allowedFunctionNames: [tc.name] } };
+    }
+  }
+
+  return {
+    model,
+    isStream,
+    body: {
+      ...(sysParts.length ? { systemInstruction: { parts: sysParts } } : {}),
+      contents,
+      ...(tools.length ? { tools } : {}),
+      ...(toolConfig ? { toolConfig } : {}),
+      ...(Object.keys(generationConfig).length ? { generationConfig } : {}),
+    },
+  };
+}
+
+export function genAIFrameToOpenAIResponses(frame: GenAIStreamFrame, model: string, id = `resp_${randomUUID().replace(/-/g, "").slice(0, 24)}`) {
+  const parts = frame.candidates?.[0]?.content?.parts ?? [];
+  const text = parts.filter(p => !p.thought && typeof p.text === "string").map(p => p.text!).join("");
+  const output: Array<Record<string, unknown>> = [];
+  if (text) {
+    output.push({
+      id: `msg_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
+      type: "message",
+      status: "completed",
+      role: "assistant",
+      content: [{ type: "output_text", text, annotations: [] }],
+    });
+  }
+  for (const p of parts) {
+    if (!p.functionCall) continue;
+    const callId = p.functionCall.id || `call_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    output.push({
+      id: `fc_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
+      type: "function_call",
+      status: "completed",
+      call_id: callId,
+      name: p.functionCall.name,
+      arguments: JSON.stringify(p.functionCall.args ?? {}),
+    });
+  }
+  const usage = frame.usageMetadata;
+  return {
+    id,
+    object: "response",
+    created_at: Math.floor(Date.now() / 1000),
+    status: frame.candidates?.[0]?.finishReason === "MAX_TOKENS" ? "incomplete" : "completed",
+    model,
+    output,
+    output_text: text,
+    usage: usage ? {
+      input_tokens: usage.promptTokenCount,
+      output_tokens: usage.candidatesTokenCount,
+      total_tokens: usage.totalTokenCount,
+      ...(usage.cachedContentTokenCount ? { input_tokens_details: { cached_tokens: usage.cachedContentTokenCount } } : {}),
+      ...(usage.thoughtsTokenCount ? { output_tokens_details: { reasoning_tokens: usage.thoughtsTokenCount } } : {}),
+    } : undefined,
+  };
+}
+
+export function createOpenAIResponsesSseTranslator(model: string) {
+  const respId = `resp_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+  const msgId = `msg_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  const parser = createGenAISseFrameParser();
+  let started = false;
+  let fullText = "";
+  const toolItems: Array<Record<string, unknown>> = [];
+  let lastUsage: GenAIStreamFrame["usageMetadata"];
+  let finishReason: string | undefined;
+
+  const emit = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const ensureStart = (out: string[]) => {
+    if (started) return;
+    started = true;
+    out.push(emit("response.created", {
+      type: "response.created",
+      response: { id: respId, object: "response", status: "in_progress", model, output: [] },
+    }));
+  };
+
+  const translateFrames = (frames: GenAIStreamFrame[]): string[] => {
+    const out: string[] = [];
+    for (const frame of frames) {
+      if (frame.usageMetadata) lastUsage = frame.usageMetadata;
+      const cand = frame.candidates?.[0];
+      if (cand?.finishReason) finishReason = cand.finishReason;
+      for (const p of cand?.content?.parts ?? []) {
+        ensureStart(out);
+        if (!p.thought && p.text) {
+          fullText += p.text;
+          out.push(emit("response.output_text.delta", {
+            type: "response.output_text.delta",
+            item_id: msgId,
+            output_index: 0,
+            content_index: 0,
+            delta: p.text,
+          }));
+        } else if (p.functionCall) {
+          const itemId = `fc_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+          const callId = p.functionCall.id || `call_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+          const argsStr = JSON.stringify(p.functionCall.args ?? {});
+          const fcItem = { id: itemId, type: "function_call", status: "completed", call_id: callId, name: p.functionCall.name, arguments: argsStr };
+          toolItems.push(fcItem);
+          out.push(emit("response.output_item.added", { type: "response.output_item.added", item: { ...fcItem, status: "in_progress", arguments: "" } }));
+          out.push(emit("response.function_call_arguments.delta", { type: "response.function_call_arguments.delta", item_id: itemId, delta: argsStr }));
+          out.push(emit("response.output_item.done", { type: "response.output_item.done", item: fcItem }));
+        }
+      }
+    }
+    return out;
+  };
+
+  return {
+    transform(chunk: string | Uint8Array): string[] {
+      return translateFrames(parser.push(chunk));
+    },
+    finish(): string[] {
+      const out = translateFrames(parser.flush());
+      ensureStart(out);
+      const output: Array<Record<string, unknown>> = [];
+      if (fullText) {
+        output.push({
+          id: msgId,
+          type: "message",
+          status: "completed",
+          role: "assistant",
+          content: [{ type: "output_text", text: fullText, annotations: [] }],
+        });
+      }
+      output.push(...toolItems);
+      out.push(emit("response.completed", {
+        type: "response.completed",
+        response: {
+          id: respId,
+          object: "response",
+          status: finishReason === "MAX_TOKENS" ? "incomplete" : "completed",
+          model,
+          output,
+          output_text: fullText,
+          usage: lastUsage ? {
+            input_tokens: lastUsage.promptTokenCount,
+            output_tokens: lastUsage.candidatesTokenCount,
+            total_tokens: lastUsage.totalTokenCount,
+          } : undefined,
+        },
+      }));
       return out;
     },
   };

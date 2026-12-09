@@ -1,10 +1,10 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { executeGoogleNative, UpstreamError } from "./adapters/index.js";
+import { estimateGenAITokens, executeGoogleNative, UpstreamError } from "./adapters/index.js";
 import {
-  anthropicToGenAI, createAnthropicSseTranslator, createOpenAISseTranslator,
-  genAIFrameToAnthropicMessage, genAIFrameToOpenAIChat, openaiToGenAI,
+  anthropicToGenAI, createAnthropicSseTranslator, createOpenAIResponsesSseTranslator, createOpenAISseTranslator,
+  genAIFrameToAnthropicMessage, genAIFrameToOpenAIChat, genAIFrameToOpenAIResponses, openaiResponsesToGenAI, openaiToGenAI,
 } from "./adapters/inbound.js";
 import { CapabilitySidecarStore } from "./capabilities/sidecars-store.js";
 import { executeImageSidecar, isImageGenerationRequest } from "./capabilities/image-sidecar.js";
@@ -238,9 +238,25 @@ export function createMirageServer(options: MirageServerOptions = {}) {
     return address && typeof address === "object" ? address.port : port;
   }
 
+  type InboundFormat = "genai" | "openai" | "openai-responses" | "anthropic";
+
+  function formatInboundNonStream(frame: GenAIStreamFrame, modelName: string, format: InboundFormat): unknown {
+    if (format === "openai") return genAIFrameToOpenAIChat(frame, modelName);
+    if (format === "openai-responses") return genAIFrameToOpenAIResponses(frame, modelName);
+    if (format === "anthropic") return genAIFrameToAnthropicMessage(frame, modelName);
+    return frame;
+  }
+
+  function makeInboundSseTranslator(modelName: string, format: InboundFormat) {
+    if (format === "openai") return createOpenAISseTranslator(modelName);
+    if (format === "openai-responses") return createOpenAIResponsesSseTranslator(modelName);
+    if (format === "anthropic") return createAnthropicSseTranslator(modelName);
+    return undefined;
+  }
+
   async function runModel(
     req: IncomingMessage, res: ServerResponse, signal: AbortSignal, model: string, operation: string,
-    body: GenAIRequestBody, inboundFormat: "genai" | "openai" | "anthropic" = "genai",
+    body: GenAIRequestBody, inboundFormat: InboundFormat = "genai",
   ): Promise<void> {
     const { slotId: rawSlot, effort } = parseModelEffort(model);
     const routes = store.getRoutes();
@@ -271,11 +287,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       const outFrame = imgResult.frame;
       if (isStream) {
         sse(res);
-        const sseTranslator = inboundFormat === "openai"
-          ? createOpenAISseTranslator(model || slotId)
-          : inboundFormat === "anthropic"
-            ? createAnthropicSseTranslator(model || slotId)
-            : undefined;
+        const sseTranslator = makeInboundSseTranslator(model || slotId, inboundFormat);
         const rawChunk = "data: " + JSON.stringify(outFrame) + "\n\n";
         const payloads = sseTranslator ? [...sseTranslator.transform(rawChunk), ...sseTranslator.finish()] : [rawChunk];
         for (const item of payloads) {
@@ -283,12 +295,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         }
         res.end();
       } else {
-        const out = inboundFormat === "openai"
-          ? genAIFrameToOpenAIChat(outFrame, model || slotId)
-          : inboundFormat === "anthropic"
-            ? genAIFrameToAnthropicMessage(outFrame, model || slotId)
-            : outFrame;
-        json(res, 200, out);
+        json(res, 200, formatInboundNonStream(outFrame, model || slotId, inboundFormat));
       }
       inspector.push({
         id: ctx.requestId, timestamp: new Date().toISOString(), slotId,
@@ -325,13 +332,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       const incomingHeaders = new Headers();
       const authorization = header(req, "authorization");
       if (authorization) incomingHeaders.set("authorization", authorization);
-      const sseTranslator = isStream
-        ? (inboundFormat === "openai"
-            ? createOpenAISseTranslator(model || slotId)
-            : inboundFormat === "anthropic"
-              ? createAnthropicSseTranslator(model || slotId)
-              : undefined)
-        : undefined;
+      const sseTranslator = isStream ? makeInboundSseTranslator(model || slotId, inboundFormat) : undefined;
 
       // ── Capability Sidecar 2: 4-Tier Web Search Grounding Cascade ──
       let synthesizedGrounding: ReturnType<typeof buildGroundingMetadata> | undefined;
@@ -380,12 +381,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
               res.end();
             } else {
               ttfbMs = performance.now() - start;
-              const out = inboundFormat === "openai"
-                ? genAIFrameToOpenAIChat(gRes.response as GenAIStreamFrame, model || slotId)
-                : inboundFormat === "anthropic"
-                  ? genAIFrameToAnthropicMessage(gRes.response as GenAIStreamFrame, model || slotId)
-                  : gRes.response;
-              json(res, 200, out);
+              json(res, 200, formatInboundNonStream(gRes.response as GenAIStreamFrame, model || slotId, inboundFormat));
             }
             geminiHandled = true;
           } catch (err) {
@@ -491,12 +487,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         if (synthesizedGrounding && rawFrame?.candidates?.[0]) {
           rawFrame.candidates[0] = { ...rawFrame.candidates[0], groundingMetadata: synthesizedGrounding };
         }
-        const out = inboundFormat === "openai"
-          ? genAIFrameToOpenAIChat(rawFrame, model || slotId)
-          : inboundFormat === "anthropic"
-            ? genAIFrameToAnthropicMessage(rawFrame, model || slotId)
-            : rawFrame;
-        json(res, 200, out);
+        json(res, 200, formatInboundNonStream(rawFrame, model || slotId, inboundFormat));
       }
     } catch (error) {
       statusCode = signal.aborted ? 499 : error instanceof UpstreamError ? error.statusCode : 500;
@@ -890,6 +881,14 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         const { model, isStream, body } = openaiToGenAI(await readBody(req));
         return await runModel(req, res, signal, model, isStream ? "streamGenerateContent" : "generateContent", body, "openai");
       }
+      if (req.method === "POST" && path === "/v1/responses") {
+        const { model, isStream, body } = openaiResponsesToGenAI(await readBody(req));
+        return await runModel(req, res, signal, model, isStream ? "streamGenerateContent" : "generateContent", body, "openai-responses");
+      }
+      if (req.method === "POST" && path === "/v1/messages/count_tokens") {
+        const { body } = anthropicToGenAI(await readBody(req));
+        return json(res, 200, { input_tokens: estimateGenAITokens(body) });
+      }
       if (req.method === "POST" && path === "/v1/messages") {
         const { model, isStream, body } = anthropicToGenAI(await readBody(req));
         return await runModel(req, res, signal, model, isStream ? "streamGenerateContent" : "generateContent", body, "anthropic");
@@ -905,8 +904,26 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       const upstream = error instanceof UpstreamError;
       const status = upstream ? (error.statusCode >= 400 ? error.statusCode : 502) : 400;
       const message = upstream ? error.message : "Invalid request or configuration";
-      if (res.headersSent) res.end("data: " + JSON.stringify({ error: { code: status, message } }) + "\n\n");
-      else json(res, status, { error: { code: status, message } });
+      const reqPath = (req.url ?? "").split("?")[0] ?? "";
+      if (res.headersSent) {
+        res.end("data: " + JSON.stringify({ error: { code: status, message } }) + "\n\n");
+      } else if (reqPath.startsWith("/v1/messages")) {
+        const errType = status === 400 ? "invalid_request_error"
+          : status === 401 ? "authentication_error"
+          : status === 403 ? "permission_error"
+          : status === 404 ? "not_found_error"
+          : status === 429 ? "rate_limit_error"
+          : "api_error";
+        json(res, status, { type: "error", error: { type: errType, message } });
+      } else if (reqPath === "/v1/chat/completions" || reqPath === "/v1/responses") {
+        const errType = status === 400 ? "invalid_request_error"
+          : status === 401 ? "authentication_error"
+          : status === 429 ? "rate_limit_error"
+          : "api_error";
+        json(res, status, { error: { message, type: errType, code: String(status) } });
+      } else {
+        json(res, status, { error: { code: status, message } });
+      }
     }
   }
 

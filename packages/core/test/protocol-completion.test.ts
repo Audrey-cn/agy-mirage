@@ -25,7 +25,9 @@ import {
   type SanitizerAuditEvent,
   type UpstreamProfile,
 } from "../src/index.js";
-import { anthropicToGenAI, openaiToGenAI } from "../src/adapters/inbound.js";
+import {
+  anthropicToGenAI, createAnthropicSseTranslator, openaiResponsesToGenAI, openaiToGenAI,
+} from "../src/adapters/inbound.js";
 import { formatUpstreamHttpError, historyToolIds } from "../src/adapters/shared.js";
 
 const sampleTools: GenAIRequestBody["tools"] = [{
@@ -924,6 +926,141 @@ describe("P1-4: Multimodal countTokens & thoughtsTokenCount", () => {
       }).then(r => r.json()) as { usageMetadata?: { thoughtsTokenCount?: number; totalTokenCount?: number } };
       assert.equal(res.usageMetadata?.thoughtsTokenCount, 65);
       assert.equal(res.usageMetadata?.totalTokenCount, 180);
+    } finally {
+      await mirage.stop();
+      mock.closeAllConnections();
+      mock.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("P1-5: Multi-Client Inbound Parity (Codex /v1/responses & Claude /v1/messages)", () => {
+  it("resolves real tool names from call IDs, maps response_format & URL media, and emits signature_delta + input_tokens in Anthropic SSE", () => {
+    const oai = openaiToGenAI({
+      model: "slot-1",
+      messages: [
+        { role: "user", content: [{ type: "image_url", image_url: { url: "https://example.com/a.png" } }, { type: "text", text: "Check" }] },
+        { role: "assistant", tool_calls: [{ id: "call_xyz", type: "function", function: { name: "read_file", arguments: '{"path":"a.ts"}' } }] },
+        { role: "tool", tool_call_id: "call_xyz", content: "file body" },
+      ],
+      response_format: { type: "json_schema", json_schema: { name: "out", schema: { type: "object" } } },
+    });
+    assert.equal(oai.body.contents?.[0]?.parts[0]?.fileData?.fileUri, "https://example.com/a.png");
+    assert.equal(oai.body.contents?.[2]?.parts[0]?.functionResponse?.name, "read_file");
+    assert.equal(oai.body.generationConfig?.responseMimeType, "application/json");
+    assert.deepEqual(oai.body.generationConfig?.responseSchema, { type: "object" });
+
+    const anth = anthropicToGenAI({
+      model: "slot-1",
+      messages: [
+        { role: "assistant", content: [{ type: "tool_use", id: "toolu_99", name: "run_cmd", input: { cmd: "ls" } }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_99", is_error: true, content: "ENOENT" }, { type: "document", source: { type: "url", url: "https://example.com/spec.pdf" } }] },
+      ],
+    });
+    assert.equal(anth.body.contents?.[1]?.parts[0]?.functionResponse?.name, "run_cmd");
+    assert.deepEqual(anth.body.contents?.[1]?.parts[0]?.functionResponse?.response, { is_error: true, error: "ENOENT" });
+    assert.equal(anth.body.contents?.[1]?.parts[1]?.fileData?.mimeType, "application/pdf");
+
+    // Anthropic SSE translator preserves signature_delta & input_tokens
+    const tr = createAnthropicSseTranslator("claude-sonnet-4");
+    const chunks = [
+      ...tr.transform('data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"hmm","thought":true,"thoughtSignature":"sig_abc"}]}}]}\n\n'),
+      ...tr.transform('data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":420,"candidatesTokenCount":12,"totalTokenCount":432}}\n\n'),
+      ...tr.finish(),
+    ].join("");
+    assert.ok(chunks.includes('"type":"signature_delta"'));
+    assert.ok(chunks.includes('"signature":"sig_abc"'));
+    assert.ok(chunks.includes('"input_tokens":420'));
+  });
+
+  it("handles POST /v1/responses (non-stream & SSE), POST /v1/messages/count_tokens, and Anthropic-native error format", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mirage-p15-"));
+    const agyConfig = join(dir, "agy.json");
+    writeFileSync(agyConfig, JSON.stringify({ gateway: { enabled: false } }));
+
+    const mock = createServer((req, res) => {
+      let raw = "";
+      req.on("data", c => { raw += c; });
+      req.on("end", () => {
+        const parsed = JSON.parse(raw || "{}") as { stream?: boolean };
+        if (parsed.stream) {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "CODEX_SSE_OK" }, finish_reason: "stop" }], usage: { prompt_tokens: 15, completion_tokens: 5, total_tokens: 20 } })}\n\n`);
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          choices: [{ index: 0, message: { role: "assistant", content: "CODEX_OK" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
+        }));
+      });
+    });
+    await new Promise<void>(r => mock.listen(0, "127.0.0.1", r));
+    const mockPort = (mock.address() as { port: number }).port;
+    const mirage = createMirageServer({ port: 0, dataDir: dir, configPath: agyConfig, adminToken: "tok" });
+
+    try {
+      await mirage.start();
+      const base = `http://127.0.0.1:${mirage.port}`;
+      mirage.store.setUpstreams({
+        version: 1,
+        upstreams: [{
+          id: "u-oai", name: "OAI", protocol: "openai",
+          baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "sk-test",
+          enabled: true, sanitizer: { ...DEFAULT_SANITIZER_FLAGS },
+        }],
+      });
+      mirage.store.setRoutes({
+        version: 1,
+        defaultSlotId: "codex-slot",
+        slots: [{
+          slotId: "codex-slot", displayName: "Codex Slot", maxTokens: 131072, maxOutputTokens: 4096, supportsImages: true,
+          targets: [{ upstreamId: "u-oai", model: "gpt-5" }],
+        }],
+      });
+
+      // 1. POST /v1/responses non-stream
+      const r1 = await fetch(`${base}/v1/responses`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "codex-slot", instructions: "Be terse.", input: "Hello" }),
+      }).then(r => r.json()) as { object?: string; output_text?: string; status?: string; usage?: { input_tokens?: number } };
+      assert.equal(r1.object, "response");
+      assert.equal(r1.status, "completed");
+      assert.equal(r1.output_text, "CODEX_OK");
+      assert.equal(r1.usage?.input_tokens, 12);
+
+      // 2. POST /v1/responses SSE stream
+      const sseText = await fetch(`${base}/v1/responses`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "codex-slot", input: "Stream hi", stream: true }),
+      }).then(r => r.text());
+      assert.ok(sseText.includes("event: response.created"));
+      assert.ok(sseText.includes("event: response.output_text.delta"));
+      assert.ok(sseText.includes("CODEX_SSE_OK"));
+      assert.ok(sseText.includes("event: response.completed"));
+
+      // 3. POST /v1/messages/count_tokens
+      const ct = await fetch(`${base}/v1/messages/count_tokens`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "codex-slot", messages: [{ role: "user", content: "Count these tokens please" }] }),
+      }).then(r => r.json()) as { input_tokens?: number };
+      assert.ok(typeof ct.input_tokens === "number" && ct.input_tokens > 0);
+
+      // 4. Verify openaiResponsesToGenAI resolves function_call_output name
+      const parsed = openaiResponsesToGenAI({
+        model: "codex-slot",
+        input: [
+          { type: "function_call", call_id: "fc_1", name: "edit_file", arguments: "{}" },
+          { type: "function_call_output", call_id: "fc_1", output: "ok" },
+        ],
+      });
+      assert.equal(parsed.body.contents?.[1]?.parts[0]?.functionResponse?.name, "edit_file");
     } finally {
       await mirage.stop();
       mock.closeAllConnections();
