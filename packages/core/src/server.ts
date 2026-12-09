@@ -1120,6 +1120,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
   const server = createServer((req, res) => { void handle(req, res); });
   return {
     server, store, inspector, takeover, adminToken, bridgeToken, mcpToken, clientToken, host: HOST,
+    get activeRequests() { return active.size; },
     get port() { return listeningPort(); },
     async start(): Promise<void> {
       if (server.listening) return;

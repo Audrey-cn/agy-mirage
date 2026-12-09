@@ -38,19 +38,26 @@ export default function SettingsDeck({
   const desktop = typeof window === 'undefined' ? undefined : window.mirageDesktop;
   const [version,setVersion] = useState('');
   const [update,setUpdate] = useState<{latest:string;available:boolean}>();
-  const [phase,setPhase] = useState<'idle'|'checking'|'downloading'|'saved'|'failed'>('idle');
+  const [phase,setPhase] = useState<'idle'|'checking'|'downloading'|'saved'|'failed'|'ready'|'busy'|'installing'|'installFailed'>('idle');
   useEffect(()=>{ void desktop?.version?.().then(setVersion).catch(()=>setPhase('failed')); },[desktop]);
-  const busyUpdate = phase==='checking' || phase==='downloading';
+  const busyUpdate = phase==='checking' || phase==='downloading' || phase==='installing';
+  const canInstall = phase==='ready' || phase==='busy';
   async function checkUpdate() {
     setPhase('checking');
     setUpdate(undefined);
-    try { setUpdate(await desktop!.checkUpdate!()); setPhase('idle'); }
+    try { const info=await desktop!.checkUpdate!(); setUpdate(info); setPhase(info.ready?'ready':'idle'); }
     catch { setPhase('failed'); }
   }
   async function getUpdate() {
     if (!update?.available) return;
-    setPhase('downloading');
-    try { await desktop!.downloadUpdate!(update.latest); setPhase('saved'); }
+    try {
+      if (!canInstall) {
+        setPhase('downloading');
+        if (await desktop!.downloadUpdate!(update.latest) !== 'ready') { setPhase('saved'); return; }
+      }
+      setPhase('installing');
+      setPhase(await desktop!.installUpdate!(update.latest));
+    }
     catch { setUpdate(undefined); setPhase('failed'); }
   }
   const [tab, setTab] = useState<SettingsTab>(takeover?.configInvalid ? 'backups' : 'engine');
@@ -379,12 +386,17 @@ export default function SettingsDeck({
                 </button>
                 {update?.available && phase!=='saved' && (
                   <button className="primary-button download-update" disabled={busyUpdate} onClick={getUpdate}>
-                    {phase==='downloading' ? L('下载中…','Downloading…') : L('下载安装包','Download installer')}
+                    {phase==='installing' ? L('准备安装…','Preparing…') : canInstall ? L('安装并重启','Install and restart')
+                    : phase==='downloading' ? L('下载中…','Downloading…') : L('下载安装包','Download installer')}
                   </button>
                 )}
               </div>
-              <span className="update-status" role={phase==='failed'?'alert':'status'}>
+              <span className="update-status" role={phase==='failed' || phase==='installFailed'?'alert':'status'}>
                 {phase==='failed' ? L('更新检查、下载或校验失败。请检查网络后重试。','Update check, download or verification failed. Check your network and retry.')
+                  : phase==='ready' ? L('已校验','Verified')+' v'+update?.latest
+                  : phase==='busy' ? L('网关仍有请求，请在完成后重试安装。','Gateway requests are active. Retry after they finish.')
+                  : phase==='installing' ? L('准备安装','Preparing')+' v'+update?.latest+'…'
+                  : phase==='installFailed' ? L('无法安装，原版本仍在运行。请重新下载或检查安装权限。','Installation failed. Mirage is still running. Download again or check permissions.')
                   : phase==='saved' ? L('已校验安装包。请在下载目录中打开并完成安装。','Verified. Open the installer in Downloads to finish.')
                   : phase==='downloading' && update ? L('下载并校验','Downloading and verifying')+' v'+update.latest+'…'
                   : update ? L('GitHub 正式版','GitHub release')+' v'+update.latest+(update.available?'':L(' · 无需更新',' · No update needed'))

@@ -114,7 +114,7 @@ For local API access alone, skip the Antigravity bridge. Open Clients and copy t
 
 ## Desktop updates
 
-Open Settings → About and choose Check for updates. Mirage contacts GitHub on demand and offers a matching installer for a newer stable release. After checking the file size and SHA-256, it reveals the package in the file manager. Save your work, quit Mirage, install the update and reopen the app to verify the version and gateway status.
+Open Settings → About and choose Check for updates. Mirage checks stable GitHub releases on demand and verifies the size and SHA-256 of the download. Starting with 0.3.3, macOS installs in a writable /Applications or ~/Applications folder using default launch settings offer Install and restart or Later. Let active requests finish before the brief gateway restart. If the new app exits before startup completes, Mirage attempts to restore the previous version. Versions through 0.3.2, Windows, Linux and unsupported install locations still require manual installation.
 
 If your build lacks the update button, use the [latest release](https://github.com/Audrey-cn/agy-mirage/releases/latest). The checksum manifest and installer share a release channel. Review the operating system’s signing prompts as well.
 

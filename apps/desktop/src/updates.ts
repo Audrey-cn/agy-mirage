@@ -49,6 +49,8 @@ export function checksum(sums:string,asset:Asset) {
   return hash;
 }
 
+export type VerifiedDownload={file:string;version:string;digest:string};
+
 export async function downloadRelease(current:string, requested:string, downloads:string) {
   // Resolve again in the main process. The renderer cannot supply a URL or path.
   const {latest,available,asset}=await inspectRelease(current,process.platform,process.arch,!process.env.APPIMAGE);
@@ -81,7 +83,7 @@ export async function downloadRelease(current:string, requested:string, download
       } finally { await f.close(); }
       if(bytes!==asset.size || hash.digest('hex')!==expected) throw Error('Integrity failure');
       await rename(tmp,dest);
-      return dest;
+      return {file:dest,version:latest,digest:expected} satisfies VerifiedDownload;
     } catch(e) {
       await rm(folder,{force:true,recursive:true});
       throw e;

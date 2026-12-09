@@ -1,4 +1,5 @@
-import { inspectRelease, downloadRelease } from './updates.js';
+import {launchSwap, markReady, stageUpdate, updateArg, writableBundle} from './mac-update.js';
+import { inspectRelease, downloadRelease, type VerifiedDownload } from './updates.js';
 import { app, screen, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -41,6 +42,8 @@ let tray: Tray | null = null;
 let isQuitting = false;
 let quitConfirmed = false;
 let quitPromptOpen = false;
+let installing = false;
+const rolledBack = process.argv.includes('--mirage-rollback');
 const lastNotifiedAt = new Map<string, number>();
 
 function getUiDistIndex(): string {
@@ -376,7 +379,7 @@ async function requestQuit(): Promise<void> {
     app.quit();
     return;
   }
-  if (quitPromptOpen) return;
+  if (quitPromptOpen || installing) return;
   quitPromptOpen = true;
   try {
     if (mirage) {
@@ -518,19 +521,67 @@ function setupTray(): void {
 
 function setupIpc(): void {
   let downloading = false;
+  let pending: VerifiedDownload | undefined;
+  const installTarget = async () => {
+    if (!app.isPackaged || process.platform !== "darwin" || UI_DEV_URL ||
+        process.env.MIRAGE_DATA_DIR || process.env.MIRAGE_CONFIG_PATH || process.env.MIRAGE_PORT) return;
+    return writableBundle(process.execPath, homedir()).catch(() => undefined);
+  };
   ipcMain.handle("mirage:version", () => app.getVersion());
   ipcMain.handle("mirage:check-update", async event => {
     if (event.sender !== deckWindow?.webContents) throw Error("Invalid sender");
     const {latest,available} = await inspectRelease(app.getVersion(),process.platform,process.arch,!process.env.APPIMAGE);
-    return {latest,available};
+    return {latest,available,ready:available && pending?.version===latest};
   });
   ipcMain.handle("mirage:download-update", async (event, version:string) => {
-    if (event.sender !== deckWindow?.webContents || downloading) throw Error("Update unavailable");
+    if (event.sender !== deckWindow?.webContents || downloading || installing) throw Error("Update unavailable");
     downloading = true;
     try {
-      const file = await downloadRelease(app.getVersion(),version,app.getPath("downloads"));
-      shell.showItemInFolder(file);
+      pending = undefined;
+      const verified = await downloadRelease(app.getVersion(),version,app.getPath("downloads"));
+      if (await installTarget()) {
+        pending = verified;
+        return "ready";
+      }
+      shell.showItemInFolder(verified.file);
+      return "saved";
     } finally { downloading = false; }
+  });
+  ipcMain.handle("mirage:install-update", async (event, version:string) => {
+    const download = pending;
+    if (!deckWindow || event.sender !== deckWindow.webContents || event.senderFrame !== event.sender.mainFrame ||
+        !download || download.version !== version || installing || downloading || isQuitting || quitPromptOpen) {
+      throw Error("No verified update");
+    }
+    installing = true;
+    try {
+      const {response} = await dialog.showMessageBox(deckWindow, {
+        type: "question",
+        message: L(`安装 Mirage v${version} 并重启？`, `Install Mirage v${version} and restart?`),
+        detail: L("已校验安装包。重启时本地网关将短暂离线，接管设置保持不变。请先保存工作。",
+                  "Installer verified. The gateway will briefly go offline. Your routing settings will stay in place. Save your work first."),
+        buttons: [L("安装并重启","Install and restart"), L("稍后","Later")],
+        defaultId: 1, cancelId: 1,
+      });
+      if (response !== 0) return "ready";
+      if (mirage?.activeRequests) return "busy";
+      const bundle = await installTarget();
+      if (!bundle) throw Error("Cannot replace bundle");
+      const stage = await stageUpdate(download,app.getVersion(),bundle);
+      if (mirage?.activeRequests) {
+        rmSync(stage,{recursive:true,force:true});
+        return "busy";
+      }
+      await launchSwap(bundle,stage);
+      isQuitting = quitConfirmed = true;
+      await mirage?.stop().catch(() => {});
+      app.quit();
+      return "installing";
+    } catch {
+      pending = undefined;
+      shell.showItemInFolder(download.file);
+      return "installFailed";
+    } finally { installing = false; }
   });
   ipcMain.handle("mirage:language", (event,lang:unknown) => {
     if (event.sender!==deckWindow?.webContents || (lang!=="zh" && lang!=="en") || language===lang) return;
@@ -601,7 +652,7 @@ if (!hasSingleInstanceLock) {
 
     const prefs = readDesktopPrefs();
     // Optional Auto-Takeover on Launch: engages when slots exist and config is Official Direct or Missing
-    if (prefs.autoTakeoverOnLaunch) {
+    if (prefs.autoTakeoverOnLaunch && !updateArg && !rolledBack) {
       try {
         const routes = mirage.store.getRoutes();
         const status = mirage.takeover.status();
@@ -628,13 +679,19 @@ if (!hasSingleInstanceLock) {
     }
 
     app.on("activate", () => createDeckWindow());
+    if (updateArg) await markReady();
+    if (rolledBack) void dialog.showMessageBox({
+      type: "warning",
+      message: L("新版未能启动，已恢复原版本。","Startup failed. Your previous version was restored."),
+      detail: L("请检查系统安装权限，或从下载目录手动安装。","Check macOS permissions or install manually from Downloads."),
+    });
   }).catch(err => {
     console.error("[mirage-desktop] startup failed:", err);
     const msg = err instanceof Error ? err.message : String(err);
     const detail = /EADDRINUSE/i.test(msg)
       ? L(`本地端口 ${PORT} 已被其他进程占用。请关闭冲突进程或通过 MIRAGE_PORT 指定其他端口后重试。\n\n原始错误：${msg}`, `Port ${PORT} is in use. Close the conflicting application or set MIRAGE_PORT.\n\n${msg}`)
       : msg;
-    dialog.showErrorBox(L("Mirage 启动失败", "Mirage failed to start"), detail);
+    if (!updateArg) dialog.showErrorBox(L("Mirage 启动失败", "Mirage failed to start"), detail);
     quitConfirmed = true;
     app.exit(1);
   });

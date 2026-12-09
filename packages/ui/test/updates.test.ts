@@ -35,7 +35,7 @@ it('verifies before exposing a download and removes corrupt files',async()=>{
     await expect(downloadRelease('1.0.0','1.0.1',dir)).rejects.toThrow();
     expect(await readdir(dir)).toEqual([]);
     body='good';
-    expect(await readFile(await downloadRelease('1.0.0','1.0.1',dir),'utf8')).toBe('good');
+    expect(await readFile((await downloadRelease('1.0.0','1.0.1',dir)).file,'utf8')).toBe('good');
   } finally {await rm(dir,{recursive:true,force:true});}
 });
 
@@ -61,7 +61,7 @@ it.each([false,true])('uses inactivity instead of total download time (stalled=%
       await expect(download).rejects.toMatchObject({name:'AbortError'});
       expect(await readdir(dir)).toEqual([]);
     } else {
-      expect(await readFile(await download,'utf8')).toBe('abcdef');
+      expect(await readFile((await download).file,'utf8')).toBe('abcdef');
     }
     expect(vi.getTimerCount()).toBe(0);
   } finally {
