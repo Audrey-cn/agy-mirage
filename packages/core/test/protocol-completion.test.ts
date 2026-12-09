@@ -270,3 +270,39 @@ describe("Protocol Completion #3: urlContext reader & SSRF guard", () => {
     assert.ok(sysText.includes("Illustrative examples."));
   });
 });
+
+describe("Protocol Completion #4: fileData external URI mapping", () => {
+  it("maps public image/PDF fileData URLs and safely downgrades private/non-image URIs", () => {
+    const body: GenAIRequestBody = {
+      contents: [{
+        role: "user",
+        parts: [
+          { text: "Inspect these files" },
+          { fileData: { mimeType: "image/png", fileUri: "https://example.com/a.png" } },
+          { fileData: { mimeType: "application/pdf", fileUri: "https://example.com/spec.pdf" } },
+          { fileData: { mimeType: "image/png", fileUri: "http://127.0.0.1:8080/secret.png" } },
+          { fileData: { mimeType: "video/mp4", fileUri: "gs://bucket/demo.mp4" } },
+        ],
+      }],
+    };
+
+    const oaiAudits: SanitizerAuditEvent[] = [];
+    const oai = buildOpenAIRequest("gpt-4o", body, false, baseUpstream, {}, oaiAudits) as {
+      messages: Array<{ content: Array<{ type: string; image_url?: { url: string }; text?: string }> }>;
+    };
+    const oaiParts = oai.messages[0]?.content ?? [];
+    assert.ok(oaiParts.some(p => p.type === "image_url" && p.image_url?.url === "https://example.com/a.png"));
+    assert.ok(!oaiParts.some(p => p.type === "image_url" && p.image_url?.url.includes("127.0.0.1")));
+    assert.equal(oaiAudits.filter(a => a.rule === "attachment_downgraded").length, 3);
+
+    const anthAudits: SanitizerAuditEvent[] = [];
+    const anth = buildAnthropicRequest("claude-sonnet-4-5", body, false, { ...baseUpstream, protocol: "anthropic" }, {}, anthAudits) as {
+      messages: Array<{ content: Array<{ type: string; source?: { type: string; url: string }; text?: string }> }>;
+    };
+    const anthParts = anth.messages[0]?.content ?? [];
+    assert.ok(anthParts.some(p => p.type === "image" && p.source?.url === "https://example.com/a.png"));
+    assert.ok(anthParts.some(p => p.type === "document" && p.source?.url === "https://example.com/spec.pdf"));
+    assert.ok(anthAudits.some(a => a.rule === "pdf_document_mapped"));
+    assert.equal(anthAudits.filter(a => a.rule === "attachment_downgraded").length, 2);
+  });
+});

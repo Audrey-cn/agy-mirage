@@ -1,3 +1,4 @@
+import { isPublicHttpUrl } from "../capabilities/url-context.js";
 import { InlineThinkSplitter, mapEffortToOpenAI, resolveThinkingEffort, sanitizeSchema } from "../sanitizer/index.js";
 import type { GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
 import {
@@ -62,6 +63,14 @@ export function buildOpenAIRequest(
       ? { type: "text", text: imagePlaceholder(mimeType, audits) }
       : { type: "image_url", image_url: { url: "data:" + mimeType + ";base64," + data } };
   }
+  function fileRef({ mimeType, fileUri }: NonNullable<GenAIPart["fileData"]>): ContentPart {
+    const lower = (mimeType ?? "").toLowerCase();
+    if (lower.startsWith("image/") && isPublicHttpUrl(fileUri) && !flags.downgradeImagesToText) {
+      return { type: "image_url", image_url: { url: fileUri } };
+    }
+    audits.push({ rule: "attachment_downgraded", detail: `Converted external fileData (${mimeType || "unknown"}) to safe text reference` });
+    return { type: "text", text: `[Mirage: external file reference (${mimeType || "unknown"}) — ${fileUri}]` };
+  }
   for (const turn of body.contents ?? []) {
     if (turn.role === "system") continue;
     const assistant = turn.role === "model";
@@ -74,6 +83,7 @@ export function buildOpenAIRequest(
         else parts.push({ type: "text", text: part.text });
       }
       if (part.inlineData) parts.push(image(part.inlineData));
+      if (part.fileData) parts.push(fileRef(part.fileData));
       if (assistant && part.functionCall) {
         const { name, id, args } = part.functionCall;
         calls.push({ id: ids.register(name, id), type: "function", function: { name, arguments: JSON.stringify(args ?? {}) } });

@@ -1,3 +1,4 @@
+import { isPublicHttpUrl } from "../capabilities/url-context.js";
 import { mapEffortToAnthropicBudget, resolveThinkingEffort, sanitizeSchema } from "../sanitizer/index.js";
 import type { GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
 import {
@@ -39,6 +40,21 @@ export function buildAnthropicRequest(
       : { type: "image", source: { type: "base64", media_type: mimeType, data } };
   }
 
+  function fileRef({ mimeType, fileUri }: NonNullable<GenAIPart["fileData"]>): Record<string, unknown> {
+    const lower = (mimeType ?? "").toLowerCase();
+    if (isPublicHttpUrl(fileUri)) {
+      if (lower.startsWith("image/") && !flags.downgradeImagesToText) {
+        return { type: "image", source: { type: "url", url: fileUri } };
+      }
+      if (lower === "application/pdf") {
+        audits.push({ rule: "pdf_document_mapped", detail: "Mapped PDF fileData URL to native Anthropic document block" });
+        return { type: "document", source: { type: "url", url: fileUri } };
+      }
+    }
+    audits.push({ rule: "attachment_downgraded", detail: `Converted external fileData (${mimeType || "unknown"}) to safe text reference` });
+    return { type: "text", text: `[Mirage: external file reference (${mimeType || "unknown"}) — ${fileUri}]` };
+  }
+
   for (const turn of body.contents ?? []) {
     if (turn.role === "system") continue;
     const role = turn.role === "model" ? "assistant" : "user";
@@ -56,6 +72,7 @@ export function buildAnthropicRequest(
         content.push({ type: "text", text: part.text });
       }
       if (part.inlineData) content.push(attachment(part.inlineData));
+      if (part.fileData) content.push(fileRef(part.fileData));
       if (part.functionCall && role === "assistant") {
         const { name, id, args } = part.functionCall;
         content.push({ type: "tool_use", id: ids.register(name, id), name, input: args ?? {} });
