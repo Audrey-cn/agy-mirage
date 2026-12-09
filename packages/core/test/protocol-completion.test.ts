@@ -12,6 +12,7 @@ import {
   createMirageServer,
   DEFAULT_SANITIZER_FLAGS,
   extractUrlsFromLatestUserTurn,
+  foldHistoricalToolOutputs,
   htmlToCleanText,
   isPublicHttpUrl,
   type GenAIRequestBody,
@@ -304,5 +305,33 @@ describe("Protocol Completion #4: fileData external URI mapping", () => {
     assert.ok(anthParts.some(p => p.type === "document" && p.source?.url === "https://example.com/spec.pdf"));
     assert.ok(anthAudits.some(a => a.rule === "pdf_document_mapped"));
     assert.equal(anthAudits.filter(a => a.rule === "attachment_downgraded").length, 2);
+  });
+});
+
+describe("Protocol Completion #5: Historical oversized tool output smart folding", () => {
+  it("folds oversized earlier functionResponse head+tail while keeping the latest 2 turns 100% intact", () => {
+    const hugeOld = "START_MARKER_" + "x".repeat(35_000) + "_END_MARKER";
+    const hugeLatest = "LATEST_START_" + "y".repeat(35_000) + "_LATEST_END";
+    const body: GenAIRequestBody = {
+      contents: [
+        { role: "model", parts: [{ functionCall: { id: "c1", name: "run_command", args: { cmd: "npm test" } } }] },
+        { role: "user", parts: [{ functionResponse: { id: "c1", name: "run_command", response: hugeOld } }] },
+        { role: "model", parts: [{ functionCall: { id: "c2", name: "run_command", args: { cmd: "npm run build" } } }] },
+        { role: "user", parts: [{ functionResponse: { id: "c2", name: "run_command", response: hugeLatest } }] },
+      ],
+    };
+
+    const audits: SanitizerAuditEvent[] = [];
+    const compacted = foldHistoricalToolOutputs(body, 16_000, audits);
+
+    const oldResp = String(compacted.contents?.[1]?.parts?.[0]?.functionResponse?.response ?? "");
+    const latestResp = String(compacted.contents?.[3]?.parts?.[0]?.functionResponse?.response ?? "");
+
+    assert.ok(oldResp.length < 8_000, `Expected folded old output < 8KB, got ${oldResp.length}`);
+    assert.ok(oldResp.startsWith("START_MARKER_"));
+    assert.ok(oldResp.endsWith("_END_MARKER"));
+    assert.ok(oldResp.includes("Mirage folded"));
+    assert.equal(latestResp, hugeLatest, "Latest turn tool output must remain 100% untouched");
+    assert.ok(audits.some(a => a.rule === "history_tool_output_folded" && a.count === 1));
   });
 });

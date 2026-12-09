@@ -177,6 +177,7 @@ function validateUpstreams(value: unknown, previous?: UpstreamsConfig): Upstream
     if (!["auto", "always", "strip"].includes(sanitizer.preserveReasoningContent) ||
         (sanitizer.maxOutputTokensCap !== undefined && !positiveNumber(sanitizer.maxOutputTokensCap)) ||
         (sanitizer.maxHistoryImages !== undefined && (!Number.isSafeInteger(sanitizer.maxHistoryImages) || sanitizer.maxHistoryImages < 0)) ||
+        (sanitizer.maxHistoryToolChars !== undefined && (!Number.isSafeInteger(sanitizer.maxHistoryToolChars) || sanitizer.maxHistoryToolChars < 0)) ||
         (sanitizer.omitParams !== undefined && (!Array.isArray(sanitizer.omitParams) ||
           sanitizer.omitParams.some(key => !["temperature", "top_p", "stop"].includes(key))))) {
       throw new Error("Invalid sanitizer settings");

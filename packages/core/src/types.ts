@@ -25,6 +25,8 @@ export interface SanitizerFlags {
   autoPromptCaching: boolean;
   /** Max recent images to keep in multi-turn history (older images pruned to text placeholder; 0 = unlimited). Default: 4 */
   maxHistoryImages?: number;
+  /** Max chars for earlier (non-latest) historical tool outputs before head+tail folding (0 = unlimited). Default: 16000 */
+  maxHistoryToolChars?: number;
   /**
    * How to handle historical thought: true parts on OpenAI-compatible upstreams:
    * - "auto" (default): pass back aggregated `reasoning_content` when thought parts exist (and "" when tool_calls exist in thinking mode) — required by DeepSeek/Kimi/MiniMax multi-turn tool calling
@@ -323,7 +325,8 @@ export interface SanitizerAuditEvent {
     | "pdf_document_mapped"
     | "tool_config_mapped"
     | "structured_output_mapped"
-    | "url_context_fetched";
+    | "url_context_fetched"
+    | "history_tool_output_folded";
   detail: string;
   count?: number;
 }

@@ -9,7 +9,7 @@ import {
 } from "../sanitizer/index.js";
 import type {
   AuxiliaryRole, GenAIContent, GenAIPart, GenAIRequestBody, GenAIStreamFrame, InspectorRecord,
-  ResolvedExecutionPlan, RouteTarget, SlotSynergyConfig, TopologyContext, TopologyPipeline, UpstreamProfile,
+  ResolvedExecutionPlan, RouteTarget, SanitizerAuditEvent, SlotSynergyConfig, TopologyContext, TopologyPipeline, UpstreamProfile,
 } from "../types.js";
 import type { UpstreamCircuitBreaker } from "./circuit-breaker.js";
 import type { UpstreamKeyPool } from "./key-pool.js";
@@ -88,6 +88,56 @@ export function pruneHistoryImages(
     ...body,
     contents: body.contents.map(turn => ({ ...turn, parts: turn.parts.map(mapPart) })),
   };
+}
+
+/**
+ * Folds oversized historical tool outputs (older than the last 2 turns) while keeping
+ * head (3000 chars) + tail (3000 chars) intact so long agent runs don't hit 64K/128K context overflow.
+ */
+export function foldHistoricalToolOutputs(
+  body: GenAIRequestBody,
+  maxToolChars: number,
+  audits: SanitizerAuditEvent[],
+): GenAIRequestBody {
+  if (maxToolChars <= 0 || !body.contents || body.contents.length <= 2) return body;
+  const keepEdge = Math.min(3000, Math.floor(maxToolChars / 3));
+  const cutoff = body.contents.length - 2;
+  let foldedCount = 0;
+  let savedChars = 0;
+
+  const nextContents = body.contents.map((turn, idx) => {
+    if (idx >= cutoff) return turn;
+    let changed = false;
+    const nextParts = turn.parts.map(part => {
+      if (!part.functionResponse) return part;
+      const raw = typeof part.functionResponse.response === "string"
+        ? part.functionResponse.response
+        : JSON.stringify(part.functionResponse.response ?? null);
+      if (raw.length <= maxToolChars) return part;
+      const omitted = raw.length - keepEdge * 2;
+      if (omitted <= 0) return part;
+      const folded = `${raw.slice(0, keepEdge)}\n\n[... Mirage folded ${omitted} chars of earlier "${part.functionResponse.name}" tool output to prevent context overflow ...]\n\n${raw.slice(-keepEdge)}`;
+      foldedCount++;
+      savedChars += omitted;
+      changed = true;
+      return {
+        ...part,
+        functionResponse: {
+          ...part.functionResponse,
+          response: typeof part.functionResponse.response === "string" ? folded : { output: folded },
+        },
+      };
+    });
+    return changed ? { ...turn, parts: nextParts } : turn;
+  });
+
+  if (foldedCount === 0) return body;
+  audits.push({
+    rule: "history_tool_output_folded",
+    detail: `Folded ${foldedCount} oversized historical tool output(s), saving ~${savedChars} chars`,
+    count: foldedCount,
+  });
+  return { ...body, contents: nextContents };
 }
 
 function stripImagesWithRelay(turns: GenAIContent[], relayText: string): GenAIContent[] {
@@ -380,8 +430,9 @@ export async function executeWithFailover(
           : undefined;
         let runawayAborted = false;
         const maxImgs = activeTarget.upstream.sanitizer.maxHistoryImages ?? 4;
-        const prunedBody = retry === 0 && kIdx === 0
-          ? pruneHistoryImages(plan.transformedBody, maxImgs, ctx.audits)
+        const maxToolChars = activeTarget.upstream.sanitizer.maxHistoryToolChars ?? 16_000;
+        const prunedBody = retry === 0 && kIdx === 0 && !options.countTokens
+          ? foldHistoricalToolOutputs(pruneHistoryImages(plan.transformedBody, maxImgs, ctx.audits), maxToolChars, ctx.audits)
           : plan.transformedBody;
         try {
           let result = await executeAdapter({
