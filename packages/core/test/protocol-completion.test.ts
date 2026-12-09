@@ -1519,4 +1519,23 @@ describe("A-1 & A-2: Orphan Tool-Call Self-Healing & Unknown Model Alias Fallbac
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("rejects degraded Bing CN dictionary/homepage-only search batches and site: queries", async () => {
+    const { isDegradedBingBatch } = await import("../src/capabilities/web-search.js");
+    // site: operator -> always rejected for Bing CN RSS so Google News RSS handles it
+    assert.equal(isDegradedBingBatch("site:openai.com pricing", [
+      { title: "OpenAI", url: "https://openai.com/pricing", snippet: "Pricing" },
+    ]), true);
+    // Dictionary / calendar junk -> rejected
+    assert.equal(isDegradedBingBatch("latest AI news", [
+      { title: "Cambridge Dict", url: "https://dictionary.cambridge.org/zhs/pricing", snippet: "def" },
+      { title: "Calendar", url: "https://www.rili.com.cn/", snippet: "cal" },
+      { title: "Home", url: "https://www.python.org/", snippet: "home" },
+    ]), true);
+    // Real deep articles -> accepted
+    assert.equal(isDegradedBingBatch("TypeScript 5.8 release", [
+      { title: "Announcing TS 5.8", url: "https://devblogs.microsoft.com/typescript/announcing-typescript-5-8/", snippet: "details" },
+      { title: "TS Handbook", url: "https://www.typescriptlang.org/docs/handbook/intro.html", snippet: "docs" },
+    ]), false);
+  });
 });

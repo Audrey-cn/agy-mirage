@@ -11,7 +11,7 @@ export interface WebSearchResultItem {
 }
 
 export interface WebSearchExecutionResult {
-  provider: "tavily" | "bocha" | "brave" | "searxng" | "bing-rss";
+  provider: "tavily" | "bocha" | "brave" | "searxng" | "google-news-rss" | "bing-rss" | "wikipedia";
   query: string;
   results: WebSearchResultItem[];
   elapsedMs: number;
@@ -178,11 +178,109 @@ async function fetchBingRssEndpoint(host: string, query: string, maxResults: num
   return parseBingRssXml(xml, maxResults);
 }
 
+const DEGRADED_HOST_RE = /(?:^|\.)(?:dictionary\.cambridge\.org|iciba\.com|youdao\.com|rili\.com\.cn|tthuangli\.com|zzhuangli\.com)$/i;
+const NEWS_OR_TEMPORAL_RE = /新闻|最新|今天|今日|本周|近期|发布|动态|202[5-9]|latest|news|today|this week|release|announced|pricing/i;
+
+export function isDegradedBingBatch(query: string, items: WebSearchResultItem[]): boolean {
+  if (!items.length) return true;
+  // Bing CN RSS strips `site:` operators and substitutes dictionary/unrelated pages
+  if (/\bsite:\S+/i.test(query)) return true;
+  const multiTerm = query.trim().split(/\s+/).length >= 2 || query.trim().length >= 8;
+  let junkCount = 0;
+  for (const item of items) {
+    try {
+      const parsed = new URL(item.url);
+      const isDict = DEGRADED_HOST_RE.test(parsed.hostname) || parsed.pathname.startsWith("/dict/");
+      const isBareRoot = multiTerm && (parsed.pathname === "/" || parsed.pathname === "");
+      if (isDict || isBareRoot) junkCount++;
+    } catch {
+      junkCount++;
+    }
+  }
+  return junkCount / items.length >= 0.6;
+}
+
+async function searchGoogleNewsRss(query: string, maxResults: number, signal: AbortSignal): Promise<WebSearchResultItem[]> {
+  const hasCjk = /[\u4e00-\u9fff]/.test(query);
+  const hl = hasCjk ? "zh-CN" : "en-US";
+  const gl = hasCjk ? "CN" : "US";
+  const ceid = hasCjk ? "CN:zh-Hans" : "US:en";
+  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=${hl}&gl=${gl}&ceid=${encodeURIComponent(ceid)}`;
+  const res = await mirageFetch(
+    url,
+    {
+      method: "GET",
+      redirect: "follow",
+      headers: {
+        "User-Agent": "MirageGateway/0.3 (+https://github.com/Audrey-cn/agy-mirage)",
+        Accept: "application/rss+xml, application/xml, text/xml, */*",
+      },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+    },
+    "auto",
+  );
+  if (!res.ok) throw new Error(`Google News RSS HTTP ${res.status}`);
+  const xml = await res.text();
+  const items: WebSearchResultItem[] = [];
+  const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = itemRe.exec(xml)) !== null && items.length < maxResults) {
+    const block = match[1] ?? "";
+    const title = decodeXmlEntities(/<title>([\s\S]*?)<\/title>/i.exec(block)?.[1] ?? "");
+    const link = decodeXmlEntities(/<link>([\s\S]*?)<\/link>/i.exec(block)?.[1] ?? "");
+    const pubDate = decodeXmlEntities(/<pubDate>([\s\S]*?)<\/pubDate>/i.exec(block)?.[1] ?? "");
+    const source = decodeXmlEntities(/<source[^>]*>([\s\S]*?)<\/source>/i.exec(block)?.[1] ?? "");
+    const rawDesc = decodeXmlEntities(/<description>([\s\S]*?)<\/description>/i.exec(block)?.[1] ?? "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const snippet = [source && `Source: ${source}`, pubDate && `Date: ${pubDate}`, rawDesc]
+      .filter(Boolean)
+      .join(" | ")
+      .slice(0, 500);
+    if (title && link) items.push({ title, url: link, snippet });
+  }
+  return items;
+}
+
+async function searchWikipedia(query: string, maxResults: number, signal: AbortSignal): Promise<WebSearchResultItem[]> {
+  if (/\bsite:\S+/i.test(query)) return [];
+  const hasCjk = /[\u4e00-\u9fff]/.test(query);
+  const host = hasCjk ? "zh.wikipedia.org" : "en.wikipedia.org";
+  const url = `https://${host}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&srlimit=${Math.min(maxResults, 5)}`;
+  const res = await mirageFetch(
+    url,
+    {
+      method: "GET",
+      headers: {
+        "User-Agent": "MirageGateway/0.3 (+https://github.com/Audrey-cn/agy-mirage)",
+        Accept: "application/json",
+      },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(6_000)]),
+    },
+    "auto",
+  );
+  if (!res.ok) throw new Error(`Wikipedia API HTTP ${res.status}`);
+  const data = await res.json() as { query?: { search?: Array<{ title?: string; snippet?: string }> } };
+  return (data.query?.search ?? [])
+    .slice(0, maxResults)
+    .map(r => {
+      const title = String(r.title ?? "").trim();
+      const snippet = String(r.snippet ?? "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim().slice(0, 500);
+      return {
+        title,
+        url: `https://${host}/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`,
+        snippet,
+      };
+    })
+    .filter(r => r.title);
+}
+
 async function searchBingRss(query: string, maxResults: number, signal: AbortSignal): Promise<WebSearchResultItem[]> {
   for (const host of ["cn.bing.com", "www.bing.com"]) {
     try {
       const items = await fetchBingRssEndpoint(host, query, maxResults, signal);
-      if (items.length > 0) return items;
+      if (items.length > 0 && !isDegradedBingBatch(query, items)) return items;
     } catch (err) {
       if (signal.aborted) throw err;
     }
@@ -233,8 +331,19 @@ export async function runExternalSearchCascade(
     searchBrave(query, resolvedKeys.brave!, maxResults, signal));
   pushIf("searxng", (isAuto || mode === "searxng") && Boolean(config.search.searxngUrl), () =>
     searchSearxng(query, config.search.searxngUrl!, maxResults, signal));
-  pushIf("bing-rss", isAuto || mode === "bing-rss", () =>
-    searchBingRss(query, maxResults, signal));
+
+  if (isAuto || mode === "bing-rss") {
+    const preferNewsFirst = /\bsite:\S+/i.test(query) || NEWS_OR_TEMPORAL_RE.test(query);
+    if (preferNewsFirst) {
+      pushIf("google-news-rss", true, () => searchGoogleNewsRss(query, maxResults, signal));
+      pushIf("bing-rss", true, () => searchBingRss(query, maxResults, signal));
+      pushIf("wikipedia", true, () => searchWikipedia(query, maxResults, signal));
+    } else {
+      pushIf("bing-rss", true, () => searchBingRss(query, maxResults, signal));
+      pushIf("google-news-rss", true, () => searchGoogleNewsRss(query, maxResults, signal));
+      pushIf("wikipedia", true, () => searchWikipedia(query, maxResults, signal));
+    }
+  }
 
   for (const candidate of candidates) {
     try {
@@ -293,9 +402,18 @@ export function buildGroundedRequestBody(
         .join("\n\n")
     : "(No live web results were returned for this query.)";
 
+  const isFreeFallback = searchResult.provider === "bing-rss" || searchResult.provider === "google-news-rss" || searchResult.provider === "wikipedia";
+  const groundingPolicy =
+    `Strict grounding rules: (1) Base your answer ONLY on the retrieved snippets below and cite sources with [1], [2], etc. ` +
+    `(2) NEVER fill in missing facts from pretraining memory while attributing them to the cited URLs. ` +
+    `(3) If the retrieved snippets do not contain the requested details, explicitly state that the search results did not cover it` +
+    (isFreeFallback
+      ? ` (note: Mirage is currently using the no-key free fallback engine; for deep technical docs or full-page recall, configure a free Tavily/Bocha/Brave API key in Mirage -> Capabilities -> Web Search).`
+      : `.`);
+
   const injectedBlock =
     `[Mirage Live Web Search · provider=${searchResult.provider} · query="${searchResult.query}"]\n` +
-    `Use these live web results to answer accurately and cite sources with [1], [2], etc.:\n\n${formatted}`;
+    `${groundingPolicy}\n\n${formatted}`;
 
   // Inject ephemeral search results into the latest user turn instead of mutating systemInstruction,
   // preserving prefix prompt-cache hits across multi-turn conversations.
