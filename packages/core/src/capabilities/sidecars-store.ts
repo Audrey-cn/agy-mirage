@@ -97,8 +97,11 @@ export function isKnownOpenAIImageHost(baseUrl: string): boolean {
     const host = new URL(baseUrl).hostname.toLowerCase();
     return (
       host === "api.openai.com" ||
+      host === "apihub.agnes-ai.com" ||
+      host.endsWith(".agnes-ai.com") ||
       host.endsWith(".siliconflow.cn") ||
       host === "api.siliconflow.cn" ||
+      host === "api-inference.modelscope.cn" ||
       host.endsWith(".volces.com") ||
       host === "open.bigmodel.cn" ||
       host === "api.together.xyz"
@@ -112,7 +115,9 @@ export function defaultImageModelForUpstream(u: UpstreamProfile): string {
   if (u.protocol === "google-native") return "gemini-3.1-flash-lite-image";
   try {
     const host = new URL(u.baseUrl).hostname.toLowerCase();
+    if (host.includes("agnes-ai.com")) return "agnes-image-2.1-flash";
     if (host.includes("siliconflow")) return "black-forest-labs/FLUX.1-schnell";
+    if (host.includes("modelscope.cn")) return "AI-ModelScope/FLUX.1-dev";
     if (host.includes("bigmodel.cn")) return "cogview-4-250304";
     if (host.includes("volces.com")) return "doubao-seedream-3-0-t2i-250415";
   } catch { /* ignore */ }

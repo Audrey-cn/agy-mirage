@@ -9,6 +9,7 @@ import {
   FileText,
   Globe,
   Image,
+  Network,
   ShieldAlert,
   Sparkles,
   X,
@@ -17,7 +18,10 @@ import {
 } from 'lucide-react';
 import type {
   CapabilitySidecarsState,
+  FetchModelsResult,
   ModelCapabilityRecord,
+  NetworkAdvice,
+  NetworkMode,
   ProbeResult,
   Routes,
   Upstream,
@@ -34,10 +38,11 @@ interface Props {
   onSaveUpstreams: (upstreams: Upstream[]) => Promise<void>;
   onTestSearch: (query?: string) => Promise<WebSearchTestResult>;
   onProbeSlot: (slotId: string) => Promise<ProbeResult>;
+  onFetchModels: (payload: { upstreamId: string }) => Promise<FetchModelsResult>;
   onGoUpstreams: () => void;
 }
 
-type SectionKey = 'search' | 'image' | 'guard' | 'attachments';
+type SectionKey = 'search' | 'image' | 'guard' | 'network' | 'attachments';
 
 function searchQualityInfo(provider: string, zh: boolean): {
   label: string;
@@ -83,6 +88,7 @@ export default function CapabilitiesDeck({
   onSaveUpstreams,
   onTestSearch,
   onProbeSlot,
+  onFetchModels,
   onGoUpstreams,
 }: Props) {
   const { lang } = useI18n();
@@ -110,6 +116,10 @@ export default function CapabilitiesDeck({
 
   // Guard thresholds per upstream
   const [guardDrafts, setGuardDrafts] = useState<Record<string, { maxThoughtChars: number; streamIdleTimeoutSec: number }>>({});
+
+  // Network Direct vs System Proxy benchmark state
+  const [netBenchmarking, setNetBenchmarking] = useState(false);
+  const [netResults, setNetResults] = useState<Record<string, { ok: boolean; latencyMs: number; advice?: NetworkAdvice; error?: string }>>({});
 
   // Slot capability probe right inside Card 4
   const probeableSlots = routes.slots.filter(s => s.targets.length > 0);
@@ -201,6 +211,37 @@ export default function CapabilitiesDeck({
     } finally {
       setTestingSearch(false);
     }
+  };
+
+  const handleNetBenchmarkAll = async () => {
+    setNetBenchmarking(true);
+    try {
+      const entries = await Promise.all(
+        enabledUpstreams.map(async u => {
+          try {
+            const r = await onFetchModels({ upstreamId: u.id });
+            return [u.id, { ok: r.ok || !!r.unsupportedListing, latencyMs: Math.round(r.latencyMs), advice: r.networkAdvice, error: r.error }] as const;
+          } catch (e) {
+            return [u.id, { ok: false, latencyMs: 0, error: e instanceof Error ? e.message : String(e) }] as const;
+          }
+        }),
+      );
+      setNetResults(Object.fromEntries(entries));
+    } finally {
+      setNetBenchmarking(false);
+    }
+  };
+
+  const handleSetNetworkMode = async (upstreamId: string, mode: NetworkMode) => {
+    await onSaveUpstreams(upstreams.map(u => (u.id === upstreamId ? { ...u, networkMode: mode } : u)));
+  };
+
+  const handleApplyAllRecommendedNet = async () => {
+    const next = upstreams.map(u => {
+      const rec = netResults[u.id]?.advice?.recommended;
+      return rec && rec !== (u.networkMode ?? 'auto') ? { ...u, networkMode: rec } : u;
+    });
+    await onSaveUpstreams(next);
   };
 
   const handleProbeSlot = async () => {
@@ -354,8 +395,16 @@ export default function CapabilitiesDeck({
                     <span>{zh ? '去「供应商」添加生图渠道' : 'Add Provider'}</span>
                     <ArrowRight size={12} />
                   </button>
+                  <a className="ext-pill" href="https://platform.agnes-ai.com" target="_blank" rel="noreferrer">
+                    <span>{zh ? 'Agnes AI · 免费免绑卡生图' : 'Agnes AI · Free Image API'}</span>
+                    <ExternalLink size={11} />
+                  </a>
                   <a className="ext-pill" href="https://cloud.siliconflow.cn" target="_blank" rel="noreferrer">
-                    <span>{zh ? '硅基流动 · 免费 FLUX 生图' : 'SiliconFlow · Free FLUX'}</span>
+                    <span>{zh ? '硅基流动 · 免费 FLUX' : 'SiliconFlow · Free FLUX'}</span>
+                    <ExternalLink size={11} />
+                  </a>
+                  <a className="ext-pill" href="https://www.modelscope.cn" target="_blank" rel="noreferrer">
+                    <span>{zh ? '魔搭 ModelScope · 免费额度' : 'ModelScope · Free Tier'}</span>
                     <ExternalLink size={11} />
                   </a>
                 </div>
@@ -557,7 +606,155 @@ export default function CapabilitiesDeck({
         )}
       </section>
 
-      {/* ── 4. Multimodal Attachments & Verified Model Capabilities ── */}
+      {/* ── 4. Outbound Network & Proxy Routing (Direct vs System Proxy) ── */}
+      <section className="cap-accordion">
+        <div className="cap-accordion-head" onClick={() => toggle('network')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('network'); }}>
+          <div className="cap-icon-box"><Network size={16} /></div>
+          <div className="cap-head-text">
+            <strong>{zh ? '出站网络与代理分流（直连 / 系统代理）' : 'Outbound Network & Proxy Routing'}</strong>
+            <small>{zh ? '国内厂商强制直连防代理拖慢/拦截，海外厂商走本机系统代理（无需开 TUN）' : 'Force Direct for domestic providers or System Proxy for overseas endpoints without TUN'}</small>
+          </div>
+          <span className="mini-tag green">
+            {(() => {
+              const directCount = enabledUpstreams.filter(u => u.networkMode === 'direct').length;
+              const proxyCount = enabledUpstreams.filter(u => u.networkMode === 'system-proxy').length;
+              if (!directCount && !proxyCount) return zh ? '全部自动' : 'All Auto';
+              return zh ? `直连 ${directCount} · 代理 ${proxyCount}` : `Direct ${directCount} · Proxy ${proxyCount}`;
+            })()}
+          </span>
+          <button
+            type="button"
+            className="secondary-button"
+            style={{ padding: '5px 10px', fontSize: 11.5 }}
+            disabled={netBenchmarking || enabledUpstreams.length === 0}
+            onClick={e => { e.stopPropagation(); setOpenKey('network'); void handleNetBenchmarkAll(); }}
+          >
+            <Zap size={12} />
+            <span>{netBenchmarking ? (zh ? '测速中…' : 'Testing…') : (zh ? '对比测速' : 'Benchmark')}</span>
+          </button>
+          <ChevronDown size={15} className={'cap-chevron' + (openKey === 'network' ? ' open' : '')} />
+        </div>
+
+        {openKey === 'network' && (
+          <div className="cap-accordion-body">
+            <div className="cap-compat-grid">
+              <div className="cap-compat-item">
+                <CheckCircle2 size={14} style={{ color: '#10b981', flex: 'none', marginTop: 1 }} />
+                <div>
+                  <strong>{zh ? '什么时候选「强制直连」？' : 'When to use Direct?'}</strong>
+                  <small className="muted">
+                    {zh
+                      ? 'DeepSeek、火山方舟、智谱、MiniMax、硅基流动等国内接口——绕开本机代理，避免被节点阻断或平白多绕一圈超高延迟。'
+                      : 'Domestic endpoints (DeepSeek, Volcengine, Zhipu, MiniMax) — bypasses proxy to avoid blocks & extra latency.'}
+                  </small>
+                </div>
+              </div>
+              <div className="cap-compat-item">
+                <Globe size={14} style={{ color: 'var(--accent)', flex: 'none', marginTop: 1 }} />
+                <div>
+                  <strong>{zh ? '什么时候选「本机系统代理」？' : 'When to use System Proxy?'}</strong>
+                  <small className="muted">
+                    {zh
+                      ? 'Google Gemini、OpenAI、Anthropic、Agnes 等海外接口——自动读取 macOS / Windows 系统代理，无需开启全局 TUN。'
+                      : 'Overseas APIs (Gemini, OpenAI, Anthropic) — automatically uses OS HTTP/HTTPS proxy without TUN.'}
+                  </small>
+                </div>
+              </div>
+            </div>
+
+            {enabledUpstreams.length === 0 ? (
+              <div className="empty compact">{zh ? '暂无已启用的供应商' : 'No enabled providers'}</div>
+            ) : (
+              <>
+                <div className="guard-table">
+                  <div className="guard-table-head">
+                    <span>{zh ? '供应商' : 'Provider'}</span>
+                    <span>{zh ? '出站网络模式' : 'Outbound Mode'}</span>
+                    <span>{zh ? '直连延迟' : 'Direct RTT'}</span>
+                    <span>{zh ? '代理延迟' : 'Proxy RTT'}</span>
+                    <span style={{ textAlign: 'right' }}>{zh ? '建议' : 'Advice'}</span>
+                  </div>
+                  {enabledUpstreams.map(u => {
+                    const mode: NetworkMode = u.networkMode ?? 'auto';
+                    const res = netResults[u.id];
+                    const adv = res?.advice;
+                    const needsSwitch = Boolean(adv && adv.recommended !== mode);
+                    return (
+                      <div key={u.id} className="guard-table-row">
+                        <div style={{ minWidth: 0 }}>
+                          <strong style={{ display: 'block', fontSize: 12.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {u.name}
+                          </strong>
+                          <span className="muted" style={{ fontSize: 10.5, display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {u.baseUrl}
+                          </span>
+                        </div>
+
+                        <select
+                          aria-label={zh ? `${u.name} 出站网络模式` : `${u.name} network mode`}
+                          value={mode}
+                          onChange={e => void handleSetNetworkMode(u.id, e.target.value as NetworkMode)}
+                          style={{ padding: '5px 26px 5px 8px', fontSize: 11.5 }}
+                        >
+                          <option value="auto">{zh ? '自动（默认）' : 'Auto (Default)'}</option>
+                          <option value="direct">{zh ? '强制直连（绕过代理）' : 'Direct (Bypass Proxy)'}</option>
+                          <option value="system-proxy">{zh ? '本机系统代理（免 TUN）' : 'System Proxy (No TUN)'}</option>
+                        </select>
+
+                        <span className="tabular-nums" style={{ fontSize: 11.5, color: adv ? (adv.directOk ? '#059669' : '#dc2626') : 'var(--muted)' }}>
+                          {adv ? (adv.directOk ? `${adv.directMs ?? '—'}ms` : (zh ? '不可达' : 'Fail')) : (res ? `${res.latencyMs}ms` : '—')}
+                        </span>
+
+                        <span className="tabular-nums" style={{ fontSize: 11.5, color: adv ? (adv.proxyOk ? '#2563eb' : '#dc2626') : 'var(--muted)' }}>
+                          {adv ? (adv.proxyOk ? `${adv.proxyMs ?? '—'}ms` : (zh ? '不可达' : 'Fail')) : '—'}
+                        </span>
+
+                        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                          {needsSwitch && adv ? (
+                            <button
+                              type="button"
+                              className="primary-button"
+                              style={{ padding: '4px 8px', fontSize: 11 }}
+                              onClick={() => void handleSetNetworkMode(u.id, adv.recommended)}
+                            >
+                              {adv.recommended === 'direct' ? (zh ? '切直连' : 'Direct') : (zh ? '切代理' : 'Proxy')}
+                            </button>
+                          ) : res ? (
+                            <span className={'mini-tag ' + (res.ok ? 'green' : 'error')}>
+                              {res.ok ? (zh ? '最优' : 'Optimal') : (zh ? '异常' : 'Error')}
+                            </span>
+                          ) : (
+                            <span className="muted" style={{ fontSize: 11 }}>—</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="cap-footer-bar">
+                  <span className="muted" style={{ fontSize: 11.5 }}>
+                    {zh ? '点击「全量对比测速」并发实测每个供应商的直连与代理延迟，按需一键切换。' : 'Benchmark Direct vs System Proxy RTT concurrently across all providers.'}
+                  </span>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    {Object.entries(netResults).some(([id, r]) => r.advice && r.advice.recommended !== (upstreams.find(u => u.id === id)?.networkMode ?? 'auto')) && (
+                      <button type="button" className="primary-button" onClick={() => void handleApplyAllRecommendedNet()}>
+                        {zh ? '一键全部应用推荐' : 'Apply All Recommended'}
+                      </button>
+                    )}
+                    <button type="button" className="secondary-button" disabled={netBenchmarking} onClick={() => void handleNetBenchmarkAll()}>
+                      <Zap size={13} />
+                      <span>{netBenchmarking ? (zh ? '并发测速中…' : 'Benchmarking…') : (zh ? '全量对比测速（直连 vs 代理）' : 'Benchmark All')}</span>
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* ── 5. Multimodal Attachments & Verified Model Capabilities ── */}
       <section className="cap-accordion">
         <div className="cap-accordion-head" onClick={() => toggle('attachments')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('attachments'); }}>
           <div className="cap-icon-box"><FileText size={16} /></div>
