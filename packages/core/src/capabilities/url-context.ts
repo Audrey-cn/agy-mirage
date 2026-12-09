@@ -148,13 +148,27 @@ export function buildUrlContextBody(originalBody: GenAIRequestBody, pages: Fetch
   const block = pages
     .map((p, i) => `[URL #${i + 1}] ${p.title}\nSource: ${p.url}\nContent:\n${p.content}`)
     .join("\n\n---\n\n");
+  const injectedText = `[Mirage URL Context · fetched ${pages.length} page(s)]\nUse the fetched webpage content below to answer accurately:\n\n${block}`;
+  // Inject ephemeral fetched webpage text into the latest user turn so static systemInstruction stays cache-hot.
+  const contents = [...(cleaned.contents ?? [])];
+  for (let i = contents.length - 1; i >= 0; i--) {
+    const turn = contents[i];
+    if (turn && (!turn.role || turn.role === "user")) {
+      contents[i] = {
+        ...turn,
+        parts: [{ text: injectedText }, ...(turn.parts ?? [])],
+      };
+      return { ...cleaned, contents };
+    }
+  }
+
   const existingSys = cleaned.systemInstruction?.parts ?? cleaned.system_instruction?.parts ?? [];
   return {
     ...cleaned,
     systemInstruction: {
       parts: [
         ...existingSys,
-        { text: `[Mirage URL Context · fetched ${pages.length} page(s)]\nUse the fetched webpage content below to answer accurately:\n\n${block}` },
+        { text: injectedText },
       ],
     },
   };

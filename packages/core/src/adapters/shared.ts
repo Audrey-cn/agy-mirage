@@ -236,21 +236,49 @@ export function parseArguments(raw: string, ctx: AdapterContext): Record<string,
   return { _raw: raw };
 }
 
-export function historyToolIds(audits: SanitizerAuditEvent[], preserveOriginal = false) {
+const SAFE_TOOL_ID_RE = /^[a-zA-Z0-9_-]{1,40}$/;
+
+function stableToolIdHash(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `call_${(hash >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+export function historyToolIds(audits: SanitizerAuditEvent[], preserveOriginal = true) {
   const tracker = new ToolCallIdTracker();
   const mapped = new Map<string, string>();
+  const used = new Set<string>();
   const pending = new Map<string, string[]>();
   const active = new Set<string>();
 
   return {
     register(name: string, original?: string): string {
-      const id = tracker.registerCall(name, preserveOriginal ? original : undefined);
+      let chosen: string | undefined;
+      if (preserveOriginal && original) {
+        if (SAFE_TOOL_ID_RE.test(original) && !used.has(original)) {
+          chosen = original;
+        } else {
+          // Deterministic short hash of original ID so sliding-window truncation never renumbers surviving turns
+          let candidate = stableToolIdHash(`${name}:${original}`);
+          let suffix = 2;
+          while (used.has(candidate)) {
+            candidate = `${stableToolIdHash(`${name}:${original}`)}_${suffix++}`;
+          }
+          chosen = candidate;
+          audits.push({ rule: "tool_id_mapped", detail: "Normalized non-standard tool call ID deterministically" });
+        }
+      }
+      const id = tracker.registerCall(name, chosen);
+      used.add(id);
       if (original) mapped.set(original, id);
       const queue = pending.get(name) ?? [];
       queue.push(id);
       pending.set(name, queue);
       active.add(id);
-      if (!preserveOriginal || !original) {
+      if (!chosen) {
         audits.push({ rule: "tool_id_mapped", detail: "Assigned a short tool call ID" });
       }
       return id;

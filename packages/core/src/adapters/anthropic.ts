@@ -135,13 +135,13 @@ export function buildAnthropicRequest(
     if (config?.topK !== undefined) request.top_k = config.topK;
   }
   if (config?.stopSequences !== undefined && !flags.omitParams?.includes("stop")) request.stop_sequences = config.stopSequences;
-  let system = systemText(body);
+  const system = systemText(body);
+  let jsonRule = "";
   if (config?.responseMimeType?.toLowerCase() === "application/json" || config?.responseSchema) {
     const schemaHint = config.responseSchema
       ? `\nRequired JSON Schema:\n${JSON.stringify(flags.sanitizeSchema ? sanitizeSchema(config.responseSchema, audits) : config.responseSchema)}`
       : "";
-    const jsonRule = `Return strictly valid raw JSON only. Do NOT wrap output in markdown code fences or include any commentary.${schemaHint}`;
-    system = system ? `${system}\n\n${jsonRule}` : jsonRule;
+    jsonRule = `Return strictly valid raw JSON only. Do NOT wrap output in markdown code fences or include any commentary.${schemaHint}`;
     audits.push({ rule: "structured_output_mapped", detail: "Injected strict JSON Schema output constraint for Anthropic" });
   }
   let tools: Array<Record<string, unknown>> = (body.tools ?? []).flatMap(tool => tool.functionDeclarations ?? []).map(tool => {
@@ -158,12 +158,17 @@ export function buildAnthropicRequest(
   const useCache = allowPromptCache && flags.autoPromptCaching !== false &&
     (system.length >= 512 || tools.length >= 2 || messages.length >= 2);
   let breakpoints = 0;
-  if (system) {
-    if (useCache) {
-      request.system = [{ type: "text", text: system, cache_control: { type: "ephemeral" } }];
+  if (system || jsonRule) {
+    if (useCache && system) {
+      const sysBlocks: Array<Record<string, unknown>> = [
+        { type: "text", text: system, cache_control: { type: "ephemeral" } },
+      ];
+      // Keep ephemeral per-turn JSON schema constraint in a separate trailing uncached block so the static system prefix stays 100% cache-hot
+      if (jsonRule) sysBlocks.push({ type: "text", text: jsonRule });
+      request.system = sysBlocks;
       breakpoints++;
     } else {
-      request.system = system;
+      request.system = system && jsonRule ? `${system}\n\n${jsonRule}` : (system || jsonRule);
     }
   }
   if (tools.length) {
@@ -196,10 +201,15 @@ export function buildAnthropicRequest(
   }
   if (useCache && messages.length >= 2) {
     const prevTurn = messages[messages.length - 2];
-    const lastBlock = prevTurn?.content.at(-1);
-    if (lastBlock && (lastBlock.type === "text" || lastBlock.type === "tool_result")) {
-      lastBlock.cache_control = { type: "ephemeral" };
-      breakpoints++;
+    const blocks = prevTurn?.content ?? [];
+    // Anthropic allows cache_control on text, tool_result, and tool_use (never thinking/redacted_thinking)
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const blk = blocks[i];
+      if (blk && (blk.type === "text" || blk.type === "tool_result" || blk.type === "tool_use")) {
+        blk.cache_control = { type: "ephemeral" };
+        breakpoints++;
+        break;
+      }
     }
   }
   if (breakpoints > 0) {

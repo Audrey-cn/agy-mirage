@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { describe, it } from "vitest";
 import {
   buildAnthropicRequest,
+  buildGroundedRequestBody,
   buildOpenAIRequest,
   buildOpenAIResponsesRequest,
   buildUrlContextBody,
@@ -21,6 +22,7 @@ import {
   type UpstreamProfile,
 } from "../src/index.js";
 import { anthropicToGenAI, openaiToGenAI } from "../src/adapters/inbound.js";
+import { historyToolIds } from "../src/adapters/shared.js";
 
 const sampleTools: GenAIRequestBody["tools"] = [{
   functionDeclarations: [
@@ -267,9 +269,9 @@ describe("Protocol Completion #3: urlContext reader & SSRF guard", () => {
       [{ url: "https://example.com", title: "Example Domain", content: "Illustrative examples.", status: 200 }],
     );
     assert.equal(nextBody.tools, undefined);
-    const sysText = (nextBody.systemInstruction?.parts ?? []).map(p => p.text ?? "").join("\n");
-    assert.ok(sysText.includes("Example Domain"));
-    assert.ok(sysText.includes("Illustrative examples."));
+    const userText = (nextBody.contents?.[0]?.parts ?? []).map(p => p.text ?? "").join("\n");
+    assert.ok(userText.includes("Example Domain"));
+    assert.ok(userText.includes("Illustrative examples."));
   });
 });
 
@@ -456,5 +458,113 @@ describe("Protocol Completion #6: Fast-Tier lightweight background task routing"
       mock.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("P0-1: Prompt Caching Hit-Rate Protection", () => {
+  const longSys = "You are a senior systems engineer. ".repeat(30);
+
+  it("places Anthropic cache_control on tool_use turns and keeps static system cached when structured JSON is requested", () => {
+    const audits: SanitizerAuditEvent[] = [];
+    const req = buildAnthropicRequest(
+      "claude-sonnet-4",
+      {
+        systemInstruction: { parts: [{ text: longSys }] },
+        contents: [
+          { role: "user", parts: [{ text: "Read package.json" }] },
+          {
+            role: "model",
+            parts: [
+              { text: "Let me inspect it", thought: true, thoughtSignature: "sig_123" },
+              { functionCall: { id: "toolu_stable_01", name: "read_file", args: { path: "package.json" } } },
+            ],
+          },
+          {
+            role: "user",
+            parts: [{ functionResponse: { id: "toolu_stable_01", name: "read_file", response: { ok: true } } }],
+          },
+        ],
+        tools: sampleTools,
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema: { type: "object", properties: { ok: { type: "boolean" } } },
+        },
+      },
+      false,
+      { ...baseUpstream, protocol: "anthropic" },
+      {},
+      audits,
+      true,
+    );
+
+    // 1. Static system stays cached in block #1; ephemeral JSON rule is separate uncached block #2
+    const sysBlocks = req.system as Array<{ type: string; text: string; cache_control?: { type: string } }>;
+    assert.equal(Array.isArray(sysBlocks), true);
+    assert.equal(sysBlocks.length, 2);
+    assert.equal(sysBlocks[0]?.text, longSys);
+    assert.deepEqual(sysBlocks[0]?.cache_control, { type: "ephemeral" });
+    assert.equal(sysBlocks[1]?.cache_control, undefined);
+    assert.match(sysBlocks[1]?.text ?? "", /Return strictly valid raw JSON/);
+
+    // 2. messages[length - 2] (assistant with tool_use) receives cache_control on tool_use
+    const msgs = req.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    const prevAssistant = msgs[msgs.length - 2];
+    const toolUseBlk = prevAssistant?.content.find(b => b.type === "tool_use");
+    assert.deepEqual(toolUseBlk?.cache_control, { type: "ephemeral" });
+    assert.equal(toolUseBlk?.id, "toolu_stable_01");
+  });
+
+  it("injects OpenAI JSON note, Web Search, and URL Context into latest user turn without mutating systemInstruction", () => {
+    const baseBody: GenAIRequestBody = {
+      systemInstruction: { parts: [{ text: longSys }] },
+      contents: [
+        { role: "user", parts: [{ text: "Earlier question" }] },
+        { role: "model", parts: [{ text: "Earlier answer" }] },
+        { role: "user", parts: [{ text: "Check https://example.com" }] },
+      ],
+      generationConfig: { responseMimeType: "application/json" },
+    };
+
+    // OpenAI JSON constraint must not mutate messages[0] (system)
+    const audits: SanitizerAuditEvent[] = [];
+    const oai = buildOpenAIRequest("gpt-4o", baseBody, false, baseUpstream, {}, audits);
+    const oaiMsgs = oai.messages as Array<{ role: string; content: string }>;
+    assert.equal(oaiMsgs[0]?.role, "system");
+    assert.equal(oaiMsgs[0]?.content, longSys);
+    assert.match(oaiMsgs[oaiMsgs.length - 1]?.content ?? "", /JSON/i);
+
+    // Web Search & URL Context must preserve systemInstruction byte-for-byte
+    const grounded = buildGroundedRequestBody(baseBody, {
+      query: "example",
+      provider: "bing-rss",
+      results: [{ title: "Example", url: "https://example.com", snippet: "Example snippet" }],
+    });
+    assert.deepEqual(grounded.systemInstruction, baseBody.systemInstruction);
+    assert.match(grounded.contents?.[2]?.parts?.[0]?.text ?? "", /Mirage Live Web Search/);
+
+    const urlCtx = buildUrlContextBody(baseBody, [
+      { url: "https://example.com", title: "Example Domain", content: "Body text" },
+    ]);
+    assert.deepEqual(urlCtx.systemInstruction, baseBody.systemInstruction);
+    assert.match(urlCtx.contents?.[2]?.parts?.[0]?.text ?? "", /Mirage URL Context/);
+  });
+
+  it("keeps tool_call_ids deterministic across sliding-window history truncation", () => {
+    const audits1: SanitizerAuditEvent[] = [];
+    const full = historyToolIds(audits1);
+    full.register("read_file", "call_old_dropped");
+    const survivingSafe1 = full.register("read_file", "toolu_keep_99");
+    const survivingLong1 = full.register("edit_file", "very:long:invalid:tool:id:with:colons:exceeding:forty:characters:999");
+
+    // Simulate sliding window dropping turn 1
+    const audits2: SanitizerAuditEvent[] = [];
+    const windowed = historyToolIds(audits2);
+    const survivingSafe2 = windowed.register("read_file", "toolu_keep_99");
+    const survivingLong2 = windowed.register("edit_file", "very:long:invalid:tool:id:with:colons:exceeding:forty:characters:999");
+
+    assert.equal(survivingSafe1, "toolu_keep_99");
+    assert.equal(survivingSafe2, "toolu_keep_99");
+    assert.equal(survivingLong1, survivingLong2);
+    assert.match(survivingLong1, /^call_[0-9a-f]{8}$/);
   });
 });

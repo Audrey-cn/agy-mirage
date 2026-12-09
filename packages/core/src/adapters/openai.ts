@@ -167,9 +167,23 @@ export function buildOpenAIRequest(
         const note = schemaNote
           ? `Respond with valid raw JSON only (no markdown fences) matching this JSON Schema:\n${schemaNote}`
           : "Respond with valid raw JSON only (no markdown fences).";
-        if (messages[0]?.role === "system" && typeof messages[0].content === "string") {
-          messages[0].content = messages[0].content + "\n\n" + note;
-        } else {
+        // Append to the latest user turn instead of mutating messages[0] (system), preserving prefix cache hit rate
+        let injected = false;
+        for (let i = messages.length - 1; i >= 0; i--) {
+          const m = messages[i];
+          if (m?.role === "user") {
+            if (typeof m.content === "string") {
+              m.content = m.content ? `${m.content}\n\n${note}` : note;
+            } else if (Array.isArray(m.content)) {
+              m.content = [...m.content, { type: "text", text: note }];
+            } else {
+              m.content = note;
+            }
+            injected = true;
+            break;
+          }
+        }
+        if (!injected) {
           messages.unshift({ role: "system", content: note });
         }
       }

@@ -297,6 +297,20 @@ export function buildGroundedRequestBody(
     `[Mirage Live Web Search · provider=${searchResult.provider} · query="${searchResult.query}"]\n` +
     `Use these live web results to answer accurately and cite sources with [1], [2], etc.:\n\n${formatted}`;
 
+  // Inject ephemeral search results into the latest user turn instead of mutating systemInstruction,
+  // preserving prefix prompt-cache hits across multi-turn conversations.
+  const contents = [...(cleaned.contents ?? [])];
+  for (let i = contents.length - 1; i >= 0; i--) {
+    const turn = contents[i];
+    if (turn && (!turn.role || turn.role === "user")) {
+      contents[i] = {
+        ...turn,
+        parts: [{ text: injectedBlock }, ...(turn.parts ?? [])],
+      };
+      return { ...cleaned, contents };
+    }
+  }
+
   const existingSys = cleaned.systemInstruction?.parts ?? cleaned.system_instruction?.parts ?? [];
   return {
     ...cleaned,

@@ -164,7 +164,7 @@ describe("Mirage gateway", () => {
     const assistant = messages[1];
     expect(assistant).toMatchObject({ role: "assistant", reasoning_content: "internalmore reasoning" });
     const historyCall = (assistant?.tool_calls as Array<{ id: string }>)[0];
-    expect(historyCall?.id).toMatch(/^call_\d+_[a-f\d]{8}$/);
+    expect(historyCall?.id).toBe("provider-tool-call-001");
     expect(messages[2]).toMatchObject({ role: "tool", tool_call_id: historyCall?.id });
     const entries = gateway.inspector.list();
     expect(entries[0]?.inboundSummary).toMatchObject({ imageCount: 1, mimes: ["image/png"] });
@@ -408,7 +408,7 @@ describe("Adapter contracts without a TCP listener", () => {
         { role: "user" },
         { role: "assistant", content: [
           { type: "thinking", thinking: "thought", signature: "fixture-sig" },
-          { type: "tool_use", id: expect.stringMatching(/^call_/) },
+          { type: "tool_use", id: "fixture-call" },
         ] },
         { role: "user", content: [{ type: "tool_result", content: [
           { type: "text" }, { type: "image", source: { data: banner } },
