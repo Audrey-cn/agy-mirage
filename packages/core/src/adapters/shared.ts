@@ -93,21 +93,53 @@ export function isContextOverflowText(text: string): boolean {
   return CONTEXT_OVERFLOW_RE.test(text);
 }
 
+const SECRET_REDACT_RE = /\b(sk-[a-zA-Z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|Bearer\s+[a-zA-Z0-9._~+/-]{8,}|api[_-]?key[=:]\s*['"]?[a-zA-Z0-9_-]{8,}['"]?)/gi;
+
+export function extractRedactedUpstreamErrorDetail(rawText: string): string {
+  if (!rawText) return "";
+  let candidate = rawText;
+  try {
+    const parsed = JSON.parse(rawText) as {
+      error?: string | { message?: string; detail?: string };
+      message?: string;
+      detail?: string;
+    };
+    if (typeof parsed?.error === "string") candidate = parsed.error;
+    else if (typeof parsed?.error?.message === "string") candidate = parsed.error.message;
+    else if (typeof parsed?.error?.detail === "string") candidate = parsed.error.detail;
+    else if (typeof parsed?.message === "string") candidate = parsed.message;
+    else if (typeof parsed?.detail === "string") candidate = parsed.detail;
+  } catch {
+    // Plain text error body
+  }
+  return candidate
+    .replace(SECRET_REDACT_RE, "[REDACTED]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+}
+
+export function formatUpstreamHttpError(status: number, rawBody?: string): string {
+  const detail = rawBody ? extractRedactedUpstreamErrorDetail(rawBody) : "";
+  return detail ? `Upstream returned HTTP ${status}: ${detail}` : `Upstream returned HTTP ${status}`;
+}
+
 export async function requireOk(response: Response): Promise<void> {
   if (response.ok) return;
   const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
   let isContextOverflow = response.status === 413;
-  if (response.status === 400) {
+  let rawText = "";
+  if (response.status === 400 || response.status === 413 || response.status === 422 || response.status === 429 || response.status >= 500) {
     try {
-      const text = (await response.text()).slice(0, 2048);
-      if (isContextOverflowText(text)) isContextOverflow = true;
+      rawText = (await response.text()).slice(0, 2048);
+      if (isContextOverflowText(rawText)) isContextOverflow = true;
     } catch {
       // Ignore body read failure.
     }
   } else {
     await response.body?.cancel();
   }
-  throw new UpstreamError(response.status, "Upstream returned HTTP " + response.status, retryAfterMs, isContextOverflow);
+  throw new UpstreamError(response.status, formatUpstreamHttpError(response.status, rawText), retryAfterMs, isContextOverflow);
 }
 
 export async function* chunks(response: Response): AsyncGenerator<Uint8Array> {

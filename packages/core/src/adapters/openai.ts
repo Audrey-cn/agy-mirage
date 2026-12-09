@@ -3,7 +3,7 @@ import { InlineThinkSplitter, mapEffortToOpenAI, resolveThinkingEffort, sanitize
 import type { GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
 import {
   type AdapterContext, type AdapterOptions, type AdapterResult, UpstreamError,
-  createSseWriter, endpoint, events, finishReason, frame, historyToolIds, imagePlaceholder, isContextOverflowText,
+  createSseWriter, endpoint, events, finishReason, formatUpstreamHttpError, frame, historyToolIds, imagePlaceholder, isContextOverflowText,
   maxTokens, parseArguments, post, readJson, requireOk, systemText, tokenUsage,
 } from "./shared.js";
 
@@ -304,7 +304,7 @@ export async function executeOpenAI(ctx: AdapterContext): Promise<AdapterResult>
       retried = true;
     }
     if (!retried) {
-      throw new UpstreamError(400, "Upstream returned HTTP 400", undefined, isContextOverflowText(error));
+      throw new UpstreamError(400, formatUpstreamHttpError(400, error), undefined, isContextOverflowText(error));
     }
     response = await post(ctx, url, headers, request);
   }

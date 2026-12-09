@@ -13,6 +13,7 @@ import {
   createMirageServer,
   DEFAULT_SANITIZER_FLAGS,
   detectFastTierTask,
+  emergencyCompactForOverflow,
   extractUrlsFromLatestUserTurn,
   foldHistoricalToolOutputs,
   htmlToCleanText,
@@ -22,7 +23,7 @@ import {
   type UpstreamProfile,
 } from "../src/index.js";
 import { anthropicToGenAI, openaiToGenAI } from "../src/adapters/inbound.js";
-import { historyToolIds } from "../src/adapters/shared.js";
+import { formatUpstreamHttpError, historyToolIds } from "../src/adapters/shared.js";
 
 const sampleTools: GenAIRequestBody["tools"] = [{
   functionDeclarations: [
@@ -566,5 +567,117 @@ describe("P0-1: Prompt Caching Hit-Rate Protection", () => {
     assert.equal(survivingSafe2, "toolu_keep_99");
     assert.equal(survivingLong1, survivingLong2);
     assert.match(survivingLong1, /^call_[0-9a-f]{8}$/);
+  });
+});
+
+describe("P0-2: Context Overflow Self-Rescue & Upstream Error Passthrough", () => {
+  it("extracts upstream error detail for Antigravity auto-compaction while redacting secrets", () => {
+    const raw = JSON.stringify({
+      error: {
+        message: "This model's maximum context length is 131072 tokens (key sk-secret1234567890abcdef rejected)",
+      },
+    });
+    const formatted = formatUpstreamHttpError(400, raw);
+    assert.match(formatted, /maximum context length is 131072 tokens/);
+    assert.ok(!formatted.includes("sk-secret1234567890abcdef"));
+    assert.match(formatted, /\[REDACTED\]/);
+  });
+
+  it("emergencyCompactForOverflow strips earlier thoughts and compacts large tool outputs to 2K chars", () => {
+    const audits: SanitizerAuditEvent[] = [];
+    const huge = "START_HEAD\n" + "x".repeat(8000) + "\nEND_TAIL";
+    const { body, compacted } = emergencyCompactForOverflow(
+      {
+        contents: [
+          { role: "user", parts: [{ text: "Step 1" }] },
+          { role: "model", parts: [{ text: "Long chain of thought...", thought: true }, { text: "Calling tool" }] },
+          { role: "user", parts: [{ functionResponse: { name: "read_log", response: { output: huge } } }] },
+          { role: "user", parts: [{ text: "Latest question" }] },
+        ],
+      },
+      audits,
+    );
+    assert.equal(compacted, true);
+    assert.equal(body.contents?.[1]?.parts.some(p => p.thought), false);
+    const outStr = JSON.stringify(body.contents?.[2]?.parts[0]?.functionResponse?.response);
+    assert.ok(outStr.includes("START_HEAD"));
+    assert.ok(outStr.includes("END_TAIL"));
+    assert.ok(outStr.length < 2400);
+    assert.equal(audits.some(a => a.rule === "context_overflow_compacted"), true);
+  });
+
+  it("self-rescues a single-node slot on HTTP 400 context_length_exceeded by emergency compacting and retrying", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mirage-p02-"));
+    const agyConfig = join(dir, "agy.json");
+    writeFileSync(agyConfig, JSON.stringify({ gateway: { enabled: false } }));
+
+    const requestSizes: number[] = [];
+    const mock = createServer((req, res) => {
+      let raw = "";
+      req.on("data", c => { raw += c; });
+      req.on("end", () => {
+        requestSizes.push(raw.length);
+        if (requestSizes.length === 1) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "maximum context length exceeded: 140000 > 131072" } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          choices: [{ index: 0, message: { role: "assistant", content: "RESCUED_OK" }, finish_reason: "stop" }],
+        }));
+      });
+    });
+    await new Promise<void>(r => mock.listen(0, "127.0.0.1", r));
+    const mockPort = (mock.address() as { port: number }).port;
+    const mirage = createMirageServer({ port: 0, dataDir: dir, configPath: agyConfig, adminToken: "tok" });
+
+    try {
+      await mirage.start();
+      const base = `http://127.0.0.1:${mirage.port}`;
+      mirage.store.setUpstreams({
+        version: 1,
+        upstreams: [{
+          id: "u-single", name: "Single Node", protocol: "openai",
+          baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "sk-test",
+          enabled: true, sanitizer: { ...DEFAULT_SANITIZER_FLAGS },
+        }],
+      });
+      mirage.store.setRoutes({
+        version: 1,
+        defaultSlotId: "single",
+        slots: [{
+          slotId: "single", displayName: "Single", maxTokens: 131072, maxOutputTokens: 4096,
+          supportsImages: false,
+          targets: [{ upstreamId: "u-single", model: "deepseek-chat" }],
+        }],
+      });
+
+      const bigTool = "HEAD_A\n" + "log line\n".repeat(1200) + "\nTAIL_Z";
+      const resp = await fetch(`${base}/v1beta/models/single:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            { role: "user", parts: [{ text: "Analyze build" }] },
+            { role: "model", parts: [{ text: "Very long thought ".repeat(300), thought: true }, { functionCall: { id: "c1", name: "read_log", args: {} } }] },
+            { role: "user", parts: [{ functionResponse: { id: "c1", name: "read_log", response: { output: bigTool } } }] },
+            { role: "user", parts: [{ text: "Summarize status" }] },
+          ],
+        }),
+      });
+      const json = await resp.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+      assert.equal(resp.status, 200);
+      assert.equal(json.candidates?.[0]?.content?.parts?.[0]?.text, "RESCUED_OK");
+      assert.equal(requestSizes.length, 2);
+      assert.ok(requestSizes[1]! < requestSizes[0]!);
+      const records = mirage.inspector.list();
+      assert.equal(records.at(-1)?.sanitizations.some(s => s.rule === "context_overflow_compacted"), true);
+    } finally {
+      await mirage.stop();
+      mock.closeAllConnections();
+      mock.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

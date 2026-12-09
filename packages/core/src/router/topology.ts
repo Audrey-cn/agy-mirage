@@ -140,6 +140,77 @@ export function foldHistoricalToolOutputs(
   return { ...body, contents: nextContents };
 }
 
+/**
+ * Second-stage emergency compaction triggered when an upstream returns HTTP 400/413 context overflow:
+ * 1) Strips historical assistant `thought` parts (older than the latest turn)
+ * 2) Aggressively folds historical tool outputs (> 2,000 chars -> 1,000 head + 1,000 tail)
+ * 3) Prunes historical images down to at most 1 latest image
+ */
+export function emergencyCompactForOverflow(
+  body: GenAIRequestBody,
+  audits: SanitizerAuditEvent[],
+): { body: GenAIRequestBody; compacted: boolean } {
+  if (!body.contents?.length) return { body, compacted: false };
+  const lastIdx = body.contents.length - 1;
+  let strippedThoughts = 0;
+  let foldedTools = 0;
+  let savedChars = 0;
+
+  const afterThoughtAndTools: GenAIContent[] = body.contents.map((turn, idx) => {
+    if (idx === lastIdx) return turn;
+    let changed = false;
+    const nextParts: GenAIPart[] = [];
+    for (const part of turn.parts) {
+      if (part.thought) {
+        strippedThoughts++;
+        savedChars += (part.text ?? "").length;
+        changed = true;
+        continue;
+      }
+      if (part.functionResponse) {
+        const raw = typeof part.functionResponse.response === "string"
+          ? part.functionResponse.response
+          : JSON.stringify(part.functionResponse.response ?? null);
+        if (raw.length > 2000) {
+          const keepEdge = 1000;
+          const omitted = raw.length - keepEdge * 2;
+          const folded = `${raw.slice(0, keepEdge)}\n\n[... Mirage emergency-compacted ${omitted} chars of "${part.functionResponse.name}" after context overflow ...]\n\n${raw.slice(-keepEdge)}`;
+          foldedTools++;
+          savedChars += omitted;
+          changed = true;
+          nextParts.push({
+            ...part,
+            functionResponse: {
+              ...part.functionResponse,
+              response: typeof part.functionResponse.response === "string" ? folded : { output: folded },
+            },
+          });
+          continue;
+        }
+      }
+      nextParts.push(part);
+    }
+    if (changed && nextParts.length === 0) {
+      nextParts.push({ text: "[Earlier reasoning compacted by Mirage]" });
+    }
+    return changed ? { ...turn, parts: nextParts } : turn;
+  });
+
+  const imgAudits: SanitizerAuditEvent[] = [];
+  const afterImages = pruneHistoryImages({ ...body, contents: afterThoughtAndTools }, 1, imgAudits);
+  const prunedImgCount = imgAudits.reduce((sum, a) => sum + (a.count ?? 1), 0);
+
+  const compacted = strippedThoughts > 0 || foldedTools > 0 || prunedImgCount > 0;
+  if (!compacted) return { body, compacted: false };
+
+  audits.push({
+    rule: "context_overflow_compacted",
+    detail: `Emergency compacted context on overflow (stripped ${strippedThoughts} thought(s), folded ${foldedTools} tool output(s), pruned ${prunedImgCount} image(s), saved ~${savedChars} chars)`,
+    count: strippedThoughts + foldedTools + prunedImgCount,
+  });
+  return { body: afterImages, compacted: true };
+}
+
 function stripImagesWithRelay(turns: GenAIContent[], relayText: string): GenAIContent[] {
   let injected = false;
   let imageIdx = 0;
@@ -392,6 +463,13 @@ export async function executeWithFailover(
       : [{ index: 0, key: target.upstream.apiKey, masked: "" }];
 
     let keyRotatedOut = false;
+    const maxImgs = target.upstream.sanitizer.maxHistoryImages ?? 4;
+    const maxToolChars = target.upstream.sanitizer.maxHistoryToolChars ?? 16_000;
+    let activeBody = !options.countTokens
+      ? foldHistoricalToolOutputs(pruneHistoryImages(plan.transformedBody, maxImgs, ctx.audits), maxToolChars, ctx.audits)
+      : plan.transformedBody;
+    let emergencyCompacted = false;
+
     for (let kIdx = 0; kIdx < keyEntries.length; kIdx++) {
       const keyEntry = keyEntries[kIdx]!;
       const hasNextKey = kIdx + 1 < keyEntries.length;
@@ -429,15 +507,10 @@ export async function executeWithFailover(
           ? new ThinkingRunawayGuard({ maxThoughtChars })
           : undefined;
         let runawayAborted = false;
-        const maxImgs = activeTarget.upstream.sanitizer.maxHistoryImages ?? 4;
-        const maxToolChars = activeTarget.upstream.sanitizer.maxHistoryToolChars ?? 16_000;
-        const prunedBody = retry === 0 && kIdx === 0 && !options.countTokens
-          ? foldHistoricalToolOutputs(pruneHistoryImages(plan.transformedBody, maxImgs, ctx.audits), maxToolChars, ctx.audits)
-          : plan.transformedBody;
         try {
           let result = await executeAdapter({
             ...activeTarget,
-            body: prunedBody,
+            body: activeBody,
             options: {
               ...resolveThinkingEffort(ctx.effort, plan.transformedBody),
               maxOutputTokensCap: activeTarget.maxOutputTokensCap,
@@ -474,7 +547,7 @@ export async function executeWithFailover(
           if (!ctx.isStream && !options.countTokens && maxThoughtChars > 0) {
             const overflowThought = extractThoughtOnlyOverflow(result.response as GenAIStreamFrame | undefined);
             if (overflowThought) {
-              const rescueBody = buildThoughtContinuationBody(prunedBody, overflowThought);
+              const rescueBody = buildThoughtContinuationBody(activeBody, overflowThought);
               ctx.audits.push({
                 rule: "thinking_runaway_rescued",
                 detail: `Thinking exhausted max_tokens (${overflowThought.length} chars) with empty answer; converged via Thought-to-Answer Continuation`,
@@ -504,7 +577,7 @@ export async function executeWithFailover(
           // Mid-stream runaway thinking intercepted -> Thought-to-Answer Continuation rescue!
           if (runawayAborted && thoughtGuard) {
             const reason = thoughtGuard.runawayReason ?? "thought_limit";
-            const rescueBody = buildThoughtContinuationBody(prunedBody, thoughtGuard.thoughtText);
+            const rescueBody = buildThoughtContinuationBody(activeBody, thoughtGuard.thoughtText);
             ctx.audits.push({
               rule: "thinking_runaway_rescued",
               detail: `Intercepted runaway thinking (${reason}, ${thoughtGuard.thoughtChars} chars, zero answer); converged via Thought-to-Answer Continuation`,
@@ -568,17 +641,33 @@ export async function executeWithFailover(
             }
           }
 
-          if (!committed && lastError.isContextOverflow && hasNextTarget) {
-            options.attempts.push({
-              upstreamId: target.upstream.id, model: target.model,
-              statusCode: lastError.statusCode, error: lastError.message,
-            });
-            ctx.audits.push({
-              rule: "context_overflow_failover",
-              detail: `Context overflow on ${target.upstream.name} (HTTP ${lastError.statusCode}); escalated to backup node`,
-            });
-            keyRotatedOut = false;
-            break;
+          if (!committed && lastError.isContextOverflow) {
+            // Stage 1: Single-node emergency compaction self-rescue before escalating or throwing
+            if (!emergencyCompacted && !options.countTokens) {
+              const rescue = emergencyCompactForOverflow(activeBody, ctx.audits);
+              if (rescue.compacted) {
+                emergencyCompacted = true;
+                activeBody = rescue.body;
+                options.attempts.push({
+                  upstreamId: target.upstream.id, model: target.model,
+                  statusCode: lastError.statusCode, error: lastError.message,
+                });
+                retry--;
+                continue;
+              }
+            }
+            if (hasNextTarget) {
+              options.attempts.push({
+                upstreamId: target.upstream.id, model: target.model,
+                statusCode: lastError.statusCode, error: lastError.message,
+              });
+              ctx.audits.push({
+                rule: "context_overflow_failover",
+                detail: `Context overflow on ${target.upstream.name} (HTTP ${lastError.statusCode}); escalated to backup node`,
+              });
+              keyRotatedOut = false;
+              break;
+            }
           }
 
           const retryable = !committed && isRetryableStatus(lastError.statusCode);

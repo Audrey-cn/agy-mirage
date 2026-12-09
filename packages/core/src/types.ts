@@ -316,6 +316,7 @@ export interface SanitizerAuditEvent {
     | "key_rotated"
     | "history_images_pruned"
     | "context_overflow_failover"
+    | "context_overflow_compacted"
     | "thinking_runaway_rescued"
     | "web_search_routed"
     | "web_search_synthesized"

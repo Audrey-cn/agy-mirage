@@ -3,7 +3,7 @@ import { mapEffortToAnthropicBudget, resolveThinkingEffort, sanitizeSchema } fro
 import type { GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
 import {
   type AdapterContext, type AdapterOptions, type AdapterResult, UpstreamError,
-  createSseWriter, endpoint, events, finishReason, frame, historyToolIds, imagePlaceholder, isContextOverflowText,
+  createSseWriter, endpoint, events, finishReason, formatUpstreamHttpError, frame, historyToolIds, imagePlaceholder, isContextOverflowText,
   maxTokens, parseArguments, post, readJson, requireOk, systemText, tokenUsage,
 } from "./shared.js";
 
@@ -274,7 +274,7 @@ export async function executeAnthropic(ctx: AdapterContext): Promise<AdapterResu
   if (response.status === 400 && injectedCache) {
     const errorText = await response.text();
     if (isContextOverflowText(errorText)) {
-      throw new UpstreamError(400, "Upstream returned HTTP 400", undefined, true);
+      throw new UpstreamError(400, formatUpstreamHttpError(400, errorText), undefined, true);
     }
     request = buildAnthropicRequest(ctx.model, ctx.body, ctx.isStream, ctx.upstream, ctx.options, [], false);
     ctx.audits.push({ rule: "prompt_cache_downgraded", detail: "Retried Anthropic request without cache_control after HTTP 400" });
