@@ -222,9 +222,10 @@ export function createSseWriter(ctx: AdapterContext) {
   };
 }
 
-export function tokenUsage(prompt = 0, output = 0, total = prompt + output, cached?: number): GenAIUsageMetadata {
+export function tokenUsage(prompt = 0, output = 0, total = prompt + output, cached?: number, thoughts?: number): GenAIUsageMetadata {
   const usage: GenAIUsageMetadata = { promptTokenCount: prompt, candidatesTokenCount: output, totalTokenCount: total };
   if (typeof cached === "number" && cached > 0) usage.cachedContentTokenCount = cached;
+  if (typeof thoughts === "number" && thoughts > 0) usage.thoughtsTokenCount = thoughts;
   return usage;
 }
 

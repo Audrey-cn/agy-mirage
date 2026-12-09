@@ -255,6 +255,7 @@ export interface GenAIUsageMetadata {
   candidatesTokenCount: number;
   totalTokenCount: number;
   cachedContentTokenCount?: number;
+  thoughtsTokenCount?: number;
 }
 
 export interface GenAIGroundingMetadata {

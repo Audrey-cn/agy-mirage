@@ -152,6 +152,7 @@ interface ResponsesResult {
     output_tokens?: number;
     total_tokens?: number;
     input_tokens_details?: { cached_tokens?: number };
+    output_tokens_details?: { reasoning_tokens?: number };
   } | null;
 }
 
@@ -184,7 +185,13 @@ function outputParts(item: OutputItem, ctx: AdapterContext): GenAIPart[] {
 
 function usageOf(value: ResponsesResult["usage"]) {
   if (!value) return undefined;
-  return tokenUsage(value.input_tokens, value.output_tokens, value.total_tokens, value.input_tokens_details?.cached_tokens);
+  return tokenUsage(
+    value.input_tokens,
+    value.output_tokens,
+    value.total_tokens,
+    value.input_tokens_details?.cached_tokens,
+    value.output_tokens_details?.reasoning_tokens,
+  );
 }
 
 export async function executeOpenAIResponses(ctx: AdapterContext): Promise<AdapterResult> {

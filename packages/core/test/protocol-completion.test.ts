@@ -14,6 +14,7 @@ import {
   DEFAULT_SANITIZER_FLAGS,
   detectFastTierTask,
   emergencyCompactForOverflow,
+  estimateGenAITokens,
   extractUrlsFromLatestUserTurn,
   foldHistoricalToolOutputs,
   htmlToCleanText,
@@ -836,6 +837,93 @@ describe("P0-3: Tool-Call & Thinking-Chain Protocol Hardening", () => {
       }).then(r => r.text());
       assert.ok(sse3.includes("Cut mid-sentence"));
       assert.ok(sse3.includes('"finishReason":"OTHER"'));
+    } finally {
+      await mirage.stop();
+      mock.closeAllConnections();
+      mock.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("P1-4: Multimodal countTokens & thoughtsTokenCount", () => {
+  it("estimates 1MB base64 PNG at ~1024 tokens instead of ~333,000 tokens (including nested tool images)", () => {
+    const oneMbBase64 = "A".repeat(1_330_000);
+    const total = estimateGenAITokens({
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { text: "Describe this screenshot." },
+            { inlineData: { mimeType: "image/png", data: oneMbBase64 } },
+          ],
+        },
+        {
+          role: "user",
+          parts: [
+            {
+              functionResponse: {
+                name: "take_screenshot",
+                response: { ok: true },
+                parts: [{ inlineData: { mimeType: "image/jpeg", data: oneMbBase64 } }],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    // 2 images (2048) + small JSON text overhead (~70) -> well under 3,000 (previously ~666,000!)
+    assert.ok(total >= 2048 && total < 3000, `Expected 2048..3000 tokens, got ${total}`);
+  });
+
+  it("maps OpenAI reasoning_tokens to usageMetadata.thoughtsTokenCount", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mirage-p14-"));
+    const agyConfig = join(dir, "agy.json");
+    writeFileSync(agyConfig, JSON.stringify({ gateway: { enabled: false } }));
+
+    const mock = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        choices: [{ index: 0, message: { role: "assistant", content: "42" }, finish_reason: "stop" }],
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 80,
+          total_tokens: 180,
+          completion_tokens_details: { reasoning_tokens: 65 },
+        },
+      }));
+    });
+    await new Promise<void>(r => mock.listen(0, "127.0.0.1", r));
+    const mockPort = (mock.address() as { port: number }).port;
+    const mirage = createMirageServer({ port: 0, dataDir: dir, configPath: agyConfig, adminToken: "tok" });
+
+    try {
+      await mirage.start();
+      const base = `http://127.0.0.1:${mirage.port}`;
+      mirage.store.setUpstreams({
+        version: 1,
+        upstreams: [{
+          id: "u-r", name: "Reasoning", protocol: "openai",
+          baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "sk-test",
+          enabled: true, sanitizer: { ...DEFAULT_SANITIZER_FLAGS },
+        }],
+      });
+      mirage.store.setRoutes({
+        version: 1,
+        defaultSlotId: "reasoner",
+        slots: [{
+          slotId: "reasoner", displayName: "Reasoner", maxTokens: 131072, maxOutputTokens: 4096, supportsImages: false,
+          targets: [{ upstreamId: "u-r", model: "o3-mini" }],
+        }],
+      });
+
+      const res = await fetch(`${base}/v1beta/models/reasoner:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "6*7?" }] }] }),
+      }).then(r => r.json()) as { usageMetadata?: { thoughtsTokenCount?: number; totalTokenCount?: number } };
+      assert.equal(res.usageMetadata?.thoughtsTokenCount, 65);
+      assert.equal(res.usageMetadata?.totalTokenCount, 180);
     } finally {
       await mirage.stop();
       mock.closeAllConnections();

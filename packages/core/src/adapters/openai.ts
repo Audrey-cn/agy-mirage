@@ -232,6 +232,7 @@ interface OpenAIResponse {
     total_tokens?: number;
     prompt_cache_hit_tokens?: number;
     prompt_tokens_details?: { cached_tokens?: number };
+    completion_tokens_details?: { reasoning_tokens?: number };
   } | null;
 }
 
@@ -283,7 +284,8 @@ class ChoiceState {
 function usageOf(value: OpenAIResponse["usage"]) {
   if (!value) return undefined;
   const cached = value.prompt_tokens_details?.cached_tokens ?? value.prompt_cache_hit_tokens;
-  return tokenUsage(value.prompt_tokens, value.completion_tokens, value.total_tokens, cached);
+  const thoughts = value.completion_tokens_details?.reasoning_tokens;
+  return tokenUsage(value.prompt_tokens, value.completion_tokens, value.total_tokens, cached, thoughts);
 }
 
 export async function executeOpenAI(ctx: AdapterContext): Promise<AdapterResult> {
