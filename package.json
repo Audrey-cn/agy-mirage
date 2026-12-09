@@ -21,7 +21,7 @@
     "dev:ui": "npm run dev --workspace=@agy-mirage/ui",
     "dev:sandbox": "node scripts/dev-sandbox.mjs",
     "start:desktop": "npm run build && npm run start --workspace=@agy-mirage/desktop",
-    "dist:mac": "npm run build && npx --yes electron-builder --mac --projectDir apps/desktop"
+    "dist:mac": "node scripts/package-mac.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

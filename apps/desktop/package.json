@@ -1,6 +1,8 @@
 {
   "name": "@agy-mirage/desktop",
-  "version": "0.1.0",
+  "version": "0.3.0",
+  "description": "Mirage (agy-mirage) — Universal GenAI Gateway & Hot-Switch Control Deck for Antigravity",
+  "author": "Audrey",
   "private": true,
   "type": "module",
   "main": "./dist/main.js",
@@ -14,18 +16,22 @@
     "@agy-mirage/core": "*"
   },
   "devDependencies": {
-    "electron": "^35.2.1"
+    "electron": "35.7.5"
   },
   "build": {
     "appId": "com.audrey.agy-mirage",
     "productName": "Mirage",
+    "electronVersion": "35.7.5",
     "directories": {
       "output": "../../release"
     },
     "files": [
       "dist/**/*",
+      "node_modules/@agy-mirage/core/**/*",
       "package.json"
     ],
+    "asar": true,
+    "npmRebuild": false,
     "extraResources": [
       {
         "from": "../../packages/ui/dist",
