@@ -3,6 +3,7 @@ import type {
   GenAIGroundingMetadata, GenAIRequestBody, UpstreamProfile,
 } from "../types.js";
 import type { CapabilitySidecarsConfig, WebSearchMode } from "./sidecars-store.js";
+import { fetchUrlContexts } from "./url-context.js";
 
 export interface WebSearchResultItem {
   title: string;
@@ -11,7 +12,7 @@ export interface WebSearchResultItem {
 }
 
 export interface WebSearchExecutionResult {
-  provider: "tavily" | "bocha" | "brave" | "searxng" | "google-news-rss" | "bing-rss" | "wikipedia";
+  provider: "tavily" | "bocha" | "brave" | "searxng" | "google-news-rss" | "bing-rss" | "wikipedia" | "live-weather" | "tech-api";
   query: string;
   results: WebSearchResultItem[];
   elapsedMs: number;
@@ -178,21 +179,172 @@ async function fetchBingRssEndpoint(host: string, query: string, maxResults: num
   return parseBingRssXml(xml, maxResults);
 }
 
-const DEGRADED_HOST_RE = /(?:^|\.)(?:dictionary\.cambridge\.org|iciba\.com|youdao\.com|rili\.com\.cn|tthuangli\.com|zzhuangli\.com)$/i;
+const DEGRADED_HOST_RE = /(?:^|\.)(?:dictionary\.cambridge\.org|iciba\.com|youdao\.com|rili\.com\.cn|tthuangli\.com|zzhuangli\.com|douyin\.com|iesdouyin\.com|tiktok\.com|kuaishou\.com|xiaohongshu\.com)$/i;
 const NEWS_OR_TEMPORAL_RE = /新闻|最新|今天|今日|本周|近期|发布|动态|202[5-9]|latest|news|today|this week|release|announced|pricing/i;
+const WEATHER_QUERY_RE = /天气|气温|温度|下雨|降雪|weather|temperature|forecast/i;
+const TECH_QUERY_RE = /\b(?:python|pep\s*\d+|javascript|typescript|mdn|react|vue|svelte|next\.?js|node\.?js|rust|golang|docker|kubernetes|k8s|postgres|sqlite|graphql|webpack|vite|electron|swift|kotlin|abortsignal|fetch\s+api|css|html5|ecmascript|rfc\s*\d+)\b/i;
+const WEB_DEV_QUERY_RE = /\b(?:mdn|javascript|css|html|dom|web\s+api|abortsignal|fetch|promise|intersectionobserver|resizeobserver|localstorage|websocket)\b/i;
+
+const ZH_CITY_MAP: Record<string, string> = {
+  上海: "Shanghai", 北京: "Beijing", 深圳: "Shenzhen", 广州: "Guangzhou",
+  杭州: "Hangzhou", 成都: "Chengdu", 武汉: "Wuhan", 南京: "Nanjing",
+  西安: "Xian", 重庆: "Chongqing", 天津: "Tianjin", 苏州: "Suzhou",
+  长沙: "Changsha", 郑州: "Zhengzhou", 青岛: "Qingdao", 厦门: "Xiamen",
+  香港: "Hong+Kong", 台北: "Taipei", 澳门: "Macau",
+  东京: "Tokyo", 首尔: "Seoul", 新加坡: "Singapore", 伦敦: "London",
+  纽约: "New+York", 旧金山: "San+Francisco", 洛杉矶: "Los+Angeles", 巴黎: "Paris",
+};
+
+function extractWeatherCity(query: string): string | undefined {
+  for (const [zh, en] of Object.entries(ZH_CITY_MAP)) {
+    if (query.includes(zh)) return en;
+  }
+  const enMatch = /\b(?:weather|temperature|forecast)\s+(?:in|for|at)\s+([a-zA-Z][a-zA-Z\s-]{1,28})/i.exec(query)
+    ?? /^([a-zA-Z][a-zA-Z\s-]{1,28}?)\s+(?:weather|temperature|forecast)\b/i.exec(query.trim());
+  if (enMatch?.[1]) return enMatch[1].trim().replace(/\s+/g, "+");
+  return undefined;
+}
+
+async function searchLiveWeather(query: string, signal: AbortSignal): Promise<WebSearchResultItem[]> {
+  if (!WEATHER_QUERY_RE.test(query)) return [];
+  const city = extractWeatherCity(query);
+  if (!city) return [];
+  const url = `https://wttr.in/${encodeURIComponent(city).replace(/%2B/g, "+")}?format=j1`;
+  const res = await mirageFetch(
+    url,
+    {
+      method: "GET",
+      headers: { "User-Agent": "MirageGateway/0.3", Accept: "application/json" },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+    },
+    "auto",
+  );
+  if (!res.ok) throw new Error(`wttr.in HTTP ${res.status}`);
+  const data = await res.json() as {
+    current_condition?: Array<{
+      temp_C?: string; FeelsLikeC?: string; humidity?: string; windspeedKmph?: string;
+      observation_time?: string; weatherDesc?: Array<{ value?: string }>;
+    }>;
+    weather?: Array<{ date?: string; mintempC?: string; maxtempC?: string }>;
+  };
+  const cur = data.current_condition?.[0];
+  if (!cur) return [];
+  const desc = cur.weatherDesc?.[0]?.value ?? "";
+  const forecast = (data.weather ?? [])
+    .slice(0, 3)
+    .map(d => `${d.date}: ${d.mintempC}°C ~ ${d.maxtempC}°C`)
+    .join("; ");
+  const snippet = `Live weather for ${city.replace(/\+/g, " ")} (observed ${cur.observation_time ?? "now"}): ` +
+    `${cur.temp_C}°C (feels like ${cur.FeelsLikeC}°C), ${desc}, humidity ${cur.humidity}%, wind ${cur.windspeedKmph} km/h.` +
+    (forecast ? ` 3-day forecast: ${forecast}.` : "");
+  return [{
+    title: `${city.replace(/\+/g, " ")} Live Weather (wttr.in)`,
+    url: `https://wttr.in/${city}`,
+    snippet,
+  }];
+}
+
+async function searchTechApis(query: string, maxResults: number, signal: AbortSignal): Promise<WebSearchResultItem[]> {
+  if (/\bsite:\S+/i.test(query)) return [];
+  const results: WebSearchResultItem[] = [];
+  if (WEB_DEV_QUERY_RE.test(query)) {
+    try {
+      const mdnQuery = query.replace(/\bmdn\b/gi, "").trim() || query;
+      const url = `https://developer.mozilla.org/api/v1/search?q=${encodeURIComponent(mdnQuery)}&size=${Math.min(maxResults, 4)}`;
+      const res = await mirageFetch(url, {
+        method: "GET",
+        headers: { "User-Agent": "MirageGateway/0.3", Accept: "application/json" },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+      }, "auto");
+      if (res.ok) {
+        const data = await res.json() as { documents?: Array<{ title?: string; mdn_url?: string; summary?: string }> };
+        for (const doc of (data.documents ?? []).slice(0, maxResults)) {
+          if (doc.title && doc.mdn_url) {
+            results.push({
+              title: `${doc.title} - MDN Web Docs`,
+              url: `https://developer.mozilla.org${doc.mdn_url}`,
+              snippet: String(doc.summary ?? "").trim().slice(0, 500),
+            });
+          }
+        }
+      }
+    } catch { /* fall through */ }
+  }
+  if (results.length < maxResults) {
+    try {
+      const url = `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(query)}&hitsPerPage=${maxResults}`;
+      const res = await mirageFetch(url, {
+        method: "GET",
+        headers: { "User-Agent": "MirageGateway/0.3", Accept: "application/json" },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+      }, "auto");
+      if (res.ok) {
+        const data = await res.json() as { hits?: Array<{ title?: string; url?: string; objectID?: string; created_at?: string; points?: number }> };
+        for (const h of data.hits ?? []) {
+          if (results.length >= maxResults) break;
+          const targetUrl = h.url || (h.objectID ? `https://news.ycombinator.com/item?id=${h.objectID}` : "");
+          if (h.title && targetUrl && !results.some(r => r.url === targetUrl)) {
+            results.push({
+              title: h.title,
+              url: targetUrl,
+              snippet: `Date: ${(h.created_at ?? "").slice(0, 10)} | HN points: ${h.points ?? 0}`,
+            });
+          }
+        }
+      }
+    } catch { /* fall through */ }
+  }
+  return results;
+}
+
+async function enrichWithPageBodies(
+  items: WebSearchResultItem[],
+  signal: AbortSignal,
+): Promise<WebSearchResultItem[]> {
+  const fetchable = items
+    .map((item, idx) => ({ item, idx }))
+    .filter(({ item }) => {
+      try {
+        const host = new URL(item.url).hostname.toLowerCase();
+        // Skip opaque Google News JS redirectors and wttr.in (already full JSON)
+        return host !== "news.google.com" && host !== "wttr.in";
+      } catch {
+        return false;
+      }
+    })
+    .slice(0, 3);
+  if (!fetchable.length) return items;
+
+  try {
+    const fetched = await fetchUrlContexts(
+      fetchable.map(f => f.item.url),
+      AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
+    );
+    const byUrl = new Map(fetched.filter(f => f.content && f.status >= 200 && f.status < 400).map(f => [f.url, f.content.slice(0, 1200)]));
+    return items.map(item => {
+      const body = byUrl.get(item.url);
+      if (!body) return item;
+      const merged = item.snippet ? `${item.snippet}\nExcerpt: ${body}` : body;
+      return { ...item, snippet: merged.slice(0, 1500) };
+    });
+  } catch {
+    return items;
+  }
+}
 
 export function isDegradedBingBatch(query: string, items: WebSearchResultItem[]): boolean {
   if (!items.length) return true;
   // Bing CN RSS strips `site:` operators and substitutes dictionary/unrelated pages
   if (/\bsite:\S+/i.test(query)) return true;
+  const wantsVideo = /抖音|tiktok|快手|小红书|视频/i.test(query);
   const multiTerm = query.trim().split(/\s+/).length >= 2 || query.trim().length >= 8;
   let junkCount = 0;
   for (const item of items) {
     try {
       const parsed = new URL(item.url);
-      const isDict = DEGRADED_HOST_RE.test(parsed.hostname) || parsed.pathname.startsWith("/dict/");
+      const isJunkHost = !wantsVideo && (DEGRADED_HOST_RE.test(parsed.hostname) || parsed.pathname.startsWith("/dict/"));
       const isBareRoot = multiTerm && (parsed.pathname === "/" || parsed.pathname === "");
-      if (isDict || isBareRoot) junkCount++;
+      if (isJunkHost || isBareRoot) junkCount++;
     } catch {
       junkCount++;
     }
@@ -333,13 +485,24 @@ export async function runExternalSearchCascade(
     searchSearxng(query, config.search.searxngUrl!, maxResults, signal));
 
   if (isAuto || mode === "bing-rss") {
+    const isWeather = WEATHER_QUERY_RE.test(query);
+    const isTech = TECH_QUERY_RE.test(query);
     const preferNewsFirst = /\bsite:\S+/i.test(query) || NEWS_OR_TEMPORAL_RE.test(query);
-    if (preferNewsFirst) {
+    if (isWeather) {
+      pushIf("live-weather", true, () => searchLiveWeather(query, signal));
+    }
+    if (isTech) {
+      pushIf("tech-api", true, () => searchTechApis(query, maxResults, signal));
+      pushIf("bing-rss", true, () => searchBingRss(query, maxResults, signal));
+      pushIf("wikipedia", true, () => searchWikipedia(query, maxResults, signal));
+      pushIf("google-news-rss", true, () => searchGoogleNewsRss(query, maxResults, signal));
+    } else if (preferNewsFirst) {
       pushIf("google-news-rss", true, () => searchGoogleNewsRss(query, maxResults, signal));
       pushIf("bing-rss", true, () => searchBingRss(query, maxResults, signal));
       pushIf("wikipedia", true, () => searchWikipedia(query, maxResults, signal));
     } else {
       pushIf("bing-rss", true, () => searchBingRss(query, maxResults, signal));
+      pushIf("tech-api", true, () => searchTechApis(query, maxResults, signal));
       pushIf("google-news-rss", true, () => searchGoogleNewsRss(query, maxResults, signal));
       pushIf("wikipedia", true, () => searchWikipedia(query, maxResults, signal));
     }
@@ -347,8 +510,10 @@ export async function runExternalSearchCascade(
 
   for (const candidate of candidates) {
     try {
-      const results = await candidate.run();
-      if (results.length > 0) {
+      const rawResults = await candidate.run();
+      if (rawResults.length > 0) {
+        const isFreeTextTier = candidate.name === "bing-rss" || candidate.name === "tech-api" || candidate.name === "wikipedia";
+        const results = isFreeTextTier ? await enrichWithPageBodies(rawResults, signal) : rawResults;
         return {
           provider: candidate.name,
           query,
