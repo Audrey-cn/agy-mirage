@@ -183,6 +183,7 @@ input,select{background:var(--input);border-color:transparent}
 .official-card{display:flex;align-items:center;gap:14px;padding:14px 16px;background:var(--surface);border:1px solid var(--line);border-radius:11px;box-shadow:var(--shadow)}
 .official-card.active{border-color:#8cdec2}
 .official-icon{flex:none;width:32px;height:32px;display:grid;place-items:center;border-radius:8px;background:#e4f8f0;color:#10a476}
+:root[data-theme=dark] .official-icon{background:rgba(16,185,129,.16);color:#34d399}
 .official-card>div{flex:1;min-width:0}
 .official-card strong{font-size:13px}
 .official-card .mini-tag{margin-left:8px}
@@ -193,8 +194,13 @@ input,select{background:var(--input);border-color:transparent}
 .takeover-bar h2{font-size:15px}
 .takeover-bar small{color:var(--muted);font-size:11px;margin-top:3px}
 .takeover-bar>span{font-size:11px}
-.drift-alert{display:flex;align-items:center;gap:12px;margin-bottom:10px;padding:10px 12px;border:1px solid #f5dbaa;background:#fff7e8;color:#a57319;border-radius:9px;font-size:11px}
-.drift-alert span{flex:1}
+.drift-alert{display:flex;align-items:center;gap:12px;margin-bottom:10px;padding:10px 12px;border:1px solid #f5dbaa;background:#fff7e8;color:#92400e;border-radius:9px;font-size:11.5px;line-height:1.45}
+.drift-alert>span{flex:1;min-width:0}
+:root[data-theme=dark] .drift-alert,:root[data-theme=dark] .status-banner.caution,:root[data-theme=dark] .drift-pill{border-color:rgba(251,191,36,.32);background:rgba(69,39,8,.78);color:#fde68a}
+.drift-alert .secondary-button,.drift-alert .icon-button,.restart-banner .secondary-button{flex:none;white-space:nowrap;color:#78350f;background:rgba(255,255,255,.86);border:1px solid rgba(180,83,9,.28)}
+.drift-alert .secondary-button:hover,.drift-alert .icon-button:hover,.restart-banner .secondary-button:hover{background:#ffffff;border-color:rgba(180,83,9,.48)}
+:root[data-theme=dark] .drift-alert .secondary-button,:root[data-theme=dark] .drift-alert .icon-button,:root[data-theme=dark] .restart-banner .secondary-button{color:#fef3c7;background:rgba(251,191,36,.16);border:1px solid rgba(251,191,36,.36)}
+:root[data-theme=dark] .drift-alert .secondary-button:hover,:root[data-theme=dark] .drift-alert .icon-button:hover,:root[data-theme=dark] .restart-banner .secondary-button:hover{background:rgba(251,191,36,.26);border-color:rgba(251,191,36,.55)}
 .restart-banner{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:14px;padding:11px 14px;border:1px solid rgba(217,119,6,.32);background:linear-gradient(180deg,rgba(255,247,232,.96),rgba(254,243,199,.78));color:#92400e;border-radius:11px;box-shadow:0 2px 10px rgba(217,119,6,.08)}
 [data-theme="dark"] .restart-banner{border-color:rgba(251,191,36,.32);background:linear-gradient(180deg,rgba(69,39,8,.78),rgba(48,27,6,.82));color:#fde68a;box-shadow:0 4px 16px rgba(0,0,0,.28)}
 .restart-banner-main{display:flex;align-items:flex-start;gap:10px;min-width:0;flex:1}
