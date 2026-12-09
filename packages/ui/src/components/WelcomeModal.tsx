@@ -11,6 +11,7 @@ import {
   Stethoscope,
   X,
 } from 'lucide-react';
+import { MirageLogo } from './MirageLogo';
 import { IconSparkTip } from './MirageIcons';
 import { useI18n } from '../i18n';
 
@@ -185,9 +186,7 @@ export default function WelcomeModal({
       <div className="modal-card" role="dialog" aria-modal="true" style={{ maxWidth: 580 }} onClick={e => e.stopPropagation()}>
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-            <div className="cap-icon-box" style={{ width: 30, height: 30 }}>
-              <Sparkles size={15} />
-            </div>
+            <MirageLogo size={30} />
             <div>
               <h3 style={{ margin: 0 }}>{zh ? '欢迎使用 Mirage · 4 步闭环上手' : 'Welcome to Mirage · 4-Step Setup'}</h3>
               <small className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>

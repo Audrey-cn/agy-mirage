@@ -1,32 +1,7 @@
 import {Activity, ExternalLink} from 'lucide-react';
 import type {RecordEntry, Routes, Takeover, Upstream} from '../api/client';
 import {getDict, useLang, type Lang} from '../i18n';
-
-const trayZeroGLogo = (
-  <svg viewBox="0 0 64 64" width="28" height="28" fill="none" aria-hidden="true">
-    <defs>
-      <linearGradient id="tray-sq" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#0b1d2e" />
-        <stop offset="100%" stopColor="#0a0d14" />
-      </linearGradient>
-      <radialGradient id="tray-orb" cx="38%" cy="32%" r="65%">
-        <stop offset="0%" stopColor="#E0F2FE" />
-        <stop offset="45%" stopColor="#38BDF8" />
-        <stop offset="100%" stopColor="#0284C7" />
-      </radialGradient>
-      <linearGradient id="tray-arc" x1="10" y1="44" x2="54" y2="44" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#38BDF8" stopOpacity=".18" />
-        <stop offset="50%" stopColor="#67E8F9" />
-        <stop offset="100%" stopColor="#34D399" stopOpacity=".22" />
-      </linearGradient>
-    </defs>
-    <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#tray-sq)" stroke="rgba(56,189,248,.38)" strokeWidth="1.5" />
-    <circle cx="32" cy="25" r="11" fill="url(#tray-orb)" />
-    <circle cx="46" cy="18" r="3.2" fill="#34D399" />
-    <path d="M11 45C19 37.5 45 37.5 53 45" stroke="url(#tray-arc)" strokeWidth="3.2" strokeLinecap="round" />
-    <path d="M17 50C24 45.2 40 45.2 47 50" stroke="url(#tray-arc)" strokeWidth="1.8" strokeLinecap="round" opacity=".6" />
-  </svg>
-);
+import { MirageLogo } from './MirageLogo';
 
 export interface TrayPopoverProps {
   routes: Routes;
@@ -66,7 +41,7 @@ export default function TrayPopover({
     <div className="tray">
       <header className="tray-header drag-region">
         <div className="brand-mark brand-mark-raw" style={{width: 28, height: 28}}>
-          {bridged ? trayZeroGLogo : <img className="official-emblem-img" src="./assets/antigravity-icon.png" alt="Antigravity" width="26" height="26" style={{width: 26, height: 26}} />}
+          {bridged ? <MirageLogo size={28} /> : <img className="official-emblem-img" src="./assets/antigravity-icon.png" alt="Antigravity" width="26" height="26" style={{width: 26, height: 26}} />}
         </div>
         <div>
           <strong>

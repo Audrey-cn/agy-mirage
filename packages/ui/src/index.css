@@ -6,7 +6,7 @@
 .sidebar{padding-top:40px}
 .brand{padding-bottom:30px}
 .brand-mark{background:var(--tile);box-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 1px 2px rgba(15,23,42,.28)}
-.brand-mark svg{display:block}
+.mirage-logo{display:block;flex:none;filter:drop-shadow(0 1px 2px rgba(0,0,0,.18))}
 .brand .brand-tag,.tray-header .brand-tag{font-size:9px;font-weight:500;letter-spacing:.02em;margin-top:4px}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:1.5px solid var(--ring);outline-offset:2px;box-shadow:0 0 0 4px var(--glow)}
 .dot:not(.off),.live-label i:not(.off){animation:mirage-pulse 2.6s ease-out infinite}
@@ -246,7 +246,7 @@ input,select{background:var(--input);border-color:transparent}
 .global-takeover-card small.on{color:#12a77a;font-weight:600}
 .global-takeover-card .drift-line{flex-basis:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:7px;border-top:1px solid var(--line);color:#a57319;font-size:10px}
 @media(max-width:560px){.test-modal-caps{grid-template-columns:1fr}}
-/* V2.5 — Zero-G Horizon flagship logo + 4 bespoke Dark/Light Morphing Topbar Posters */
+/* V2.5 — Mirage brand mark + 4 bespoke Dark/Light Morphing Topbar Posters */
 .brand-mark-raw{background:transparent!important;box-shadow:none!important;padding:0;width:36px;height:36px}
 .official-emblem-sq{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:#ffffff;border:1px solid rgba(15,23,42,.10);box-shadow:0 2px 8px rgba(15,23,42,.08)}
 :root[data-theme=dark] .official-emblem-sq{background:#18181d;border-color:rgba(255,255,255,.14);box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 4px 12px rgba(0,0,0,.4)}

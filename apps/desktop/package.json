@@ -10,6 +10,7 @@
   "private": true,
   "type": "module",
   "main": "./dist/main.js",
+  "desktopName": "mirage.desktop",
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b",
@@ -38,6 +39,11 @@
     "npmRebuild": false,
     "extraResources": [
       {
+        "from": "branding",
+        "to": "branding",
+        "filter": ["*.png", "icon.ico"]
+      },
+      {
         "from": "../../packages/ui/dist",
         "to": "ui"
       }
@@ -47,23 +53,31 @@
       "target": [
         "dmg",
         "zip"
-      ]
+      ],
+      "icon": "branding/icon.icns"
     },
     "win": {
       "target": [
         "nsis",
         "portable"
-      ]
+      ],
+      "icon": "branding/icon.ico"
     },
     "linux": {
       "executableName": "mirage",
+      "syncDesktopName": true,
       "maintainer": "Audrey-cn <audrey-cn@users.noreply.github.com>",
       "artifactName": "Mirage-${version}-linux-${arch}.${ext}",
       "category": "Development",
       "target": [
         "AppImage",
         "deb"
-      ]
+      ],
+      "icon": "branding/icon.png"
+    },
+    "nsis": {
+      "installerIcon": "branding/icon.ico",
+      "uninstallerIcon": "branding/icon.ico"
     }
   }
 }
