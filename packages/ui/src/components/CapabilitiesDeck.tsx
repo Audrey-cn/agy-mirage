@@ -679,6 +679,7 @@ export default function CapabilitiesDeck({
                     const res = netResults[u.id];
                     const adv = res?.advice;
                     const needsSwitch = Boolean(adv && adv.recommended !== mode);
+                    const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(u.baseUrl);
                     return (
                       <div key={u.id} className="guard-table-row">
                         <div style={{ minWidth: 0 }}>
@@ -701,12 +702,18 @@ export default function CapabilitiesDeck({
                           <option value="system-proxy">{zh ? '本机系统代理（免 TUN）' : 'System Proxy (No TUN)'}</option>
                         </select>
 
-                        <span className="tabular-nums" style={{ fontSize: 11.5, color: adv ? (adv.directOk ? '#059669' : '#dc2626') : 'var(--muted)' }}>
+                        <span className="tabular-nums" style={{ fontSize: 11.5, color: adv ? (adv.directOk ? '#059669' : '#dc2626') : (res?.ok ? '#059669' : 'var(--muted)') }}>
                           {adv ? (adv.directOk ? `${adv.directMs ?? '—'}ms` : (zh ? '不可达' : 'Fail')) : (res ? `${res.latencyMs}ms` : '—')}
                         </span>
 
                         <span className="tabular-nums" style={{ fontSize: 11.5, color: adv ? (adv.proxyOk ? '#2563eb' : '#dc2626') : 'var(--muted)' }}>
-                          {adv ? (adv.proxyOk ? `${adv.proxyMs ?? '—'}ms` : (zh ? '不可达' : 'Fail')) : '—'}
+                          {adv
+                            ? (adv.proxyOk ? `${adv.proxyMs ?? '—'}ms` : (zh ? '不可达' : 'Fail'))
+                            : isLocal
+                              ? (zh ? '本地免代理' : 'Localhost')
+                              : res
+                                ? (zh ? '未检出系统代理' : 'No OS proxy')
+                                : '—'}
                         </span>
 
                         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
@@ -721,7 +728,7 @@ export default function CapabilitiesDeck({
                             </button>
                           ) : res ? (
                             <span className={'mini-tag ' + (res.ok ? 'green' : 'error')}>
-                              {res.ok ? (zh ? '最优' : 'Optimal') : (zh ? '异常' : 'Error')}
+                              {res.ok ? (zh ? '正常' : 'OK') : (zh ? '异常' : 'Error')}
                             </span>
                           ) : (
                             <span className="muted" style={{ fontSize: 11 }}>—</span>
@@ -732,22 +739,16 @@ export default function CapabilitiesDeck({
                   })}
                 </div>
 
-                <div className="cap-footer-bar">
-                  <span className="muted" style={{ fontSize: 11.5 }}>
-                    {zh ? '点击「全量对比测速」并发实测每个供应商的直连与代理延迟，按需一键切换。' : 'Benchmark Direct vs System Proxy RTT concurrently across all providers.'}
-                  </span>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    {Object.entries(netResults).some(([id, r]) => r.advice && r.advice.recommended !== (upstreams.find(u => u.id === id)?.networkMode ?? 'auto')) && (
-                      <button type="button" className="primary-button" onClick={() => void handleApplyAllRecommendedNet()}>
-                        {zh ? '一键全部应用推荐' : 'Apply All Recommended'}
-                      </button>
-                    )}
-                    <button type="button" className="secondary-button" disabled={netBenchmarking} onClick={() => void handleNetBenchmarkAll()}>
-                      <Zap size={13} />
-                      <span>{netBenchmarking ? (zh ? '并发测速中…' : 'Benchmarking…') : (zh ? '全量对比测速（直连 vs 代理）' : 'Benchmark All')}</span>
+                {Object.entries(netResults).some(([id, r]) => r.advice && r.advice.recommended !== (upstreams.find(u => u.id === id)?.networkMode ?? 'auto')) && (
+                  <div className="cap-footer-bar">
+                    <span className="muted" style={{ fontSize: 11.5 }}>
+                      {zh ? '检测到更优出站链路，可一键应用全部推荐模式。' : 'Faster routes detected; apply all recommendations in one click.'}
+                    </span>
+                    <button type="button" className="primary-button" onClick={() => void handleApplyAllRecommendedNet()}>
+                      {zh ? '一键全部应用推荐' : 'Apply All Recommended'}
                     </button>
                   </div>
-                </div>
+                )}
               </>
             )}
           </div>
