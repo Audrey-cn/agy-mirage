@@ -1,27 +1,24 @@
-<div align="center">
+<p align="center"><img src="./docs/assets/mirage/hero.png" width="100%" alt="Mirage · 在 Antigravity，用你喜欢的模型。支持 macOS、Windows 和 Linux。" /></p>
 
-<img src="./apps/desktop/branding/icon.png" width="84" alt="Mirage" />
+<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/releases/latest"><img src="./docs/assets/mirage/download.svg" alt="下载桌面版" width="136" align="absmiddle" /></a>　<a href="#快速开始">快速开始</a>　<a href="./README_EN.md">English</a></p>
 
-# Mirage
+## 换个模型，继续手上的任务
 
-**给 Antigravity 补上搜索、视觉和生图能力，修复工具调用格式，在同一段对话里切换模型。**
+Mirage 是运行在本机的模型网关。接入自己的 API 后，你可以留在同一个 Antigravity 对话里，让不同模型和工具接力完成任务。
 
-[下载桌面版](https://github.com/Audrey-cn/agy-mirage/releases/latest) · [快速开始](#快速开始) · [接入其他客户端](#接入其他客户端) · [English](./README_EN.md)
+<p><img src="./docs/assets/mirage/vision.svg" width="30" align="absmiddle" alt="" />　<strong>模型能力增强</strong>　让视觉模型先读截图，再把描述交给你选的文本模型。</p>
 
-[![Release](https://img.shields.io/github/v/release/Audrey-cn/agy-mirage?color=3979d7)](https://github.com/Audrey-cn/agy-mirage/releases/latest)
-[![CI](https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml/badge.svg)](https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-MIT-64748b)](./LICENSE)
+<p><img src="./docs/assets/mirage/schema.svg" width="30" align="absmiddle" alt="" />　<strong>模型请求清洗</strong>　自动修正不兼容的工具参数，在请求记录里查看改了什么。</p>
 
-</div>
-
-## 让第三方模型用上 Antigravity 的工具
-
-举个例子，你想让一个纯文本模型阅读网页截图、检索最新资料，再把结果交给另一个模型复核。Mirage 可以把截图转交视觉模型，把搜索转交已配置的搜索服务，并把结果带回当前任务。中间遇到工具参数格式不兼容时，网关会按目标协议修正，并将处理记录留在「请求记录」里。
+<p><img src="./docs/assets/mirage/native.svg" width="30" align="absmiddle" alt="" />　<strong>原生功能修补</strong>　接入搜索和生图服务，让当前模型也能查资料、生成图片。</p>
 
 <p align="center">
   <img src="./docs/assets/capabilities-repair.gif" width="920" alt="展开联网搜索和生图设置，进入请求记录，查看工具定义的五项修正" /><br/>
   <sub>扩展能力与请求修复 · 桌面端实录，使用本地模拟上游。<a href="./docs/assets/repair-detail.png">查看修复详情大图</a></sub>
 </p>
+
+<details>
+<summary><strong>展开查看配置方法和录屏中的 5 处修正</strong></summary>
 
 ### 能力增强
 
@@ -51,18 +48,21 @@
 - **中断后续聊**　如果停止操作留下了缺少结果的工具调用，OpenAI 和 Anthropic 适配器会补上中断占位，避免下一轮因历史不完整被拒绝。占位不代表工具执行成功。
 - **附件兼容**　支持的 Anthropic 请求可把 PDF 转成原生文档块。上游无法处理的附件可能降级为文本提示，详情可查处理记录。
 
+</details>
+
 辅助模型、搜索和生图可能产生额外请求与费用。请先确认内容可以发送给相应服务。
 
 ## 在同一段对话里切换模型
 
+给常用模型起一个固定的名字，比如「开发」。把这个槽位的供应商从 Vector 切到 Relay，下一条消息就会走新线路。打开「请求记录」，可以核对实际响应的模型、耗时，以及是否启用了备援。
+
 <p align="center">
 <img src="./docs/assets/mirage-walkthrough.gif" width="960" alt="选中 Development，将主供应商从 Vector 切到 Relay，查看新请求，再切换深浅外观" />
-
-<sub>约 17 秒 · 真实桌面界面录屏，使用本地模拟供应商。画面中的延迟和用量仅为演示。</sub><br/>
+<br/><sub>约 17 秒 · 真实桌面界面录屏，使用本地模拟供应商。画面中的延迟和用量仅为演示。</sub><br/>
 <sub><a href="./docs/assets/preview-routing-dark.png">查看静态大图</a> · <a href="./docs/assets/preview-slots-light.png">浅色外观</a></sub>
 </p>
 
-Mirage 是运行在本机的模型网关。把一个常用模型配置为「槽位」，就可以为它指定主供应商和备援。例如，把「开发」从 Vector 切到 Relay，客户端仍使用原来的槽位名，下一次请求就会走新线路。打开「请求记录」可以核对实际使用的模型、耗时和故障转移。
+也在用其他 AI 客户端？[通过本机 API 接入同一套路由](#接入其他客户端)，无需接管 Antigravity。
 
 ## 快速开始
 
@@ -122,6 +122,9 @@ macOS 构建未经 Apple 公证。请核对发布来源及 `SHA256SUMS.txt`，�
 
 ## 本地开发
 
+<details>
+<summary><strong>从源码启动、测试和打包</strong></summary>
+
 需要 Node.js 22 或更高版本。沙盒使用临时配置和模拟供应商，终端打印的预览地址包含临时管理令牌，请勿分享。
 
 ```bash
@@ -142,4 +145,8 @@ npm run dev:sandbox
 
 桌面版与 CLI 默认使用相同端口，请选择其一。开发入口包括[协议适配](./packages/core/src/adapters)、[工具参数与流式处理](./packages/core/src/sanitizer)、[路由与熔断](./packages/core/src/router)、[配置接管与还原](./packages/core/src/config/takeover.ts)和[更新校验](./apps/desktop/src/updates.ts)。
 
+</details>
+
 [贡献指南](./CONTRIBUTING.md) · [反馈问题](https://github.com/Audrey-cn/agy-mirage/issues) · [MIT 许可证](./LICENSE)
+
+<a href="https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml">查看持续集成状态</a>

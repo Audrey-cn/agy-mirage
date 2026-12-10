@@ -1,27 +1,24 @@
-<div align="center">
+<p align="center"><img src="./docs/assets/mirage/hero-en.png" width="100%" alt="Mirage · Your choice of model, inside Antigravity. Available for macOS, Windows and Linux." /></p>
 
-<img src="./apps/desktop/branding/icon.png" width="84" alt="Mirage" />
+<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/releases/latest"><img src="./docs/assets/mirage/download-en.svg" alt="Download" width="132" align="absmiddle" /></a>　<a href="#quick-start">Setup</a>　<a href="./README.md">简体中文</a></p>
 
-# Mirage
+## Switch models and keep working
 
-**Add search, vision and image generation to Antigravity, repair tool calls and switch models mid-conversation.**
+Mirage is a local model gateway. Connect your own API and let different models and tools work together in the same Antigravity conversation.
 
-[Download](https://github.com/Audrey-cn/agy-mirage/releases/latest) · [Quick start](#quick-start) · [Connect other clients](#connect-other-clients) · [简体中文](./README.md)
+<p><img src="./docs/assets/mirage/vision.svg" width="30" align="absmiddle" alt="" />　<strong>Vision relay</strong>　A vision model reads the screenshot and passes a description to your text model.</p>
 
-[![Release](https://img.shields.io/github/v/release/Audrey-cn/agy-mirage?color=3979d7)](https://github.com/Audrey-cn/agy-mirage/releases/latest)
-[![CI](https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml/badge.svg)](https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-MIT-64748b)](./LICENSE)
+<p><img src="./docs/assets/mirage/schema.svg" width="30" align="absmiddle" alt="" />　<strong>Request cleanup</strong>　Mirage fixes incompatible tool parameters. See exactly what changed in Requests.</p>
 
-</div>
-
-## Bring Antigravity tools to third-party models
-
-Suppose you want a text model to read a screenshot, look up recent information and ask another model to review the result. Mirage can send the image to a vision model, pass the lookup to a search service and return their results to the task. It also adapts incompatible tool definitions and records the changes in Requests.
+<p><img src="./docs/assets/mirage/native.svg" width="30" align="absmiddle" alt="" />　<strong>Native tools</strong>　Connect search and image services so your model can look things up and create images.</p>
 
 <p align="center">
   <img src="./docs/assets/capabilities-repair-en.gif" width="920" alt="Open search and image settings, then inspect five corrections to a tool schema in Requests" /><br/>
   <sub>Capabilities and request repair · Desktop recording with a local mock provider. <a href="./docs/assets/repair-detail-en.png">View the full repair report</a></sub>
 </p>
+
+<details>
+<summary><strong>Explore setup options and all five fixes from the recording</strong></summary>
 
 ### Extend a model’s capabilities
 
@@ -51,18 +48,21 @@ The request returned HTTP 200. Its report shows **one integer conversion and fou
 - **Interrupted calls.** The OpenAI and Anthropic adapters can add a placeholder when an interrupted tool call has no matching result. This keeps the next turn’s history valid without claiming the tool succeeded.
 - **Attachments.** Supported Anthropic requests can use native PDF document blocks. Unsupported attachments may fall back to a text notice. Inspect the request to see how each was handled.
 
+</details>
+
 Additional models, search and image services can incur charges. Check that the content may be shared with each service you enable.
 
 ## Switch models in one conversation
 
+Give a model a stable name, called a slot. Switch the Development slot from Vector to Relay. Your next message takes the new route. Open Requests to see which model responded, how long it took and whether a fallback was used.
+
 <p align="center">
 <img src="./docs/assets/mirage-walkthrough-en.gif" width="960" alt="Switch Development from Vector to Relay, check the next request, and toggle light and dark modes" />
-
-<sub>17-second desktop recording with local mock providers. Latency and usage figures are illustrative.</sub><br/>
+<br/><sub>17-second desktop recording with local mock providers. Latency and usage figures are illustrative.</sub><br/>
 <sub><a href="./docs/assets/preview-routing-dark-en.png">Full-size screenshot</a> · <a href="./docs/assets/preview-slots-light-en.png">Light mode</a></sub>
 </p>
 
-Mirage is a local model gateway. Give a model a stable name, called a slot, then assign a primary provider and a fallback. For example, switch the Development slot from Vector to Relay and your client can keep using the same slot ID. Open Requests to see which model answered, how long it took and whether a fallback was used.
+[Connect other clients](#connect-other-clients) to the same routes through the local API. You can skip Antigravity takeover.
 
 ## Quick start
 
@@ -122,6 +122,9 @@ If your build lacks the update button, use the [latest release](https://github.c
 
 ## Local development
 
+<details>
+<summary><strong>Run from source, test and package</strong></summary>
+
 Use Node.js 22 or later. The sandbox uses temporary settings and mock providers. Its preview URL contains a temporary admin token. Keep that URL private.
 
 ```bash
@@ -142,4 +145,8 @@ After stopping the sandbox, choose the command for your task.
 
 The desktop app and CLI share a default port. Run one at a time or choose a different port. Explore the [protocol adapters](./packages/core/src/adapters), [schema and stream handling](./packages/core/src/sanitizer), [routing and circuit breakers](./packages/core/src/router), [configuration recovery](./packages/core/src/config/takeover.ts) and [update verification](./apps/desktop/src/updates.ts).
 
+</details>
+
 [Contributing](./CONTRIBUTING.md) · [Report a problem](https://github.com/Audrey-cn/agy-mirage/issues) · [MIT license](./LICENSE)
+
+<a href="https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml">Check CI status</a>
