@@ -1,16 +1,37 @@
-<p align="center"><img src="./docs/assets/mirage/hero.png" width="100%" alt="Mirage · 在 Antigravity，用你喜欢的模型。支持 macOS、Windows 和 Linux。" /></p>
+<p align="center"><img src="./docs/assets/mirage/hero.png" width="100%" alt="Mirage" /></p>
 
-<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/releases/latest"><img src="./docs/assets/mirage/download.svg" alt="下载桌面版" width="136" align="absmiddle" /></a>　<a href="#快速开始">快速开始</a>　<a href="./README_EN.md">English</a></p>
+<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/releases/latest"><img src="./docs/assets/mirage/cta-download.svg" alt="Download" height="40" /></a></p>
+
+<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/releases/latest"><img src="https://img.shields.io/github/v/release/Audrey-cn/agy-mirage?color=2563eb" alt="release"/></a> <a href="https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Audrey-cn/agy-mirage/ci.yml?label=CI" alt="CI"/></a> <a href="./LICENSE"><img src="https://img.shields.io/github/license/Audrey-cn/agy-mirage?color=6e40c9" alt="license"/></a> <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-0891b2" alt="platforms"/></p>
+
+<p align="center"><a href="#快速开始">快速开始</a> · <a href="#工作原理">工作原理</a> · <a href="#工作台">工作台</a> · <a href="./README_EN.md">English</a></p>
 
 ## 换个模型，继续手上的任务
 
 Mirage 是运行在本机的模型网关。接入自己的 API 后，你可以留在同一个 Antigravity 对话里，让不同模型和工具接力完成任务。
 
-<p><img src="./docs/assets/mirage/vision.svg" width="30" align="absmiddle" alt="" />　<strong>模型能力增强</strong>　让视觉模型先读截图，再把描述交给你选的文本模型。</p>
+<table><tr>
+<td align="center" width="33%"><img src="./docs/assets/mirage/vision.svg" width="44" alt=""/><br/><b>模型能力增强</b><br/>视觉模型先读截图，再交给你选的文本模型</td>
+<td align="center" width="33%"><img src="./docs/assets/mirage/schema.svg" width="44" alt=""/><br/><b>模型请求清洗</b><br/>自动修正工具参数，请求记录里可查看改动</td>
+<td align="center" width="33%"><img src="./docs/assets/mirage/native.svg" width="44" alt=""/><br/><b>原生功能修补</b><br/>补上联网搜索与生图，当前模型也能用</td>
+</tr></table>
 
-<p><img src="./docs/assets/mirage/schema.svg" width="30" align="absmiddle" alt="" />　<strong>模型请求清洗</strong>　自动修正不兼容的工具参数，在请求记录里查看改了什么。</p>
+## 为什么需要 Mirage
 
-<p><img src="./docs/assets/mirage/native.svg" width="30" align="absmiddle" alt="" />　<strong>原生功能修补</strong>　接入搜索和生图服务，让当前模型也能查资料、生成图片。</p>
+| 场景 | 直连第三方 API | 经由 Mirage |
+| --- | --- | --- |
+| 工具参数格式不兼容 | 请求被上游 400 拒绝 | 自动清洗类型、整数与多余字段 |
+| 联网搜索 | 原生搜索工具失效 | 接入 Gemini 或外部搜索并返回来源 |
+| 看图 / 生图 | 文本模型无法处理图片 | 视觉接力 + 本机生图 MCP |
+| 长思考空转 | 只思考不输出，流式假死 | 思考守护触发一次收敛请求 |
+| 换模型 / 线路故障 | 改配置、重开对话 | 槽位热切换，自动备援 |
+
+## 工作原理
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/mirage/architecture-dark.svg"><img src="./docs/assets/mirage/architecture-light.svg" alt="Mirage 架构：客户端、本机网关、上游模型" width="100%"></picture></p>
+
+
+## 实录演示
 
 <p align="center">
   <img src="./docs/assets/capabilities-repair.gif" width="920" alt="展开联网搜索和生图设置，进入请求记录，查看工具定义的五项修正" /><br/>
@@ -88,16 +109,18 @@ macOS 构建未经 Apple 公证。请核对发布来源及 `SHA256SUMS.txt`，�
 
 ## 工作台
 
-| [扩展能力](./docs/assets/preview-capabilities-dark.png) | [请求记录](./docs/assets/preview-inspector.png) |
-| --- | --- |
-| ![搜索、视觉与生图设置](./docs/assets/preview-capabilities-dark.png) | ![请求量、用量和实际命中的模型](./docs/assets/preview-inspector.png) |
-| 按需配置联网搜索、视觉接力、生图 MCP 和子代理分流。 | 查看请求详情、错误建议和用量统计，可复制脱敏诊断包。 |
+<table>
+<tr><td align="center"><img src="./docs/assets/preview-routing-dark.png" alt="模型路由"/><br/><b>模型路由</b> · 槽位、备援、一键测试</td><td align="center"><img src="./docs/assets/preview-capabilities-dark.png" alt="扩展能力"/><br/><b>扩展能力</b> · 搜索、生图、思考守护</td></tr>
+<tr><td align="center"><img src="./docs/assets/preview-inspector.png" alt="请求记录"/><br/><b>请求记录</b> · 用量、错误建议、脱敏诊断</td><td align="center"><img src="./docs/assets/preview-slots-light.png" alt="浅色外观"/><br/><b>浅色外观</b> · 深浅一键切换</td></tr>
+</table>
 
 - **路由与协同**　可分开配置对话、开发和研究槽位。在「协同编排」中为不同角色选择模型。多模型任务可能产生多次调用。
 - **通知与恢复**　有多个待办时可逐条查看。点击后台请求异常通知可回到对应详情。系统通知受系统权限与偏好设置影响。
 - **语言与外观**　顶栏可切换简体中文、English、浅色和深色模式。
 
-## 接入其他客户端
+<a id="接入其他客户端"></a>
+<details>
+<summary><strong>接入其他客户端</strong></summary>
 
 只需要本机 API 时，可跳过 Antigravity 接管。打开「客户端接入」，复制对应协议的地址、本机接入密钥和槽位 ID。默认监听 `127.0.0.1:18765`，以实际界面为准。
 
@@ -112,13 +135,18 @@ macOS 构建未经 Apple 公证。请核对发布来源及 `SHA256SUMS.txt`，�
 
 **数据去向**　配置与凭据默认保存在 `~/.agy-mirage/`。推理请求会发送给你选择的上游。启用搜索、视觉接力或生图时，相关内容还会发送给对应服务。切换供应商前请确认对话上下文可以交给新的服务。不要公开本机配置、备份或密钥。
 
-## 应用内更新
+</details>
+
+<details>
+<summary><strong>应用内更新</strong></summary>
 
 在「设置 → 关于与声明」点击「检查更新」。Mirage 按需查询 GitHub 正式版，下载后核对大小和 SHA-256。从 0.3.5 起，安装在可写的 /Applications 或 ~/Applications 下、使用默认启动配置的 macOS 版可选择「安装并重启」或「稍后」。网关重启时会短暂离线，请等当前请求结束。新版启动失败并退出时会尝试恢复旧版。0.3.2 及更早版本、Windows、Linux 和不支持自动替换的安装位置仍需手动安装。
 
 如果检查时连接中断、超时或 GitHub 暂时不可用，Mirage 会自动重试最多两次。遇到限流、证书错误或缺失的发布文件时，请按界面提示处理。最近一次检查异常的时间、版本、错误码和重试恢复情况保存在本机数据目录的 `last-update-issue.json`。
 
 没有更新按钮的旧版本请从 [最新发布页](https://github.com/Audrey-cn/agy-mirage/releases/latest) 安装。校验清单和安装包来自同一发布渠道，仍需留意操作系统的签名提示。
+
+</details>
 
 ## 本地开发
 
@@ -147,6 +175,5 @@ npm run dev:sandbox
 
 </details>
 
-[贡献指南](./CONTRIBUTING.md) · [反馈问题](https://github.com/Audrey-cn/agy-mirage/issues) · [MIT 许可证](./LICENSE)
-
-<a href="https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml">查看持续集成状态</a>
+<p align="center">[贡献指南](./CONTRIBUTING.md) · [反馈问题](https://github.com/Audrey-cn/agy-mirage/issues) · [MIT 许可证](./LICENSE)</p>
+<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml">查看持续集成状态</a></p>

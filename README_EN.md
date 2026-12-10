@@ -1,16 +1,37 @@
-<p align="center"><img src="./docs/assets/mirage/hero-en.png" width="100%" alt="Mirage · Your choice of model, inside Antigravity. Available for macOS, Windows and Linux." /></p>
+<p align="center"><img src="./docs/assets/mirage/hero-en.png" width="100%" alt="Mirage" /></p>
 
-<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/releases/latest"><img src="./docs/assets/mirage/download-en.svg" alt="Download" width="132" align="absmiddle" /></a>　<a href="#quick-start">Setup</a>　<a href="./README.md">简体中文</a></p>
+<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/releases/latest"><img src="./docs/assets/mirage/cta-download-en.svg" alt="Download" height="40" /></a></p>
+
+<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/releases/latest"><img src="https://img.shields.io/github/v/release/Audrey-cn/agy-mirage?color=2563eb" alt="release"/></a> <a href="https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Audrey-cn/agy-mirage/ci.yml?label=CI" alt="CI"/></a> <a href="./LICENSE"><img src="https://img.shields.io/github/license/Audrey-cn/agy-mirage?color=6e40c9" alt="license"/></a> <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-0891b2" alt="platforms"/></p>
+
+<p align="center"><a href="#quick-start">Quick start</a> · <a href="#how-it-works">How it works</a> · <a href="#workspace">Workspace</a> · <a href="./README.md">简体中文</a></p>
 
 ## Switch models and keep working
 
 Mirage is a local model gateway. Connect your own API and let different models and tools work together in the same Antigravity conversation.
 
-<p><img src="./docs/assets/mirage/vision.svg" width="30" align="absmiddle" alt="" />　<strong>Vision relay</strong>　A vision model reads the screenshot and passes a description to your text model.</p>
+<table><tr>
+<td align="center" width="33%"><img src="./docs/assets/mirage/vision.svg" width="44" alt=""/><br/><b>Vision relay</b><br/>A vision model reads the screenshot, then your text model continues</td>
+<td align="center" width="33%"><img src="./docs/assets/mirage/schema.svg" width="44" alt=""/><br/><b>Request cleanup</b><br/>Incompatible tool parameters are fixed and logged</td>
+<td align="center" width="33%"><img src="./docs/assets/mirage/native.svg" width="44" alt=""/><br/><b>Native tools</b><br/>Search and image generation for any model</td>
+</tr></table>
 
-<p><img src="./docs/assets/mirage/schema.svg" width="30" align="absmiddle" alt="" />　<strong>Request cleanup</strong>　Mirage fixes incompatible tool parameters. See exactly what changed in Requests.</p>
+## Why Mirage
 
-<p><img src="./docs/assets/mirage/native.svg" width="30" align="absmiddle" alt="" />　<strong>Native tools</strong>　Connect search and image services so your model can look things up and create images.</p>
+| Scenario | Direct third-party API | With Mirage |
+| --- | --- | --- |
+| Tool schema incompatibility | Upstream rejects with HTTP 400 | Types, integers and extra fields are cleaned automatically |
+| Web search | Native search tool fails | Gemini or an external search service returns results with sources |
+| Images in and out | Text models cannot handle images | Vision relay plus a local image-generation MCP |
+| Long reasoning loops | Thinks without answering, stream stalls | Thought Guard requests one concise continuation |
+| Switching or failing routes | Edit config, start a new chat | Hot-switch slots with automatic fallback |
+
+## How it works
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/mirage/architecture-dark-en.svg"><img src="./docs/assets/mirage/architecture-light-en.svg" alt="Mirage architecture: clients, local gateway, upstream models" width="100%"></picture></p>
+
+
+## Live demos
 
 <p align="center">
   <img src="./docs/assets/capabilities-repair-en.gif" width="920" alt="Open search and image settings, then inspect five corrections to a tool schema in Requests" /><br/>
@@ -88,16 +109,18 @@ Apple has not notarized the macOS builds. Check the download source and `SHA256S
 
 ## Workspace
 
-| [Capabilities](./docs/assets/preview-capabilities-dark-en.png) | [Requests](./docs/assets/preview-inspector-en.png) |
-| --- | --- |
-| ![Search, vision and image settings](./docs/assets/preview-capabilities-dark-en.png) | ![Usage and per-request model details](./docs/assets/preview-inspector-en.png) |
-| Configure search, vision relay, image generation through MCP and subagent routing. | Review request details, errors and usage. Copy a redacted diagnostic report. |
+<table>
+<tr><td align="center"><img src="./docs/assets/preview-routing-dark-en.png" alt="Model routing"/><br/><b>Model routing</b> · slots, fallback, one-click test</td><td align="center"><img src="./docs/assets/preview-capabilities-dark-en.png" alt="Capabilities"/><br/><b>Capabilities</b> · search, images, Thought Guard</td></tr>
+<tr><td align="center"><img src="./docs/assets/preview-inspector-en.png" alt="Requests"/><br/><b>Requests</b> · usage, error hints, redacted report</td><td align="center"><img src="./docs/assets/preview-slots-light-en.png" alt="Light mode"/><br/><b>Light mode</b> · switch themes in one click</td></tr>
+</table>
 
 - **Routing and orchestration.** Create slots for chat, development and research. In Orchestration, choose different models for different roles. One task can make multiple billable calls.
 - **Notifications and recovery.** Cycle through pending notices. Select a background error notification to open the matching request. Delivery depends on system permissions and preferences.
 - **Language and appearance.** Use the toolbar to switch between English and Simplified Chinese or light and dark themes.
 
-## Connect other clients
+<a id="connect-other-clients"></a>
+<details>
+<summary><strong>Connect other clients</strong></summary>
 
 For local API access alone, skip the Antigravity bridge. Open Clients and copy the endpoint, local access key and slot ID for the protocol your application uses. The default address is `127.0.0.1:18765`. Check the running app for the actual port.
 
@@ -112,13 +135,18 @@ For local API access alone, skip the Antigravity bridge. Open Clients and copy t
 
 **Where data goes.** Mirage stores its configuration and credentials under `~/.agy-mirage/` by default. Requests go to your selected providers. Search, vision relay and image generation may send relevant content to additional services. Before switching providers, check that you can share the conversation context with the new service. Keep local configurations, backups and keys private.
 
-## Desktop updates
+</details>
+
+<details>
+<summary><strong>Desktop updates</strong></summary>
 
 Open Settings → About and choose Check for updates. Mirage checks stable GitHub releases on demand and verifies the size and SHA-256 of the download. Starting with 0.3.5, macOS installs in a writable /Applications or ~/Applications folder using default launch settings offer Install and restart or Later. Let active requests finish before the brief gateway restart. If the new app exits before startup completes, Mirage attempts to restore the previous version. Versions through 0.3.2, Windows, Linux and unsupported install locations still require manual installation.
 
 Mirage retries a release check up to twice after a connection interruption, timeout or temporary GitHub outage. Rate limits, certificate errors and missing files have separate messages. The local data folder retains one `last-update-issue.json` with the time, app version, error codes and recovery status of the most recent check that encountered an error.
 
 If your build lacks the update button, use the [latest release](https://github.com/Audrey-cn/agy-mirage/releases/latest). The checksum manifest and installer share a release channel. Review the operating system’s signing prompts as well.
+
+</details>
 
 ## Local development
 
@@ -147,6 +175,5 @@ The desktop app and CLI share a default port. Run one at a time or choose a diff
 
 </details>
 
-[Contributing](./CONTRIBUTING.md) · [Report a problem](https://github.com/Audrey-cn/agy-mirage/issues) · [MIT license](./LICENSE)
-
-<a href="https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml">Check CI status</a>
+<p align="center">[Contributing](./CONTRIBUTING.md) · [Report a problem](https://github.com/Audrey-cn/agy-mirage/issues) · [MIT license](./LICENSE)</p>
+<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml">Check CI status</a></p>
