@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildThoughtContinuationBody,
   DEFAULT_SANITIZER_FLAGS,
@@ -49,8 +49,8 @@ describe("v0.3 Glass-Box Thought Guard & Continuation Rescue", () => {
       thought!,
     );
     expect(cont.generationConfig?.thinkingConfig).toBeUndefined();
-    expect(cont.contents).toHaveLength(3);
-    expect(cont.contents?.[1]?.parts[0]?.text).toContain("Step 1");
+    expect(cont.contents).toHaveLength(2);
+    expect(JSON.stringify(cont)).not.toContain("Step 1");
   });
 
   it("executes Thought-to-Answer Continuation rescue on non-streaming MAX_TOKENS thought-only response", async () => {
@@ -83,7 +83,7 @@ describe("v0.3 Glass-Box Thought Guard & Continuation Rescue", () => {
     try {
       const upstream: UpstreamProfile = {
         id: "mm",
-        name: "MiniMax",
+        name: "MiniMax", continuationMode: "quick",
         protocol: "anthropic",
         baseUrl: "https://fixture.invalid/anthropic",
         apiKey: "sk-test",
@@ -116,5 +116,45 @@ describe("v0.3 Glass-Box Thought Guard & Continuation Rescue", () => {
     } finally {
       globalThis.fetch = prevFetch;
     }
+  });
+});
+
+import { resolveBuiltInGuardProfile } from "../src/index.js";
+
+describe("adaptive thought limits", () => {
+  it("uses the model family and task instead of assigning a whole multi-model endpoint to strict", () => {
+    const ark = "https://ark.cn-beijing.volces.com/api/compatible";
+    expect(resolveBuiltInGuardProfile("deepseek-v4-1-flash-261017", ark, "medium", true, 8192)).toMatchObject({maxThoughtChars:28000,streamIdleTimeoutMs:60000});
+    expect(resolveBuiltInGuardProfile("doubao-seed-thinking", ark, "max", true, 32768).maxThoughtChars).toBe(12000);
+    expect(resolveBuiltInGuardProfile("mimo-v2.6-pro[1M]", "", "max", true, 32768).maxThoughtChars).toBe(56000);
+    expect(resolveBuiltInGuardProfile("mimo", "", "max", false, 32768).maxThoughtChars).toBe(28000);
+    expect(resolveBuiltInGuardProfile("mimo", "", "max", true, 8192).maxThoughtChars).toBe(28000);
+  });
+  it("never reintroduces even a truncated private draft as assistant history", () => {
+    const cont = buildThoughtContinuationBody({}, "START"+"x".repeat(15000)+"LATEST");
+    const draft = cont.contents?.[0]?.parts[0]?.text;
+    expect(draft).not.toContain("START");
+    expect(draft).not.toContain("LATEST");
+    expect(draft!.length).toBeLessThan(4050);
+  });
+  it("prevents a thought-only stream from terminating without an answer at MAX_TOKENS", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const events = (delta: object, finish: string) => new Response(
+      "data: " + JSON.stringify({choices:[{index:0,delta,finish_reason:finish}]})+"\n\n");
+    fetch.mockResolvedValueOnce(events({reasoning_content:"unfinished reasoning"},"length"))
+      .mockResolvedValueOnce(events({content:"continued"},"stop"));
+    const ctx: TopologyContext = { requestId:"test",slotId:"test",isStream:true,signal:AbortSignal.timeout(5000),audits:[],
+      body:{contents:[{role:"user",parts:[{text:"help"}]}]} };
+    const upstream: UpstreamProfile = { id:"test",name:"test",continuationMode:"quick",enabled:true,protocol:"openai",apiKey:"mock",
+      baseUrl:"https://fixture.invalid",sanitizer:{...DEFAULT_SANITIZER_FLAGS} };
+    const output: string[] = [];
+    try {
+      await executeWithFailover(ctx,{targets:[{upstream,model:"test"}],transformedBody:ctx.body},
+        {attempts:[],maxTransientRetries:0,onFirstChunk(){},async writeSse(s){output.push(String(s))}});
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(output.join("")).toContain("continued");
+      expect(output.join("")).not.toContain("MAX_TOKENS");
+      expect(ctx.audits.some(a=>a.rule==="thinking_runaway_rescued" && a.detail.includes("max_tokens"))).toBe(true);
+    } finally { fetch.mockRestore(); }
   });
 });

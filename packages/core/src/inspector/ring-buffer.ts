@@ -12,6 +12,18 @@ export class InspectorRingBuffer {
   push(record: InspectorRecord): void {
     this.records.push(structuredClone(record));
     if (this.records.length > this.capacity) this.records.shift();
+    this.notify(record);
+  }
+
+  // Refresh a pending handoff in place. It is still the same billable request.
+  unconfirmed(id: string): void {
+    const record = this.records.find(r => r.id === id);
+    if (record?.continuity?.state !== "handoff") return;
+    record.continuity.state = "unconfirmed";
+    this.notify(record);
+  }
+
+  private notify(record: InspectorRecord): void {
     for (const listener of this.listeners) {
       try { listener(structuredClone(record)); } catch { /* A subscriber cannot disrupt request completion. */ }
     }

@@ -1,3 +1,4 @@
+import { DesktopTasks } from "./router/continuity.js";
 import { localAccessKey, matchesToken } from "./config/access.js";
 import { restartDesktop } from "./config/restart.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -233,6 +234,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
   const adminToken = options.adminToken || randomBytes(32).toString("hex");
   const store = new BridgeStore({ dataDir: options.dataDir });
   const inspector = new InspectorRingBuffer();
+  const tasks = new DesktopTasks(id => inspector.unconfirmed(id));
   const usageStats = new UsageStatsStore(store.dataDir);
   const capabilities = new CapabilityStore(store.dataDir);
   const errorLogs = new ErrorLogStore(store.dataDir);
@@ -368,6 +370,9 @@ export function createMirageServer(options: MirageServerOptions = {}) {
     let statusCode = 200;
     let errorMessage: string | undefined;
     let usage: InspectorRecord["usage"];
+    const task = isStream && inboundFormat === "genai" && !stateless &&
+      matchesToken(header(req, "x-agy-bridge-token"), bridgeToken) ? tasks.open(body, slotId) : undefined;
+    let activeTask: typeof task;
 
     try {
       const incomingHeaders = new Headers();
@@ -512,12 +517,16 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         keyPool,
         retryBaseMs: options.retryBaseMs,
         maxTransientRetries: options.maxTransientRetries,
-        onAttempt(target) { selected = target; },
+        get desktopTask() { return !!activeTask; },
+        onAttempt(target) {
+          selected = target;
+          activeTask = target.upstream.continuationMode === "off" ? undefined : task;
+        },
         onFirstChunk() { ttfbMs = performance.now() - start; },
         async writeSse(chunk) {
           signal.throwIfAborted();
           if (!res.headersSent) sse(res);
-          const payloads = sseTranslator ? sseTranslator.transform(chunk) : [chunk];
+          const payloads = sseTranslator ? sseTranslator.transform(chunk) : [activeTask?.transform(chunk) ?? chunk];
           for (const item of payloads) {
             if (!res.write(item)) await once(res, "drain", { signal });
           }
@@ -564,6 +573,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           toolCount: summary.toolCount, usage, sanitizations: ctx.audits, failoverAttempts: attempts,
           errorMessage, inboundSummary: summary,
         };
+        if (activeTask) record.continuity = activeTask.finish(record);
         inspector.push(record);
         usageStats.record(record);
         errorLogs.recordIfNotable(record);
@@ -1168,6 +1178,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       if (options.watch) store.watch();
     },
     async stop(): Promise<void> {
+      tasks.clear();
       store.close();
       for (const controller of active) controller.abort();
       if (!server.listening) return;

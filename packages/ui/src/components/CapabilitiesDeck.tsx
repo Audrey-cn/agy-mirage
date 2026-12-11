@@ -750,6 +750,9 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                                 : u.continuationMode === 'adaptive'
                                   ? (zh ? '额度允许时保留有限推理，仍可能无法完成。' : 'Allow limited reasoning when possible. Completion is not guaranteed.')
                                   : (zh ? '请求模型直接作答。复杂计算可能出错。' : 'Request a direct answer. Complex calculations may be unreliable.')}
+                          {u.continuationMode !== 'off' && !dirty && (zh
+                            ? ' 可识别的 Desktop 工具任务优先交还客户端接续。连续三次中断且没有新回执时暂停。'
+                            : ' Recognized Desktop tool tasks resume in the client. Three interruptions without new results pause the task.')}
                         </small>
                       </div>
                     </div>

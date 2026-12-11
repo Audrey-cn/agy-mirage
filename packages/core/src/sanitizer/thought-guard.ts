@@ -1,6 +1,6 @@
-import type { GenAIRequestBody, GenAIStreamFrame } from "../types.js";
+import type { GenAIRequestBody, GenAIStreamFrame, ThinkingEffort } from "../types.js";
 
-export type RunawayReason = "thought_limit" | "repetition_loop";
+export type RunawayReason = "thought_limit" | "repetition_loop" | "max_tokens";
 
 export interface BuiltInGuardProfile {
   tier: "strict" | "standard";
@@ -14,11 +14,11 @@ const STRICT_THOUGHT_PATTERN = /minimax|doubao|seed[-_]?thinking|qwq|deepseek[-_
 
 /**
  * Built-in model-aware guard template so users get safe defaults with zero manual tuning:
- * - High-risk unbounded-thinking models (MiniMax, Doubao/Volcengine, QwQ, DeepSeek R1/reasoner) -> Strict (12K chars / 35s)
- * - Standard models -> Standard (28K chars / 60s)
+ * - High-risk unbounded-thinking models (MiniMax, Doubao, QwQ, DeepSeek R1/reasoner) -> Strict (12K chars / 35s)
+ * - Standard models -> 28K chars / 60s, up to 56K for high-effort tool tasks
  */
-export function resolveBuiltInGuardProfile(modelId: string, baseUrl = ""): BuiltInGuardProfile {
-  if (STRICT_THOUGHT_PATTERN.test(modelId) || /minimax\.cn|volces\.com/i.test(baseUrl)) {
+export function resolveBuiltInGuardProfile(modelId: string, baseUrl = "", effort?: ThinkingEffort, hasTools = false, outputLimit?: number): BuiltInGuardProfile {
+  if (STRICT_THOUGHT_PATTERN.test(modelId) || /minimax\.cn/i.test(baseUrl)) {
     return {
       tier: "strict",
       maxThoughtChars: 12_000,
@@ -27,12 +27,18 @@ export function resolveBuiltInGuardProfile(modelId: string, baseUrl = ""): Built
       reasonEn: "Auto-matched unbounded-thinking model (Strict: 12K chars / 35s)",
     };
   }
+  // A shared endpoint (e.g. Ark) can serve unrelated model families. Use the selected
+  // model, never the host alone, to identify Doubao. This is a character guard,
+  // independent of the token limit actually sent to the provider.
+  const extended = hasTools && (effort === "high" || effort === "xhigh" || effort === "max")
+    && (outputLimit === undefined || outputLimit >= 16_384);
+  const limit = extended ? 56_000 : 28_000;
   return {
     tier: "standard",
-    maxThoughtChars: 28_000,
+    maxThoughtChars: limit,
     streamIdleTimeoutMs: 60_000,
-    reasonZh: "自动匹配标准守护（28,000 字 / 60 秒）",
-    reasonEn: "Auto-matched standard guard (28K chars / 60s)",
+    reasonZh: `自动守护（${limit} 字 / 60 秒）`,
+    reasonEn: `Automatic guard (${limit} chars / 60s)`,
   };
 }
 
@@ -54,6 +60,7 @@ export class ThinkingRunawayGuard {
   private readonly repetitionWindow: number;
   private readonly repetitionThreshold: number;
   private thoughtBuffer = "";
+  usage?: GenAIStreamFrame["usageMetadata"];
   private hasAnswerOrTool = false;
   private triggered: RunawayReason | undefined;
 
@@ -81,9 +88,15 @@ export class ThinkingRunawayGuard {
 
   observeFrame(frame: GenAIStreamFrame): RunawayReason | undefined {
     if (this.hasAnswerOrTool || this.triggered) return this.triggered;
+    if (frame.usageMetadata) this.usage = frame.usageMetadata;
+    if ((frame.candidates?.length ?? 0) > 1 || frame.candidates?.some(c =>
+      (c.index ?? 0) !== 0 || (c.finishReason && !["MAX_TOKENS", "STOP"].includes(c.finishReason)))) {
+      this.hasAnswerOrTool = true;
+      return undefined;
+    }
     for (const cand of frame.candidates ?? []) {
       for (const part of cand.content?.parts ?? []) {
-        if (part.functionCall || (!part.thought && typeof part.text === "string" && part.text.trim().length > 0)) {
+        if (part.functionCall || part.inlineData || part.fileData || (!part.thought && typeof part.text === "string" && part.text.trim().length > 0)) {
           this.hasAnswerOrTool = true;
           return undefined;
         }
@@ -91,6 +104,10 @@ export class ThinkingRunawayGuard {
           this.thoughtBuffer += part.text;
         }
       }
+    }
+    if (frame.candidates?.some(c => c.finishReason === "MAX_TOKENS") && this.thoughtBuffer.trim().length) {
+      this.triggered = "max_tokens";
+      return this.triggered;
     }
     if (this.thoughtBuffer.length >= this.maxThoughtChars) {
       this.triggered = "thought_limit";
@@ -122,7 +139,7 @@ export class ThinkingRunawayGuard {
 
   private detectRepetitionLoop(): boolean {
     const win = this.repetitionWindow;
-    const normalized = this.thoughtBuffer.replace(/\s+/g, " ").trim();
+    const normalized = this.thoughtBuffer.slice(-win * (this.repetitionThreshold + 8)).replace(/\s+/g, " ").trim();
     if (normalized.length < win * this.repetitionThreshold) return false;
     const tail = normalized.slice(-win * (this.repetitionThreshold + 4));
     const needle = tail.slice(-win);
@@ -134,7 +151,7 @@ export class ThinkingRunawayGuard {
       if (idx === -1) break;
       count++;
       if (count >= this.repetitionThreshold) return true;
-      pos = idx + Math.max(1, Math.floor(win / 2));
+      pos = idx + win;
     }
     return false;
   }
@@ -145,14 +162,14 @@ export class ThinkingRunawayGuard {
  * without producing any answer text or tool calls.
  */
 export function extractThoughtOnlyOverflow(frame: GenAIStreamFrame | undefined): string | undefined {
-  if (!frame?.candidates?.length) return undefined;
+  if (frame?.candidates?.length !== 1) return undefined;
   let thought = "";
   let hasAnswer = false;
   let hitMaxTokens = false;
   for (const cand of frame.candidates) {
     if (cand.finishReason === "MAX_TOKENS") hitMaxTokens = true;
     for (const part of cand.content?.parts ?? []) {
-      if (part.functionCall || (!part.thought && typeof part.text === "string" && part.text.trim().length > 0)) {
+      if (part.functionCall || part.inlineData || part.fileData || (!part.thought && typeof part.text === "string" && part.text.trim().length > 0)) {
         hasAnswer = true;
       } else if (part.thought && typeof part.text === "string") {
         thought += part.text;
@@ -163,34 +180,36 @@ export function extractThoughtOnlyOverflow(frame: GenAIStreamFrame | undefined):
   return undefined;
 }
 
-/**
- * Thought-to-Answer Continuation: preserves the useful leading portion of the model's
- * reasoning (stripping trailing repetition) and asks it to immediately produce the final
- * answer or tool call with thinking disabled.
- */
+/** Keep the original conversation and constraints, never turn hidden reasoning into a visible assistant message. */
 export function buildThoughtContinuationBody(
-  originalBody: GenAIRequestBody,
-  thoughtText: string,
-  maxSummaryChars = 4000,
+  body: GenAIRequestBody, options?: string | { cap: number; budget: number; native: boolean }, _legacyMaxChars?: number,
 ): GenAIRequestBody {
-  const cleaned = thoughtText.trim().slice(0, maxSummaryChars).trimEnd();
-  const nextGen = originalBody.generationConfig ? { ...originalBody.generationConfig } : {};
-  delete nextGen.thinkingConfig;
+  // Older callers supplied a draft string. Never forward it.
+  const { cap, budget, native } = typeof options === "object" ? options :
+    { cap: body.generationConfig?.maxOutputTokens ?? 2048, budget: 0, native: false };
+  const config = body.toolConfig?.functionCallingConfig;
+  const prompt = body.contents?.findLast(t => t.role === "user" && t.parts.some(p => p.text))?.parts.map(p => p.text ?? "").join("") ?? "";
+  // A declaration alone does not give the gateway permission to request an action.
+  const forbidden = config?.mode?.toUpperCase() === "NONE" ||
+    /(?:不用|不要|禁止|不准|不得|不调用|不使用).{0,12}工具|(?:no|without|do not use|don't use) (?:any )?tools?/i.test(prompt);
+  const names = new Set(forbidden ? [] : config?.allowedFunctionNames ?? []);
+  const declarations = body.tools?.flatMap(t => t.functionDeclarations ?? [])
+    .filter(d => names.has(d.name) && ["read_file", "read_record", "list_dir", "view_file"].includes(d.name)) ?? [];
+  const instruction = [
+    "The previous generation stopped before delivering an answer. Continue the original task under its original constraints and output format.",
+    "Recheck the answer against the available evidence. Do not assume the task is complete or turn a guess into an exact result.",
+    declarations.length ? "If verification needs an allowed read, return one structured read request only." : "Do not call tools.",
+    "If you cannot verify the result, state what remains unresolved without inventing values. Do not reveal internal reasoning or metadata.",
+  ].join(" ");
+  const { thinkingConfig: _previous, ...generation } = body.generationConfig ?? {};
   return {
-    ...originalBody,
-    generationConfig: nextGen,
-    contents: [
-      ...(originalBody.contents ?? []),
-      {
-        role: "model",
-        parts: [{ text: `[Reasoning draft before convergence]\n${cleaned}` }],
-      },
-      {
-        role: "user",
-        parts: [{
-          text: "Your reasoning is complete. Based on the analysis above, output the final answer or required tool call directly now without any further extended thinking.",
-        }],
-      },
-    ],
+    ...body,
+    generationConfig: { ...generation, maxOutputTokens: cap,
+      ...(native && budget ? { thinkingConfig: { thinkingBudget: budget } } : {}) },
+    tools: declarations.length ? [{ functionDeclarations: declarations }] : [],
+    toolConfig: declarations.length
+      ? { functionCallingConfig: { mode: "AUTO", allowedFunctionNames: declarations.map(d => d.name) } }
+      : undefined,
+    contents: [...body.contents ?? [], { role: "user", parts: [{ text: instruction }] }],
   };
 }

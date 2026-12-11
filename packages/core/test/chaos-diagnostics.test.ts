@@ -128,7 +128,7 @@ describe("Chaos Hardening, Stream Watchdog, Thought Guard & Global Diagnostics",
       req.on("data", c => { body += c; });
       req.on("end", () => {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-        if (body.includes("Reasoning draft before convergence")) {
+        if (body.includes("The previous generation stopped")) {
           res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "CONVERGED_FINAL_ANSWER" } }] })}\n\n`);
           res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
           res.write("data: [DONE]\n\n");

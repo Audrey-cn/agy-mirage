@@ -1,5 +1,5 @@
 import { NoticeBar } from './components/NoticeBar';
-import { addRestartReason, requestNotice, type RestartReason } from './feedback';
+import { addRestartReason, continuationReason, requestNotice, type RestartReason } from './feedback';
 import { failureHint, nextFailure } from './feedback';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { gatewayLabel, gatewayHost } from './gateway-state';
@@ -88,6 +88,8 @@ export default function App() {
     setPage('inspector');
   };
   const [thoughtAlert, setThoughtAlert] = useState<{
+    detail: string;
+    taskId?: string;
     id: string;
     model: string;
   } | null>(null);
@@ -292,7 +294,12 @@ export default function App() {
         setRequestFailure((prev) => nextFailure(prev, r));
         setRecords((old) => [r, ...old.filter((x) => x.id !== r.id)].slice(0, 100));
         const kind = requestNotice(r);
-        if (kind === 'thought') setThoughtAlert({ id: r.id, model: r.targetModel || r.slotId });
+        if (r.continuity) setThoughtAlert(prev => prev?.taskId === r.continuity?.id ? null : prev);
+        if (kind === 'thought') setThoughtAlert({
+          taskId: r.continuity?.id,
+          id: r.id, model: r.targetModel || r.slotId,
+          detail: r.continuity?.state ?? r.sanitizations.find(a => a.rule === 'thinking_runaway_rescued' || a.rule === 'continuation_stopped')?.detail ?? '',
+        });
         if (kind === 'image') setImageAlert(r.targetModel || r.slotId);
       },
       () => {
@@ -754,9 +761,8 @@ export default function App() {
                         : `Thought Guard · ${thoughtAlert.model}`}
                     </strong>{' '}
                     —{' '}
-                    {lang === 'zh'
-                      ? '检测到重复推理，已请求模型给出最终答复。'
-                      : 'Repetitive reasoning detected. A final answer was requested.'}
+                    {continuationReason(thoughtAlert.detail, lang)}
+                    {lang === 'zh' ? '，请查看请求记录并核对未完成项。' : '. Check Requests for unfinished work.'}
                   </span>
                   <button
                     type="button"

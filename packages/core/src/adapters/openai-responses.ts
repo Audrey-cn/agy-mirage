@@ -1,3 +1,4 @@
+import { guarded } from "./guarded.js";
 import { isPublicHttpUrl } from "../capabilities/url-context.js";
 import { mapEffortToOpenAI, resolveModelQuirkProfile, resolveThinkingEffort, sanitizeSchema } from "../sanitizer/index.js";
 import type { GenAIInlineData, GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
@@ -236,7 +237,9 @@ function usageOf(value: ResponsesResult["usage"]) {
   );
 }
 
-export async function executeOpenAIResponses(ctx: AdapterContext): Promise<AdapterResult> {
+export const executeOpenAIResponses = guarded(requestUpstream);
+
+async function requestUpstream(ctx: AdapterContext): Promise<AdapterResult> {
   const request = buildOpenAIResponsesRequest(ctx.model, ctx.body, ctx.isStream, ctx.upstream, ctx.options, ctx.audits);
   const headers = new Headers(ctx.upstream.customHeaders);
   headers.set("authorization", "Bearer " + ctx.upstream.apiKey);

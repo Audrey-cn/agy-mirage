@@ -22,6 +22,7 @@ export interface DailyUsageBucket {
   cachedTokens?: number;
   completionTokens: number;
   totalTokens: number;
+  partialUsageRequests?: number;
   totalLatencyMs: number;
   models: Record<string, DailyModelStats>;
   fixes: Record<string, number>;
@@ -43,6 +44,7 @@ export interface AggregatedUsageStats {
   cacheHitRate: number;
   completionTokens: number;
   totalTokens: number;
+  partialUsageRequests?: number;
   avgLatencyMs: number;
   totalFixes: number;
   fixes: Record<string, number>;
@@ -137,6 +139,9 @@ export class UsageStatsStore {
     const dayKey = localDateKey(new Date(entry.timestamp || Date.now()));
     const bucket = this.state.days[dayKey] ?? (this.state.days[dayKey] = emptyBucket(dayKey));
     bucket.requests += 1;
+    if (entry.sanitizations.some(a => a.continuation?.usageComplete === false || a.rule === "tool_arguments_retry")) {
+      bucket.partialUsageRequests = (bucket.partialUsageRequests ?? 0) + 1;
+    }
     const ok = entry.statusCode >= 200 && entry.statusCode < 400;
     if (ok) bucket.success += 1;
     else bucket.errors += 1;
@@ -239,6 +244,7 @@ export class UsageStatsStore {
       cacheHitRate: promptTokens > 0 ? Math.min(100, Math.round((cachedTokens / promptTokens) * 100)) : 0,
       completionTokens,
       totalTokens,
+      partialUsageRequests: matching.reduce((sum, day) => sum + (day.partialUsageRequests ?? 0), 0),
       avgLatencyMs: requests ? Math.round(totalLatencyMs / requests) : 0,
       totalFixes,
       fixes,

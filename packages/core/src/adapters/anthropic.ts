@@ -1,3 +1,4 @@
+import { guarded } from "./guarded.js";
 import { isPublicHttpUrl } from "../capabilities/url-context.js";
 import { mapEffortToAnthropicBudget, resolveThinkingEffort, sanitizeSchema } from "../sanitizer/index.js";
 import type { GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
@@ -308,7 +309,9 @@ interface AnthropicEvent {
   usage?: MessageUsage;
 }
 
-export async function executeAnthropic(ctx: AdapterContext): Promise<AdapterResult> {
+export const executeAnthropic = guarded(requestUpstream);
+
+async function requestUpstream(ctx: AdapterContext): Promise<AdapterResult> {
   const preAuditLen = ctx.audits.length;
   let request = buildAnthropicRequest(ctx.model, ctx.body, ctx.isStream, ctx.upstream, ctx.options, ctx.audits, true);
   const injectedCache = ctx.audits.slice(preAuditLen).some(a => a.rule === "prompt_cache_injected");

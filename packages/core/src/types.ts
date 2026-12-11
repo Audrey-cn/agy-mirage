@@ -73,6 +73,7 @@ export interface UpstreamProfile {
   streamIdleTimeoutMs?: number;
   /** Max pure-thinking chars before triggering Thought-to-Answer Continuation rescue (0 to disable). Default: 28000. */
   maxThoughtChars?: number;
+  continuationMode?: "conservative" | "quick" | "adaptive" | "off";
   /** Outbound transport mode: auto (default), direct (bypass proxy), or system-proxy (use OS/env proxy without TUN) */
   networkMode?: NetworkMode;
   sanitizer: SanitizerFlags;
@@ -294,7 +295,19 @@ export interface GenAIStreamFrame {
 // Sanitizer Audit & Live Inspector
 // ---------------------------------------------------------------------------
 
+export interface ContinuationTrace {
+  trigger: "thought_limit" | "repetition_loop" | "max_tokens";
+  action: "quick" | "limited" | "stop" | "handoff";
+  outcome: "answer" | "tool" | "incomplete" | "cancelled" | "failed";
+  elapsedMs: number;
+  extra: number;
+  usageComplete: boolean;
+  chars: number;
+  tools: number;
+}
+
 export interface SanitizerAuditEvent {
+  continuation?: ContinuationTrace;
   rule:
     | "schema_cleanup"
     | "schema_int64_coerced"
@@ -319,6 +332,11 @@ export interface SanitizerAuditEvent {
     | "history_images_pruned"
     | "context_overflow_failover"
     | "context_overflow_compacted"
+    | "response_control_filtered"
+    | "tool_arguments_missing"
+    | "tool_arguments_retry"
+    | "desktop_handoff"
+    | "continuation_stopped"
     | "thinking_runaway_rescued"
     | "web_search_routed"
     | "web_search_synthesized"
@@ -336,7 +354,19 @@ export interface SanitizerAuditEvent {
   count?: number;
 }
 
+export interface TaskContinuity {
+  id: string;
+  state: "handoff" | "tool" | "answer" | "stalled" | "blocked" | "unconfirmed" | "incomplete";
+  interruptions: number;
+  resumed: number;
+  receipts: number;
+  blocked: number;
+  tokens: number;
+  usageComplete: boolean;
+}
+
 export interface InspectorRecord {
+  continuity?: TaskContinuity;
   id: string;
   timestamp: string;
   slotId: string;

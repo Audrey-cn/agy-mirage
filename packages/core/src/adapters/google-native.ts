@@ -1,11 +1,14 @@
-import { parseModelEffort, ResilientSseParser } from "../sanitizer/index.js";
+import { guarded } from "./guarded.js";
+import { parseModelEffort } from "../sanitizer/index.js";
 import type { GenAIStreamFrame } from "../types.js";
 import {
   type AdapterContext, type AdapterResult, UpstreamError,
-  chunks, createSseWriter, maxTokens, post, readJson, requireOk,
+  events, createSseWriter, maxTokens, post, readJson, requireOk,
 } from "./shared.js";
 
-export async function executeGoogleNative(ctx: AdapterContext): Promise<AdapterResult> {
+export const executeGoogleNative = guarded(requestUpstream);
+
+async function requestUpstream(ctx: AdapterContext): Promise<AdapterResult> {
   const headers = new Headers(ctx.upstream.customHeaders);
   if (/^Bearer\s/i.test(ctx.incomingHeaders?.get("authorization") ?? "") ||
       /^Bearer\s/i.test(headers.get("authorization") ?? "")) {
@@ -43,22 +46,11 @@ export async function executeGoogleNative(ctx: AdapterContext): Promise<AdapterR
   }
 
   const write = createSseWriter(ctx);
-  const parser = new ResilientSseParser();
-  const decoder = new TextDecoder();
   let usage: AdapterResult["usage"];
   let emitted = false;
-  for await (const chunk of chunks(response)) {
-    for (const event of parser.push(decoder.decode(chunk, { stream: true }))) {
-      if (event.type === "error_json") throw new UpstreamError(502, "Upstream sent an error event");
-      if (event.type !== "data") continue;
-      try {
-        const frame = JSON.parse(event.payload) as GenAIStreamFrame;
-        usage = frame.usageMetadata ?? usage;
-      } catch {
-        // Forward original bytes so native framing is preserved.
-      }
-    }
-    await write(chunk);
+  for await (const frame of events<GenAIStreamFrame>(response)) {
+    usage = frame.usageMetadata ?? usage;
+    await write(frame);
     emitted = true;
   }
   if (!emitted) throw new UpstreamError(502, "Upstream sent no SSE frames");

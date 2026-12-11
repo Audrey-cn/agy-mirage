@@ -1,4 +1,4 @@
-import type { RecordEntry } from './api/client';
+import type { RecordEntry, ContinuationTrace } from './api/client';
 
 export function failureHint(code: number, lang: string) {
   const zh = lang === 'zh';
@@ -66,6 +66,40 @@ export function addRestartReason(current: RestartReason[], reason: RestartReason
 export function requestNotice(record: RecordEntry) {
   if (record.statusCode >= 400) return record.statusCode === 499 ? 'none' : 'failure';
   if (record.sanitizations.some((e) => e.rule === 'image_sidecar_unconfigured')) return 'image';
-  if (record.sanitizations.some((e) => e.rule === 'thinking_runaway_rescued')) return 'thought';
+  if (record.continuity) return ['blocked', 'stalled', 'unconfirmed', 'incomplete'].includes(record.continuity.state) ? 'thought' : 'none';
+  const event = record.sanitizations.find(e => e.rule === 'thinking_runaway_rescued' || e.rule === 'continuation_stopped');
+  if (event && (!event.continuation || ['incomplete', 'failed'].includes(event.continuation.outcome))) return 'thought';
   return 'none';
+}
+
+export function continuationReason(detail: string, lang: string): string {
+  const zh = lang === 'zh';
+  if (detail === 'blocked') return zh ? '已拦截中断后的重复操作' : 'Repeated action blocked after interruption';
+  if (detail === 'stalled') return zh ? '连续三次中断，未收到新工具回执' : 'Three interruptions without new tool results';
+  if (detail === 'unconfirmed') return zh ? '30 秒内未收到 Desktop 的后续请求' : 'No follow-up from Desktop within 30 seconds';
+  if (detail === 'incomplete') return zh ? '未收到完整答复' : 'No complete reply received';
+  if (detail.includes('repetition_loop')) return zh ? '检测到重复推理' : 'Repeated reasoning detected';
+  if (detail.includes('max_tokens')) return zh ? '输出额度已耗尽，尚无正文' : 'Output budget exhausted before an answer';
+  if (detail.includes('thought_limit')) return zh ? '达到思考字符上限' : 'Reasoning character limit reached';
+  return zh ? '思考守护介入' : 'Thought guard triggered';
+}
+
+export function continuationSummary(t: ContinuationTrace, lang: string) {
+  const zh = lang === 'zh';
+  const action = {
+    handoff: zh ? '交还 Desktop 接续' : 'Handed back to Desktop',
+    quick: zh ? '尽快收尾' : 'Finish quickly',
+    limited: zh ? '受限接续' : 'Limited continuation',
+    stop: zh ? '停止追加' : 'Stopped',
+  }[t.action];
+  if (t.action === 'handoff') return [action, continuationReason(t.trigger, lang)].join(' · ');
+  const result = {
+    answer: zh ? '已返回正文，正确性未核验' : 'Answer returned, accuracy unverified',
+    tool: zh ? '已返回工具调用，请在 Antigravity 核对结果' : 'Tool call returned. Check the result in Antigravity',
+    incomplete: zh ? '未完成，请核对剩余任务' : 'Incomplete. Check remaining work',
+    cancelled: zh ? '已取消' : 'Cancelled',
+    failed: zh ? '接续失败' : 'Continuation failed',
+  }[t.outcome];
+  const cost = zh ? `追加 ${t.extra} 次，${t.elapsedMs} 毫秒` : `Extra requests ${t.extra}, ${t.elapsedMs} ms`;
+  return [action, result, cost, !t.usageComplete && (zh ? '用量不完整' : 'Partial usage')].filter(Boolean).join(' · ');
 }

@@ -21,11 +21,11 @@ export interface WebSearchTestResult {ok:boolean; provider:string; query:string;
 export interface SynergyProbeResult {ok:boolean; slotId:string; results:{roleId?:string; role?:string; kind?:string; label?:string; ok:boolean; upstreamId?:string; upstreamName?:string; model?:string; latencyMs?:number; error?:string}[]}
 export type ContinuationTrace = {
   trigger: 'thought_limit' | 'repetition_loop' | 'max_tokens';
-  action: 'quick' | 'limited' | 'stop';
+  action: 'quick' | 'limited' | 'stop' | 'handoff';
   outcome: 'answer' | 'tool' | 'incomplete' | 'cancelled' | 'failed';
   elapsedMs: number; extra: number; usageComplete: boolean; chars: number; tools: number;
 };
-export type SanitizerAuditEvent = {continuation?:ContinuationTrace; rule:'continuation_stopped'|'schema_cleanup'|'schema_int64_coerced'|'thinking_effort_mapped'|'role_normalized'|'tool_id_mapped'|'max_tokens_clamped'|'stream_options_downgraded'|'think_tag_extracted'|'tool_json_salvaged'|'tool_arg_coerced'|'image_downgraded'|'google_bearer_stripped'|'synergy_routed'|'failover_triggered'|'transient_retry'|'circuit_breaker_skipped'|'prompt_cache_injected'|'prompt_cache_downgraded'|'vision_relayed'|'key_rotated'|'history_images_pruned'|'context_overflow_failover'|'context_overflow_compacted'|'response_control_filtered'|'tool_arguments_missing'|'tool_arguments_retry'|'thinking_runaway_rescued'|'web_search_routed'|'web_search_synthesized'|'image_sidecar_routed'|'image_sidecar_unconfigured'|'attachment_downgraded'|'pdf_document_mapped'|'tool_config_mapped'|'structured_output_mapped'|'url_context_fetched'|'history_tool_output_folded'|'fast_tier_routed'|'subagent_routed'; detail:string; count?:number}
+export type SanitizerAuditEvent = {continuation?:ContinuationTrace; rule:'desktop_handoff'|'continuation_stopped'|'schema_cleanup'|'schema_int64_coerced'|'thinking_effort_mapped'|'role_normalized'|'tool_id_mapped'|'max_tokens_clamped'|'stream_options_downgraded'|'think_tag_extracted'|'tool_json_salvaged'|'tool_arg_coerced'|'image_downgraded'|'google_bearer_stripped'|'synergy_routed'|'failover_triggered'|'transient_retry'|'circuit_breaker_skipped'|'prompt_cache_injected'|'prompt_cache_downgraded'|'vision_relayed'|'key_rotated'|'history_images_pruned'|'context_overflow_failover'|'context_overflow_compacted'|'response_control_filtered'|'tool_arguments_missing'|'tool_arguments_retry'|'thinking_runaway_rescued'|'web_search_routed'|'web_search_synthesized'|'image_sidecar_routed'|'image_sidecar_unconfigured'|'attachment_downgraded'|'pdf_document_mapped'|'tool_config_mapped'|'structured_output_mapped'|'url_context_fetched'|'history_tool_output_folded'|'fast_tier_routed'|'subagent_routed'; detail:string; count?:number}
 export interface DiscoveredModel {id:string; displayName:string; category:string; isNoise:boolean}
 export interface FetchModelsResult {ok:boolean; latencyMs:number; models:DiscoveredModel[]; totalCount:number; filteredNoiseCount:number; error?:string; unsupportedListing?:boolean; networkAdvice?:NetworkAdvice}
 export interface CcSwitchCandidate {sourceId:string; appType:string; name:string; protocol:Protocol; baseUrl:string; defaultModel?:string; hasApiKey:boolean; apiKeyMasked:string; alreadyExists:boolean}
@@ -36,7 +36,18 @@ export interface ParsedPasteCandidate extends LocalImportCandidate {apiKey:strin
 export interface ConfigBundle {version:1; exportedAt:string; upstreams:Upstream[]; routes:Routes}
 export interface OpenCircuit {upstreamId:string; state:'open'|'half-open'; remainingCooldownMs:number; consecutiveFailures:number}
 export interface StickyKeyAlert {upstreamId:string; keyIndex:number; keyMasked:string; status:'invalid'|'exhausted'; statusCode:number; markedAt:string}
-export interface RecordEntry {id:string; timestamp:string; slotId:string; upstreamId:string; upstreamName:string; protocol:Protocol; targetModel:string; isStream:boolean; statusCode:number; ttfbMs?:number; totalMs:number; hasImages:boolean; imageCount:number; toolCount:number; usage?:{promptTokenCount:number;candidatesTokenCount:number;totalTokenCount:number;cachedContentTokenCount?:number;thoughtsTokenCount?:number}; sanitizations:SanitizerAuditEvent[]; failoverAttempts:{upstreamId:string;model:string;statusCode?:number;error:string}[]; errorMessage?:string; inboundSummary?:Record<string,unknown>; outboundSummary?:Record<string,unknown>}
+export interface TaskContinuity {
+  id: string;
+  state: "handoff" | "tool" | "answer" | "stalled" | "blocked" | "unconfirmed" | "incomplete";
+  interruptions: number;
+  resumed: number;
+  receipts: number;
+  blocked: number;
+  tokens: number;
+  usageComplete: boolean;
+}
+
+export interface RecordEntry {continuity?:TaskContinuity; id:string; timestamp:string; slotId:string; upstreamId:string; upstreamName:string; protocol:Protocol; targetModel:string; isStream:boolean; statusCode:number; ttfbMs?:number; totalMs:number; hasImages:boolean; imageCount:number; toolCount:number; usage?:{promptTokenCount:number;candidatesTokenCount:number;totalTokenCount:number;cachedContentTokenCount?:number;thoughtsTokenCount?:number}; sanitizations:SanitizerAuditEvent[]; failoverAttempts:{upstreamId:string;model:string;statusCode?:number;error:string}[]; errorMessage?:string; inboundSummary?:Record<string,unknown>; outboundSummary?:Record<string,unknown>}
 export type StatsPeriod = 'day' | 'week' | 'month' | 'year';
 export interface UsageStats {period:StatsPeriod; requests:number; success:number; errors:number; failovers:number; promptTokens:number; cachedTokens:number; cacheHitRate:number; completionTokens:number; totalTokens:number; partialUsageRequests?:number; avgLatencyMs:number; totalFixes:number; fixes:Record<string,number>; models:{model:string; requests:number; tokens:number; errors:number; avgLatencyMs:number}[]; daily:{date:string; requests:number; tokens:number; fixes:number}[]}
 export interface Takeover {gatewayEnabled?:boolean;configInvalid?:boolean;status:'unmanaged'|'bridged'|'external_drift'|'missing';configPath:string;configExists:boolean;currentGatewayUrl?:string;currentWireProtocol?:string;bridgeUrl:string;ccSwitchDetected:boolean;ccSwitchAgyMode?:string;backups:{filename:string;path:string;createdAt:string;sha256:string;isBaseline:boolean;summary?:{mode:'official'|'bridged'|'external';modelCount:number;gatewayUrl?:string}}[]}

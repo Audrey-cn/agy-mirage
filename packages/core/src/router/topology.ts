@@ -1,7 +1,8 @@
+import { continueOnce } from "./continuation.js";
 import { createHash } from "node:crypto";
 import { executeAdapter, UpstreamError, type AdapterContext, type AdapterResult } from "../adapters/index.js";
 import {
-  buildThoughtContinuationBody,
+
   extractThoughtOnlyOverflow,
   parseModelEffort,
   resolveBuiltInGuardProfile,
@@ -416,6 +417,7 @@ export class DirectSlotPipeline implements TopologyPipeline {
 type Target = ResolvedExecutionPlan["targets"][number];
 export interface FailoverOptions extends Pick<AdapterContext, "incomingHeaders" | "countTokens" | "writeSse" | "onFirstChunk"> {
   onAttempt?(target: Target): void;
+  desktopTask?: boolean;
   attempts: InspectorRecord["failoverAttempts"];
   circuitBreaker?: UpstreamCircuitBreaker;
   keyPool?: UpstreamKeyPool;
@@ -484,6 +486,7 @@ function selectTargetsWithCircuitBreaker(
 export async function executeWithFailover(
   ctx: TopologyContext, plan: ResolvedExecutionPlan, options: FailoverOptions,
 ): Promise<AdapterResult> {
+  const extra = { used: false };
   const candidates = selectTargetsWithCircuitBreaker(plan.targets, options.circuitBreaker, ctx.audits);
   const maxRetries = Math.max(0, options.maxTransientRetries ?? 2);
   const retryBaseMs = Math.max(0, options.retryBaseMs ?? 600);
@@ -520,7 +523,14 @@ export async function executeWithFailover(
         const timeoutError = new UpstreamError(504, "Upstream first-chunk timeout");
         const idleTimeoutError = new UpstreamError(504, "Upstream stream stalled (idle watchdog)");
         let abortReason: UpstreamError | undefined;
-        const builtInGuard = resolveBuiltInGuardProfile(activeTarget.model, activeTarget.upstream.baseUrl);
+        const thinking = resolveThinkingEffort(ctx.effort, activeBody);
+        const outputLimit = Math.min(
+          activeBody.generationConfig?.maxOutputTokens ?? Infinity, ctx.slot?.maxOutputTokens ?? Infinity,
+          activeTarget.maxOutputTokensCap ?? Infinity, activeTarget.upstream.sanitizer.maxOutputTokensCap ?? Infinity,
+        );
+        const builtInGuard = resolveBuiltInGuardProfile(
+          activeTarget.model, activeTarget.upstream.baseUrl, thinking.effort, !!activeBody.tools?.length, outputLimit,
+        );
         let idleTimer: ReturnType<typeof setTimeout> | undefined;
         const idleMs = activeTarget.upstream.streamIdleTimeoutMs ?? builtInGuard.streamIdleTimeoutMs;
         const resetIdleTimer = () => {
@@ -541,12 +551,19 @@ export async function executeWithFailover(
           ? new ThinkingRunawayGuard({ maxThoughtChars })
           : undefined;
         let runawayAborted = false;
+        const resume = (reason: NonNullable<ThinkingRunawayGuard["runawayReason"]>, text: string, usage?: AdapterResult["usage"]) =>
+          continueOnce({
+            ...activeTarget, body: activeBody, extra, options: { ...thinking, maxOutputTokensCap: activeTarget.maxOutputTokensCap },
+            signal: ctx.signal, isStream: ctx.isStream, incomingHeaders: options.incomingHeaders, audits: ctx.audits,
+            onFirstChunk() { if (!committed) { committed = true; options.onFirstChunk(); } },
+            writeSse: options.writeSse,
+          }, reason, text, outputLimit, idleMs, usage, options.desktopTask);
         try {
           let result = await executeAdapter({
             ...activeTarget,
-            body: activeBody,
+            body: activeBody, extra,
             options: {
-              ...resolveThinkingEffort(ctx.effort, plan.transformedBody),
+              ...thinking,
               maxOutputTokensCap: activeTarget.maxOutputTokensCap,
             },
             signal,
@@ -581,22 +598,7 @@ export async function executeWithFailover(
           if (!ctx.isStream && !options.countTokens && maxThoughtChars > 0) {
             const overflowThought = extractThoughtOnlyOverflow(result.response as GenAIStreamFrame | undefined);
             if (overflowThought) {
-              const rescueBody = buildThoughtContinuationBody(activeBody, overflowThought);
-              ctx.audits.push({
-                rule: "thinking_runaway_rescued",
-                detail: `Thinking exhausted max_tokens (${overflowThought.length} chars) with empty answer; converged via Thought-to-Answer Continuation`,
-              });
-              result = await executeAdapter({
-                ...activeTarget,
-                body: rescueBody,
-                options: { disableThinking: true, maxOutputTokensCap: activeTarget.maxOutputTokensCap },
-                signal: ctx.signal,
-                isStream: false,
-                incomingHeaders: options.incomingHeaders,
-                audits: ctx.audits,
-                onFirstChunk() {},
-                async writeSse() {},
-              });
+              result = await resume("max_tokens", overflowThought, result.usage);
             }
           }
 
@@ -611,32 +613,13 @@ export async function executeWithFailover(
           // Mid-stream runaway thinking intercepted -> Thought-to-Answer Continuation rescue!
           if (runawayAborted && thoughtGuard) {
             const reason = thoughtGuard.runawayReason ?? "thought_limit";
-            const rescueBody = buildThoughtContinuationBody(activeBody, thoughtGuard.thoughtText);
-            ctx.audits.push({
-              rule: "thinking_runaway_rescued",
-              detail: `Intercepted runaway thinking (${reason}, ${thoughtGuard.thoughtChars} chars, zero answer); converged via Thought-to-Answer Continuation`,
-            });
-            const rescueResult = await executeAdapter({
-              ...activeTarget,
-              body: rescueBody,
-              options: { disableThinking: true, maxOutputTokensCap: activeTarget.maxOutputTokensCap },
-              signal: ctx.signal,
-              isStream: ctx.isStream,
-              incomingHeaders: options.incomingHeaders,
-              audits: ctx.audits,
-              onFirstChunk() {
-                if (!committed) {
-                  committed = true;
-                  options.onFirstChunk();
-                }
-              },
-              writeSse: options.writeSse,
-            });
+            const rescueResult = await resume(reason, thoughtGuard.thoughtText, thoughtGuard.usage);
             options.keyPool?.recordSuccess(target.upstream.id, keyEntry.index);
             options.circuitBreaker?.recordSuccess(target.upstream.id);
             return rescueResult;
           }
 
+          if (extra.used) throw abortReason ?? error;
           lastError = controller.signal.aborted ? (abortReason ?? timeoutError)
             : error instanceof UpstreamError ? error : new UpstreamError(500, "Adapter request failed");
 

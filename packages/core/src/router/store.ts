@@ -151,6 +151,10 @@ function validateUpstreams(value: unknown, previous?: UpstreamsConfig): Upstream
           profile.streamIdleTimeoutMs < 0 || profile.streamIdleTimeoutMs > 2_147_483_647)) {
       throw new Error("Invalid upstream streamIdleTimeoutMs");
     }
+    if (profile.continuationMode !== undefined && profile.continuationMode !== "conservative" && profile.continuationMode !== "quick" &&
+        profile.continuationMode !== "adaptive" && profile.continuationMode !== "off") {
+      throw new Error("Invalid upstream continuationMode");
+    }
     if (profile.maxThoughtChars !== undefined &&
         (typeof profile.maxThoughtChars !== "number" || !Number.isSafeInteger(profile.maxThoughtChars) ||
           profile.maxThoughtChars < 0 || profile.maxThoughtChars > 2_000_000)) {
@@ -196,6 +200,7 @@ function validateUpstreams(value: unknown, previous?: UpstreamsConfig): Upstream
       customHeaders,
       anthropicVersion: profile.anthropicVersion, ttfbTimeoutMs: profile.ttfbTimeoutMs,
       ...(profile.streamIdleTimeoutMs !== undefined ? { streamIdleTimeoutMs: profile.streamIdleTimeoutMs } : {}),
+      ...(profile.continuationMode !== undefined ? { continuationMode: profile.continuationMode } : {}),
       ...(profile.maxThoughtChars !== undefined ? { maxThoughtChars: profile.maxThoughtChars } : {}),
       ...(profile.networkMode ? { networkMode: profile.networkMode } : {}),
       sanitizer,

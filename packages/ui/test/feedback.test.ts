@@ -35,3 +35,33 @@ it('reports one result for an event with multiple guard markers', () => {
   expect(requestNotice({ ...combined, statusCode: 200 })).toBe('image');
   expect(requestNotice({ ...combined, statusCode: 499 })).toBe('none');
 });
+
+import { continuationReason } from '../src/feedback';
+it('distinguishes threshold, budget and repetition in current and historical records', () => {
+  expect(continuationReason('Intercepted runaway thinking (thought_limit, 28002 chars)', 'zh')).toBe('达到思考字符上限');
+  expect(continuationReason('Continuation requested (max_tokens, 65 chars)', 'zh')).toContain('输出额度');
+  expect(continuationReason('repetition_loop', 'en')).toContain('Repeated reasoning');
+  expect(continuationReason('thought_limit', 'en')).not.toContain('Repeated');
+});
+
+import { continuationSummary } from '../src/feedback';
+import type { ContinuationTrace } from '../src/api/client';
+it('keeps automatic results quiet while incomplete work needs attention', () => {
+  const trace: ContinuationTrace = {trigger:'max_tokens', action:'limited', outcome:'answer', elapsedMs:123, extra:1, usageComplete:false, chars:704, tools:0};
+  const record = (outcome:ContinuationTrace['outcome']):RecordEntry => ({...denied, statusCode:200,
+    sanitizations:[{rule:'thinking_runaway_rescued',detail:'',continuation:{...trace,outcome}}]});
+  for (const value of ['answer','tool','cancelled'] as const) expect(requestNotice(record(value))).toBe('none');
+  expect(requestNotice(record('incomplete'))).toBe('thought');
+  expect(requestNotice({...record('failed'),statusCode:504})).toBe('failure');
+  expect(continuationSummary(trace,'zh')).toMatch(/正确性未核验.*用量不完整/);
+  expect(continuationSummary({...trace,outcome:'tool'},'en')).toMatch(/Antigravity.*Partial usage/);
+  expect(continuationSummary({...trace,action:'stop',extra:0,outcome:'incomplete'},'zh')).toContain('追加 0 次');
+});
+
+it('only alerts on stalled, blocked or unconfirmed Desktop tasks', () => {
+  const event = {rule:'continuation_stopped',detail:'MAX_TOKENS'};
+  for (const state of ['handoff','tool','answer','blocked','stalled','unconfirmed','incomplete']) {
+    const r = {statusCode:200,continuity:{state},sanitizations:[event]} as RecordEntry;
+    expect(requestNotice(r)).toBe(['tool','handoff','answer'].includes(state)?'none':'thought');
+  }
+});

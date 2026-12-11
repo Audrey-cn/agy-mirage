@@ -9,6 +9,7 @@ export interface AdapterOptions {
   effort?: ThinkingEffort;
   budgetTokens?: number;
   disableThinking?: boolean;
+  continuation?: boolean;
   maxOutputTokensCap?: number;
   includeStreamOptions?: boolean;
 }
@@ -18,12 +19,14 @@ export interface AdapterContext {
   body: GenAIRequestBody;
   upstream: UpstreamProfile;
   options: AdapterOptions;
+  extra?: { used: boolean };
   isStream: boolean;
   countTokens?: boolean;
   signal: AbortSignal;
   incomingHeaders?: Headers;
   audits: SanitizerAuditEvent[];
   onFirstChunk(): void;
+  writeFrame?(frame: GenAIStreamFrame): Promise<void>;
   writeSse(chunk: string | Uint8Array): Promise<void>;
 }
 
@@ -213,6 +216,7 @@ export function createSseWriter(ctx: AdapterContext) {
   let started = false;
   return async (value: GenAIStreamFrame | Uint8Array): Promise<void> => {
     ctx.signal.throwIfAborted();
+    if (ctx.writeFrame && !(value instanceof Uint8Array)) return ctx.writeFrame(value);
     const chunk = value instanceof Uint8Array ? value : "data: " + JSON.stringify(value) + "\n\n";
     if (!started) {
       started = true;

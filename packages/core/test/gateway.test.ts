@@ -855,7 +855,7 @@ describe("admin capability probe", () => {
     const url = await mock((_req, res, body) => {
       const hasImage = (body as GenAIRequestBody).contents?.[0]?.parts.some(part => part.inlineData);
       const parts = hasImage
-        ? [{ text: "private thought", thought: true }, { text: "  " + reply + " beyond the preview limit  " }, { functionCall: { name: "ping_probe" } }]
+        ? [{ text: "private thought", thought: true }, { text: "  " + reply + " beyond the preview limit  " }, { functionCall: { name: "ping_probe", args: { status: "ok" } } }]
         : [{ text: "  Plain reply  " }];
       res.end(JSON.stringify({ candidates: [{ index: 0, content: { role: "model", parts } }], usageMetadata: usage }));
     });

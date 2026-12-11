@@ -215,12 +215,32 @@ function attachInspectorNotifications(server: MirageServer): void {
   server.inspector.subscribe((r: InspectorRecord) => {
     // Foreground errors already have an actionable notice in the workspace.
     if (deckWindow?.isVisible() && deckWindow.isFocused() && !deckWindow.isMinimized()) return;
-    const rescue = r.sanitizations.find(a => a.rule === "thinking_runaway_rescued");
-    if (rescue && r.statusCode<400 && !r.sanitizations.some(a=>a.rule==="image_sidecar_unconfigured")) {
+    if (r.continuity && r.statusCode < 400) {
+      const task = r.continuity;
+      if (["blocked", "stalled", "unconfirmed", "incomplete"].includes(task.state)) {
+        sendSystemNotification(
+          "task:" + task.id,
+          L("Mirage 任务需要核对", "Mirage task needs review"),
+          task.state === "blocked" ? L("已拦截重复操作，请核对工具回执。", "Duplicate action blocked. Check tool results.")
+            : task.state === "unconfirmed" ? L("30 秒内未收到 Desktop 的后续请求。", "No follow-up from Desktop within 30 seconds.")
+            : L("任务未正常结束，请核对已完成的步骤。", "The task stopped. Check completed steps."),
+          () => openDeckAt("request:" + r.id),
+        );
+      }
+      return;
+    }
+    const rescue = r.sanitizations.find(a => a.rule === "thinking_runaway_rescued" || a.rule === "continuation_stopped");
+    if (rescue && (!rescue.continuation || ["incomplete", "failed"].includes(rescue.continuation.outcome)) && r.statusCode<400 && !r.sanitizations.some(a=>a.rule==="image_sidecar_unconfigured")) {
       sendSystemNotification(
         `thought-rescue:${r.targetModel || r.slotId}`,
         L(`Mirage 思考守护介入 · ${r.targetModel || r.slotId}`, `Mirage Thought Guard · ${r.targetModel || r.slotId}`),
-        L("检测到模型纯思考超限/复读，已通过「思考接续收敛」保智抢救本次回复。", "Repetitive reasoning detected. Mirage requested a concise final response."),
+        rescue.continuation
+          ? L("自动处理已结束，请查看请求记录并核对未完成项。", "Check Requests for unfinished work.")
+          : rescue.detail.includes("repetition_loop")
+          ? L("检测到重复推理，已请求模型接续回答。", "Repeated reasoning detected. Continuation requested.")
+          : rescue.detail.includes("max_tokens")
+            ? L("输出额度已耗尽，已请求模型接续回答。", "Output budget exhausted. Continuation requested.")
+            : L("达到思考字符上限，已请求模型接续回答。", "Reasoning character limit reached. Continuation requested."),
         () => openDeckAt("request:"+r.id),
       );
       return;
