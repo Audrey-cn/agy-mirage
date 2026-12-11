@@ -32,6 +32,10 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "Linux" ]]; then
+            # npm extracts Electron without the owner and mode Chromium requires on Ubuntu.
+            helper=node_modules/electron/dist/chrome-sandbox
+            sudo chown root:root "$helper"
+            sudo chmod 4755 "$helper"
             xvfb-run -a node scripts/smoke-desktop.cjs
           else
             node scripts/smoke-desktop.cjs
