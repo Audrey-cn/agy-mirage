@@ -65,7 +65,7 @@ export default function DiagnosticsModal({onClose, onRun, onAction}: Diagnostics
           </button>
         </div>
 
-        <div className="modal-body" style={{maxHeight: 440}}>
+        <div className="modal-body" style={{maxHeight: 'min(480px, calc(100vh - 190px))'}}>
           <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10}}>
             <label style={{display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12, color: 'var(--muted)', cursor: 'pointer'}}>
               <input

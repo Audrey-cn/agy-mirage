@@ -1269,7 +1269,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                       <div className="muted" style={{ fontSize: 11.5, marginTop: 4 }}>{q.hint}</div>
                     </div>
 
-                    <div style={{ display: 'grid', gap: 8, maxHeight: 280, overflowY: 'auto' }}>
+                    <div style={{ display: 'grid', alignContent: 'start', gap: 8, minHeight: 140, maxHeight: 'min(300px, 42vh)', overflowY: 'auto' }}>
                       {res.results.slice(0, 5).map((item, idx) => (
                         <div key={idx} className="cap-result-item">
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>

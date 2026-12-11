@@ -12,7 +12,7 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
  const {t,lang}=useI18n();
  const [committing,setCommitting]=useState(false);
  const [draft,setDraft]=useState<Upstream|null>(null);
- const [tab,setTab]=useState<'config'|'compat'>('config');
+ const [tab,setTab]=useState<'config'|'models'|'compat'>('config');
  const [preset,setPreset]=useState('');
  const [models,setModels]=useState<DiscoveredModel[]>([]);
  const [manual,setManual]=useState<string[]>([]);
@@ -93,7 +93,7 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
    ?{upstreamId:draft.id,protocol:draft.protocol,baseUrl:draft.baseUrl,...(draft.apiKey?{apiKey:draft.apiKey}:{}),...(mode?{networkMode:mode}:{})}
    :{protocol:draft.protocol,baseUrl:draft.baseUrl,apiKey:draft.apiKey||'',networkMode:mode});
   setAdvice(r.networkAdvice??null);
-  if(r.ok){setModels(r.models);setLatency(r.latencyMs)}else if(r.unsupportedListing)setUnsupported(true);else setError(fill(t.upstreams.fetchFailed,{e:r.error||''}));
+  if(r.ok){setModels(r.models);setLatency(r.latencyMs);if(r.models.length)setTab('models')}else if(r.unsupportedListing)setUnsupported(true);else setError(fill(t.upstreams.fetchFailed,{e:r.error||''}));
  }catch(e){setError(fill(t.upstreams.fetchFailed,{e:e instanceof Error?e.message:String(e)}))}finally{setBusy(false)}};
  // Save enrolled models purely on this provider (so Model Slots & Orchestrator dropdowns pick from them cleanly).
  const commit=async()=>{if(!draft||committing)return;setCommitting(true);try{
@@ -160,7 +160,14 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
   </Fragment>)}{!upstreams.length&&<div className="empty panel">{t.upstreams.empty}</div>}</div>
   {draft&&<div className="modal-backdrop" onClick={()=>setDraft(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
    <div className="modal-header"><h3>{draft.name||t.upstreams.addProvider}</h3><button className="icon-button" title={t.modal.close} aria-label={t.modal.close} onClick={()=>setDraft(null)}><X size={16}/></button></div>
-   <div className="modal-tabs" role="tablist">{(['config','compat'] as const).map(k=><button key={k} role="tab" aria-selected={tab===k} className={tab===k?'on':''} onClick={()=>setTab(k)}>{t.upstreams.tabs[k]}</button>)}</div>
+   <div className="modal-tabs" role="tablist">
+    <button role="tab" aria-selected={tab==='config'} className={tab==='config'?'on':''} onClick={()=>setTab('config')}>{t.upstreams.tabs.config}</button>
+    <button role="tab" aria-selected={tab==='models'} className={tab==='models'?'on':''} onClick={()=>setTab('models')}>
+     <span>{L('模型列表','Models')}</span>
+     {(Object.keys(picked).length>0||all.length>0)&&<em className="tab-badge tabular-nums">{Object.keys(picked).length}/{all.length}</em>}
+    </button>
+    <button role="tab" aria-selected={tab==='compat'} className={tab==='compat'?'on':''} onClick={()=>setTab('compat')}>{t.upstreams.tabs.compat}</button>
+   </div>
    <div className="modal-body">{tab==='config'?<>
     <div className="form-grid">
      <label className="full">{t.upstreams.presetLabel}<select value={preset} onChange={e=>applyPreset(e.target.value)}><option value="">{t.upstreams.presetDesc}</option>
@@ -175,13 +182,27 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
      <label className="full"><div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}><span>{t.upstreams.apiKey}{(draft.apiKeyCount??0)>1?` (${draft.apiKeyCount} Keys)`:''}</span><button type="button" className="text-button" onClick={()=>setMultiKey(m=>!m)}>{multiKey?L('切回单 Key 输入','Single key mode'):L('+ 多 Key 池（429 自动轮转）','+ Multi-Key Pool (429 rotation)')}</button></div>{multiKey?<textarea rows={3} placeholder={L('每行粘贴一把同供应商 API Key（留空保留现有密钥池）','One API key per line (leave blank to keep existing pool)')} value={poolText} onChange={e=>{const val=e.target.value;setPoolText(val);const list=val.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);setDraft({...draft,apiKeys:list.length?list:undefined,apiKey:list[0]})}} style={{color:'var(--text)',background:'var(--input)',border:'1px solid transparent',borderRadius:7,padding:'8px 10px',fontFamily:'ui-monospace,monospace',fontSize:11,resize:'vertical'}}/>:<input type="password" autoComplete="new-password" value={draft.apiKey||''} placeholder={draft.hasApiKey?draft.apiKeyMasked:t.upstreams.apiKeyPlaceholder} onChange={e=>setDraft({...draft,apiKey:e.target.value||undefined,apiKeys:undefined})}/>}<small>{t.upstreams.apiKeyHint}</small></label>
     </div>
     <label className="switch-line"><span><strong>{t.upstreams.enable}</strong><small>{t.upstreams.enableDesc}</small></span><button type="button" role="switch" aria-checked={draft.enabled} aria-label={t.upstreams.enable} className={'pill-switch '+(draft.enabled?'on':'')} onClick={()=>setDraft({...draft,enabled:!draft.enabled})}/></label>
-    <div className="picker-toolbar"><button className="secondary-button" disabled={busy} onClick={()=>void run()}><Zap size={14}/> {busy?t.upstreams.fetching:t.upstreams.testAndFetch}</button>{latency!==null&&<span className="mini-tag green tabular-nums">{Math.round(latency)} {t.inspector.ms}</span>}{error&&<span className="error">{error}</span>}</div>{unsupported&&<div className="warning">{t.upstreams.unsupportedListing}</div>}
+    <div className="picker-toolbar" style={{flexWrap:'wrap'}}>
+     <button className="secondary-button" disabled={busy} onClick={()=>void run()}><Zap size={14}/> {busy?t.upstreams.fetching:t.upstreams.testAndFetch}</button>
+     {latency!==null&&<span className="mini-tag green tabular-nums">{Math.round(latency)} {t.inspector.ms}</span>}
+     {all.length>0&&<button type="button" className="text-button" style={{marginLeft:'auto'}} onClick={()=>setTab('models')}>{L(`查看模型列表（已选 ${Object.keys(picked).length}/${all.length}）→`,`View models (${Object.keys(picked).length}/${all.length}) →`)}</button>}
+     {error&&<span className="error">{error}</span>}
+    </div>
+    {unsupported&&<div className="warning">{t.upstreams.unsupportedListing}</div>}
     {advice?.recommended&&advice.recommended!==(draft.networkMode||'auto')&&<div className="drift-alert" style={{margin:'4px 0 0'}}><span>{advice.reason==='direct_faster'?L(`检测到直连更快（直连 ${advice.directMs}ms vs 代理 ${advice.proxyMs}ms），建议切换为直连模式`,`Direct is faster (${advice.directMs}ms vs proxy ${advice.proxyMs}ms). Switch to Direct?`):advice.reason==='proxy_unreachable'?L(`检测到系统代理不可达但直连通畅（${advice.directMs}ms），建议切换直连`,`System proxy failed while Direct succeeded (${advice.directMs}ms). Switch to Direct?`):advice.reason==='direct_unreachable'?L(`检测到直连不可达，本机系统代理可用（${advice.proxyMs}ms），建议走系统代理`,`Direct unreachable; local system proxy works (${advice.proxyMs}ms). Use System Proxy?`):L(`检测到本机系统代理更快（${advice.proxyMs}ms vs 直连 ${advice.directMs}ms）`,`System proxy is faster (${advice.proxyMs}ms vs direct ${advice.directMs}ms).`)}</span><button type="button" className="secondary-button" style={{padding:'5px 10px'}} onClick={()=>{const rec=advice.recommended!;setDraft({...draft,networkMode:rec});setAdvice(null);void run(rec)}}>{advice.recommended==='direct'?L('一键切换直连','Use Direct'):L('一键走系统代理','Use System Proxy')}</button></div>}
-    {!!all.length&&<>
-     <div className="picker-toolbar"><Search size={14}/><input placeholder={t.upstreams.modelSearch} value={query} onChange={e=>setQuery(e.target.value)}/><span className="count tabular-nums">{fill(t.upstreams.selectedModels,{n:Object.keys(picked).length})}</span></div>
-     {noise>0&&<button className="text-button" onClick={()=>setShowAll(!showAll)}>{fill(t.upstreams.noiseHidden,{n:noise})} · {showAll?t.upstreams.hideNoise:t.upstreams.showAll}</button>}
+   </>:tab==='models'?<>
+    <div className="picker-toolbar" style={{flexWrap:'wrap'}}>
+     <button className="secondary-button" disabled={busy} onClick={()=>void run()}><Zap size={14}/> {busy?t.upstreams.fetching:t.upstreams.testAndFetch}</button>
+     {latency!==null&&<span className="mini-tag green tabular-nums">{Math.round(latency)} {t.inspector.ms}</span>}
+     <span className="count tabular-nums" style={{marginLeft:'auto'}}>{fill(t.upstreams.selectedModels,{n:Object.keys(picked).length})}</span>
+     {error&&<span className="error" style={{flexBasis:'100%'}}>{error}</span>}
+    </div>
+    {unsupported&&<div className="warning">{t.upstreams.unsupportedListing}</div>}
+    {advice?.recommended&&advice.recommended!==(draft.networkMode||'auto')&&<div className="drift-alert" style={{margin:'0'}}><span>{advice.reason==='direct_faster'?L(`检测到直连更快（直连 ${advice.directMs}ms vs 代理 ${advice.proxyMs}ms），建议切换为直连模式`,`Direct is faster (${advice.directMs}ms vs proxy ${advice.proxyMs}ms). Switch to Direct?`):advice.reason==='proxy_unreachable'?L(`检测到系统代理不可达但直连通畅（${advice.directMs}ms），建议切换直连`,`System proxy failed while Direct succeeded (${advice.directMs}ms). Switch to Direct?`):advice.reason==='direct_unreachable'?L(`检测到直连不可达，本机系统代理可用（${advice.proxyMs}ms），建议走系统代理`,`Direct unreachable; local system proxy works (${advice.proxyMs}ms). Use System Proxy?`):L(`检测到本机系统代理更快（${advice.proxyMs}ms vs 直连 ${advice.directMs}ms）`,`System proxy is faster (${advice.proxyMs}ms vs direct ${advice.directMs}ms).`)}</span><button type="button" className="secondary-button" style={{padding:'5px 10px'}} onClick={()=>{const rec=advice.recommended!;setDraft({...draft,networkMode:rec});setAdvice(null);void run(rec)}}>{advice.recommended==='direct'?L('一键切换直连','Use Direct'):L('一键走系统代理','Use System Proxy')}</button></div>}
+    {all.length>0?<>
+     <div className="picker-toolbar"><Search size={14}/><input placeholder={t.upstreams.modelSearch} value={query} onChange={e=>setQuery(e.target.value)}/>{noise>0&&<button type="button" className="text-button" onClick={()=>setShowAll(!showAll)}>{fill(t.upstreams.noiseHidden,{n:noise})} · {showAll?t.upstreams.hideNoise:t.upstreams.showAll}</button>}</div>
      <div className="model-picker-list">{visible.map(m=><label key={m.id}><input type="checkbox" checked={m.id in picked} onChange={()=>toggle(m.id)}/><span title={m.id}>{m.id}</span>{m.id in picked&&<input type="text" placeholder={t.upstreams.modelDisplayName} value={picked[m.id]||''} onChange={e=>setPicked({...picked,[m.id]:e.target.value})}/>}</label>)}{!visible.length&&<div className="empty compact">{t.upstreams.noModels}</div>}</div>
-    </>}
+    </>:<div className="empty compact">{L('点击上方「测试并拉取模型」自动获取，或在下方手动添加模型 ID。','Click "Test & fetch models" above or add a model ID manually below.')}</div>}
     <div className="picker-toolbar"><input placeholder={t.upstreams.customModel} value={manualId} onChange={e=>setManualId(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addManual()}}}/><button className="secondary-button" disabled={!manualId.trim()} onClick={addManual}>{t.modal.add}</button></div>
     <small className="muted">{t.upstreams.manualModelHint}</small>
    </>:<>
