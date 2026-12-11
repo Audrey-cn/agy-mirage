@@ -706,15 +706,39 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       }
       case "POST /admin/upstreams/fetch-models": {
         const { upstreamId, protocol, baseUrl, apiKey, customHeaders, anthropicVersion, networkMode } = object(await readBody(req));
+        if (networkMode !== undefined && networkMode !== "auto" && networkMode !== "direct" && networkMode !== "system-proxy") {
+          throw new Error("Invalid upstream discovery input");
+        }
+        if (anthropicVersion !== undefined && typeof anthropicVersion !== "string") {
+          throw new Error("Invalid upstream discovery input");
+        }
         if (upstreamId !== undefined) {
           if (typeof upstreamId !== "string" || !upstreamId.trim()) throw new Error("Invalid upstream ID");
           const upstream = store.getUpstream(upstreamId);
           if (!upstream) throw new UpstreamError(404, "Unknown upstream");
-          return json(res, 200, await fetchUpstreamModels(upstream, signal));
+          if (protocol !== undefined && !isUpstreamProtocol(protocol)) throw new Error("Invalid upstream discovery input");
+          let nextBaseUrl = upstream.baseUrl;
+          if (baseUrl !== undefined) {
+            if (typeof baseUrl !== "string") throw new Error("Invalid upstream discovery input");
+            const trimmed = baseUrl.trim();
+            if (trimmed && !trimmed.includes("********")) {
+              validateUpstreamUrl(trimmed);
+              nextBaseUrl = trimmed;
+            }
+          }
+          const nextApiKey = typeof apiKey === "string" && apiKey.trim() ? apiKey : upstream.apiKey;
+          const nextHeaders = customHeaders !== undefined ? validateCustomHeaders(customHeaders, upstream.customHeaders) : upstream.customHeaders;
+          return json(res, 200, await fetchUpstreamModels({
+            ...upstream,
+            protocol: protocol ?? upstream.protocol,
+            baseUrl: nextBaseUrl,
+            apiKey: nextApiKey,
+            customHeaders: nextHeaders,
+            anthropicVersion: anthropicVersion ?? upstream.anthropicVersion,
+            networkMode: networkMode ?? upstream.networkMode,
+          }, signal));
         }
-        if (!isUpstreamProtocol(protocol) || typeof baseUrl !== "string" || typeof apiKey !== "string" ||
-            (anthropicVersion !== undefined && typeof anthropicVersion !== "string") ||
-            (networkMode !== undefined && networkMode !== "auto" && networkMode !== "direct" && networkMode !== "system-proxy")) {
+        if (!isUpstreamProtocol(protocol) || typeof baseUrl !== "string" || typeof apiKey !== "string") {
           throw new Error("Invalid upstream discovery input");
         }
         validateUpstreamUrl(baseUrl);

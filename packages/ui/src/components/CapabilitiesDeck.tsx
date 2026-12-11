@@ -191,7 +191,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
   useEffect(() => {
     const next: Record<string, { maxThoughtChars: number; streamIdleTimeoutSec: number }> = {};
     for (const u of upstreams) {
-      const autoStrict = /minimax|volces\.com|doubao/i.test(`${u.name} ${u.baseUrl} ${u.defaultModel ?? ''}`);
+      const autoStrict = /minimax|doubao|seed[-_]?thinking|qwq|deepseek[-_]?r1|reasoner/i.test(u.defaultModel ?? "") || /minimax\.cn/i.test(u.baseUrl);
       next[u.id] = {
         maxThoughtChars: u.maxThoughtChars ?? (autoStrict ? 12000 : 28000),
         streamIdleTimeoutSec: Math.round((u.streamIdleTimeoutMs ?? (autoStrict ? 35000 : 60000)) / 1000),
@@ -576,7 +576,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
           <div className="cap-icon-box"><IconThoughtGuard size={17} /></div>
           <div className="cap-head-text">
             <strong>{zh ? '思考防空转 & 断流守护（Thought Guard & Watchdog）' : 'Thought Guard & Stream Watchdog'}</strong>
-            <small>{zh ? '拦截纯思考超限/复读并触发「思考接续收敛」保智抢救，防止流式假死' : 'Intercepts runaway thinking & stalled streams automatically'}</small>
+            <small>{zh ? '处理重复推理、长时间没有正文和流式断连' : 'Intercepts runaway thinking & stalled streams automatically'}</small>
           </div>
           <span className="mini-tag green">{zh ? `已守护 ${enabledUpstreams.length} 个供应商` : `Guarding ${enabledUpstreams.length}`}</span>
           <ChevronDown size={15} className={'cap-chevron' + (openKey === 'guard' ? ' open' : '')} />
@@ -591,8 +591,8 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                   <strong>{zh ? '高风险长思考模型（自动严格档）' : 'Unbounded-Thinking Models (Auto Strict)'}</strong>
                   <small className="muted">
                     {zh
-                      ? '自动识别 MiniMax / 豆包 / DeepSeek R1 / QwQ 等易空转模型：12,000 字刹车 + 35 秒断流看门狗，触发后自动「思考接续收敛」保智抢救。'
-                      : 'Auto-detected MiniMax / Doubao / R1 / QwQ: 12K chars + 35s idle watchdog with Thought-to-Answer Continuation.'}
+                      ? 'MiniMax、豆包、DeepSeek R1 等默认 12,000 字，断流超时 35 秒。重复推理会提前触发接续。'
+                      : 'MiniMax, Doubao and R1 default to 12K characters and 35 s idle. Repetition can trigger earlier continuation.'}
                   </small>
                 </div>
               </div>
@@ -602,13 +602,17 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                   <strong>{zh ? '通用模型（自动标准档）' : 'General Models (Auto Standard)'}</strong>
                   <small className="muted">
                     {zh
-                      ? '其余 DeepSeek / Claude / GPT / MiMo 等模型默认启用标准守护：28,000 字刹车 + 60 秒断流看门狗，零配置开箱即用。'
-                      : 'DeepSeek / Claude / GPT / MiMo default to 28K chars + 60s watchdog out of the box.'}
+                      ? '默认 28,000 字，断流超时 60 秒。高强度工具任务在输出额度允许时可用 56,000 字。手动上限优先，接续可能额外计费。'
+                      : '28K characters and 60 s idle. High-effort tool tasks allow 56K if the output budget permits. Manual limits take priority. Continuations may cost extra.'}
                   </small>
                 </div>
               </div>
             </div>
 
+            <p className="muted">
+              {zh ? '接续与工具纠错合计最多追加一次，可能额外计费。接续最长 60 秒，普通任务最多 2,048 个输出 token，高强度任务最多 4,096 个，原有较低上限优先。'
+                : 'One extra generation at most for continuation or tool correction. Charges may apply. Continuations allow 60 s and up to 2,048 output tokens, or 4,096 for high effort. Lower limits take priority.'}
+            </p>
             {enabledUpstreams.length === 0 ? (
               <div className="empty compact">{zh ? '暂无已启用的供应商' : 'No enabled providers'}</div>
             ) : (
@@ -622,7 +626,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                 </div>
                 {enabledUpstreams.map(u => {
                   const isCustom = u.maxThoughtChars !== undefined || u.streamIdleTimeoutMs !== undefined;
-                  const autoStrict = /minimax|volces\.com|doubao/i.test(`${u.name} ${u.baseUrl} ${u.defaultModel ?? ''}`);
+                  const autoStrict = /minimax|doubao|seed[-_]?thinking|qwq|deepseek[-_]?r1|reasoner/i.test(u.defaultModel ?? "") || /minimax\.cn/i.test(u.baseUrl);
                   const defChars = autoStrict ? 12000 : 28000;
                   const defSec = autoStrict ? 35 : 60;
                   const savedChars = u.maxThoughtChars ?? defChars;
@@ -658,7 +662,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                             ? (zh ? '手动覆写' : 'Custom override')
                             : autoStrict
                               ? (zh ? '自动匹配：严格档' : 'Auto: Strict')
-                              : (zh ? '自动匹配：标准档' : 'Auto: Standard')}
+                              : (zh ? '自动匹配：按任务调整' : 'Auto: Adaptive')}
                         </span>
                       </div>
 
@@ -668,7 +672,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                         onChange={e => onPresetChange(e.target.value)}
                         style={{ padding: '5px 26px 5px 8px', fontSize: 11.5 }}
                       >
-                        <option value="auto">{zh ? `自动推荐 (${autoStrict ? '12K/35s' : '28K/60s'})` : 'Auto (Recommended)'}</option>
+                        <option value="auto">{zh ? `自动推荐 (${autoStrict ? '12K/35s' : '28–56K/60s'})` : 'Auto (Recommended)'}</option>
                         <option value="standard">{zh ? '标准守护 (28K / 60s)' : 'Standard (28K / 60s)'}</option>
                         <option value="strict">{zh ? '严格防空转 (12K / 35s)' : 'Strict (12K / 35s)'}</option>
                         <option value="relaxed">{zh ? '宽松长思考 (60K / 120s)' : 'Relaxed (60K / 120s)'}</option>
@@ -715,6 +719,38 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                             {d.maxThoughtChars === 0 && d.streamIdleTimeoutSec === 0 ? (zh ? '已关闭' : 'Off') : (zh ? '已生效' : 'Active')}
                           </span>
                         )}
+                      </div>
+                      <div className="guard-continuation">
+                        <label>
+                          {zh ? '触发后' : 'On interruption'}
+                          <select
+                            aria-label={zh ? `${u.name} 触发后` : `${u.name} on interruption`}
+                            value={u.continuationMode ?? 'conservative'}
+                            disabled={saving || dirty}
+                            onChange={async e => {
+                              const continuationMode = e.target.value as Upstream['continuationMode'];
+                              setSaving(true);
+                              try {
+                                await onSaveUpstreams(upstreams.map(item => item.id === u.id ? { ...item, continuationMode } : item));
+                              } finally { setSaving(false); }
+                            }}
+                          >
+                            <option value="conservative">{zh ? '稳妥处理（默认）' : 'Conservative (default)'}</option>
+                            <option value="quick">{zh ? '尽快收尾' : 'Finish quickly'}</option>
+                            <option value="adaptive">{zh ? '自动判断（试用）' : 'Adaptive (preview)'}</option>
+                            <option value="off">{zh ? '不追加请求' : 'No extra request'}</option>
+                          </select>
+                        </label>
+                        <small className="muted">
+                          {dirty ? (zh ? '请先保存上限。' : 'Save limits first.')
+                            : u.continuationMode === 'off'
+                              ? (zh ? '不自动接续或纠正工具参数。' : 'No continuation or argument correction.')
+                              : !u.continuationMode || u.continuationMode === 'conservative'
+                                ? (zh ? '输出额度耗尽时停止。重复推理或达到字符上限时最多收尾一次。' : 'Stop on output exhaustion. Retry once for repetition or the character limit.')
+                                : u.continuationMode === 'adaptive'
+                                  ? (zh ? '额度允许时保留有限推理，仍可能无法完成。' : 'Allow limited reasoning when possible. Completion is not guaranteed.')
+                                  : (zh ? '请求模型直接作答。复杂计算可能出错。' : 'Request a direct answer. Complex calculations may be unreliable.')}
+                        </small>
                       </div>
                     </div>
                   );
@@ -797,7 +833,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                     const mode: NetworkMode = u.networkMode ?? 'auto';
                     const res = netResults[u.id];
                     const adv = res?.advice;
-                    const needsSwitch = Boolean(adv && adv.recommended !== mode);
+                    const needsSwitch = Boolean(adv?.recommended && adv.recommended !== mode);
                     const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(u.baseUrl);
                     return (
                       <div key={u.id} className="guard-table-row">
@@ -838,23 +874,36 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                           {netRowBusy[u.id] ? (
                             <span className="mini-tag">{zh ? '重测中…' : 'Testing…'}</span>
-                          ) : needsSwitch && adv ? (
+                          ) : needsSwitch && adv?.recommended ? (
                             <button
                               type="button"
                               className="primary-button"
                               style={{ padding: '4px 8px', fontSize: 11 }}
-                              onClick={() => void handleSetNetworkMode(u.id, adv.recommended)}
+                              onClick={() => void handleSetNetworkMode(u.id, adv.recommended!)}
                             >
                               {adv.recommended === 'direct' ? (zh ? '切直连' : 'Direct') : (zh ? '切代理' : 'Proxy')}
                             </button>
-                          ) : res ? (
-                            <span
-                              className={'mini-tag ' + (res.ok ? 'green' : 'error')}
-                              data-tooltip={res.note || res.error || (res.ok ? (zh ? '当前链路连通正常' : 'Network reachable') : (zh ? '当前网络不可达，请尝试切换直连或系统代理并核对地址/密钥' : 'Unreachable — try switching direct/proxy or check URL/key'))}
-                            >
-                              {res.ok ? (zh ? '正常' : 'OK') : (zh ? '不可达' : 'Unreachable')}
-                            </span>
-                          ) : (
+                          ) : res ? (() => {
+                            const authCode = !res.ok && res.error ? /\b(401|403)\b/.exec(res.error)?.[1] : undefined;
+                            const label = res.ok
+                              ? (zh ? '正常' : 'OK')
+                              : authCode
+                                ? (zh ? `密钥失效 (${authCode})` : `Auth ${authCode}`)
+                                : (zh ? '不可达' : 'Unreachable');
+                            const tip = res.note || res.error || (res.ok
+                              ? (zh ? '当前链路连通正常' : 'Network reachable')
+                              : authCode
+                                ? (zh ? `网络已连通（${res.latencyMs}ms），但上游返回 HTTP ${authCode}，请检查或更换 API 密钥` : `Network reachable (${res.latencyMs}ms), but upstream returned HTTP ${authCode} — check or renew API key`)
+                                : (zh ? '当前网络不可达，请尝试切换直连或系统代理并核对地址/密钥' : 'Unreachable — try switching direct/proxy or check URL/key'));
+                            return (
+                              <span
+                                className={'mini-tag ' + (res.ok ? 'green' : authCode ? 'amber' : 'error')}
+                                data-tooltip={tip}
+                              >
+                                {label}
+                              </span>
+                            );
+                          })() : (
                             <span className="muted" style={{ fontSize: 11 }}>—</span>
                           )}
                         </div>

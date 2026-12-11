@@ -286,7 +286,7 @@ export async function runGlobalDiagnostics(deps: {
   await Promise.all(enabledUpstreams.map(async (u: UpstreamProfile) => {
     try {
       const res = await fetchUpstreamModels(u, deps.signal);
-      if (res.networkAdvice && res.networkAdvice.recommended !== (u.networkMode ?? "auto")) {
+      if (res.networkAdvice?.recommended && res.networkAdvice.recommended !== (u.networkMode ?? "auto")) {
         const adv = res.networkAdvice;
         const rec = adv.recommended;
         items.push({

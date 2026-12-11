@@ -6,12 +6,12 @@ import { connect as tlsConnect } from "node:tls";
 import type { NetworkMode } from "../types.js";
 
 export interface NetworkAdvice {
-  recommended: "direct" | "system-proxy";
+  recommended?: "direct" | "system-proxy";
   directOk: boolean;
   directMs?: number;
   proxyOk: boolean;
   proxyMs?: number;
-  reason: "direct_unreachable" | "proxy_unreachable" | "direct_faster" | "proxy_faster";
+  reason: "direct_unreachable" | "proxy_unreachable" | "direct_faster" | "proxy_faster" | "comparable" | "both_unreachable";
 }
 
 let cachedProxy: { value: string | undefined; at: number } | undefined;
@@ -364,6 +364,17 @@ export async function probeNetworkAdvice(
         reason: "proxy_faster",
       };
     }
+    return {
+      directOk: true,
+      directMs: direct.ms,
+      proxyOk: true,
+      proxyMs: proxy.ms,
+      reason: "comparable",
+    };
   }
-  return undefined;
+  return {
+    directOk: false,
+    proxyOk: false,
+    reason: "both_unreachable",
+  };
 }

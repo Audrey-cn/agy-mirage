@@ -17,7 +17,7 @@ describe("P1 security & streaming hardening regressions", () => {
   it("P1#1: never carries over existing API key when upstream baseUrl origin changes", () => {
     const dir = mkdtempSync(join(tmpdir(), "mirage-p1-origin-"));
     try {
-      const store = new BridgeStore(dir);
+      const store = new BridgeStore({ dataDir: dir });
       store.setUpstreams({
         version: 1,
         upstreams: [{
