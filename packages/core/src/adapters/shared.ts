@@ -73,7 +73,8 @@ export function endpoint(base: string, suffix: string, version: string, appendVe
     return url;
   }
   const versionSegment = "/" + version;
-  const needsVersion = !path || (appendVersion && !path.endsWith(versionSegment));
+  const hasVersionSegment = /\/v\d+(?:alpha|beta)?$/i.test(path);
+  const needsVersion = !path || (appendVersion && !path.endsWith(versionSegment) && !hasVersionSegment);
   url.pathname = path + (needsVersion ? versionSegment : "") + suffix;
   return url;
 }

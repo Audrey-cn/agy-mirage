@@ -108,7 +108,23 @@ it.each([
   const fetch=vi.fn().mockResolvedValue(new Response('',{status,headers}));
   vi.stubGlobal('fetch',fetch);
   await expect(inspectRelease('0.3.5','darwin','x64')).rejects.toMatchObject({kind});
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledTimes(kind==='limit'?2:1);
+});
+
+it('falls back to github.com/releases/latest 302 redirect when api.github.com is rate-limited',async()=>{
+  const name=installer('0.3.9','darwin','x64',false);
+  const hash='b'.repeat(64);
+  const report=vi.fn();
+  const fetch=vi.fn(async (url:string)=>{
+    if(url.includes('api.github.com')) return new Response('',{status:403,headers:{'x-ratelimit-remaining':'0'}});
+    if(url.endsWith('/releases/latest')) return new Response('',{status:302,headers:{location:'https://github.com/Audrey-cn/agy-mirage/releases/tag/v0.3.9'}});
+    if(url.endsWith('SHA256SUMS.txt')) return new Response(hash+'  '+name+'\n');
+    return new Response('',{status:404});
+  });
+  vi.stubGlobal('fetch',fetch);
+  const result=await inspectRelease('0.3.8','darwin','x64',false,report);
+  expect(result).toMatchObject({latest:'0.3.9',available:true,asset:{name}});
+  expect(report).toHaveBeenCalledWith({codes:['HTTP_403'],recovered:true});
 });
 
 it('does not bypass certificate errors or retry incomplete release metadata',async()=>{

@@ -4,7 +4,7 @@ import {join} from 'node:path';
 
 const repo = 'Audrey-cn/agy-mirage';
 const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-type Asset = {name:string; size:number; digest?:string | null};
+type Asset = {name:string; size?:number; digest?:string | null};
 type Release = {tag_name:string; draft:boolean; prerelease:boolean; assets:Asset[]};
 
 export function newer(latest:string,current:string) {
@@ -67,6 +67,43 @@ async function fetchRelease(current:string) {
   return release;
 }
 
+async function fetchReleaseViaWebRedirect(current:string, platform:string, arch:string, deb:boolean): Promise<Release> {
+  const redirectRes = await fetch('https://github.com/'+repo+'/releases/latest', {
+    headers: {'User-Agent':'Mirage-Desktop/'+current, 'Cache-Control':'no-cache'},
+    signal: AbortSignal.timeout(6500),
+    redirect: 'manual',
+  });
+  void redirectRes.body?.cancel().catch(()=>{});
+  const loc = redirectRes.headers.get('location') ?? '';
+  const match = /\/releases\/tag\/(v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:[/?#]|$)/.exec(loc);
+  if (!match) {
+    throw new UpdateCheckError('limit', 'HTTP_403_WEB_FALLBACK_FAILED');
+  }
+  const tagName = match[1]!;
+  const latest = tagName.slice(1);
+  if (!newer(latest, current)) {
+    return { tag_name: tagName, draft: false, prerelease: false, assets: [] };
+  }
+  const sumsRes = await fetch('https://github.com/'+repo+'/releases/download/'+tagName+'/SHA256SUMS.txt', {
+    headers: {'User-Agent':'Mirage-Desktop/'+current, 'Cache-Control':'no-cache'},
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!sumsRes.ok) {
+    void sumsRes.body?.cancel().catch(()=>{});
+    throw new UpdateCheckError('metadata', 'INCOMPLETE_RELEASE');
+  }
+  const sumsText = await sumsRes.text();
+  const expectedName = installer(latest, platform, arch, deb);
+  const assets: Asset[] = [{ name: 'SHA256SUMS.txt' }];
+  try {
+    checksum(sumsText, { name: expectedName });
+    assets.push({ name: expectedName });
+  } catch {
+    // Expected installer missing from SHA256SUMS.txt -> caller will report INCOMPLETE_RELEASE
+  }
+  return { tag_name: tagName, draft: false, prerelease: false, assets };
+}
+
 export type CheckTrace = {codes:string[]; recovered:boolean};
 export async function inspectRelease(current:string, platform:string, arch:string, deb=false,
                                      report?:(trace:CheckTrace)=>void) {
@@ -78,13 +115,22 @@ export async function inspectRelease(current:string, platform:string, arch:strin
     catch (error) {
       const failure=checkFailure(error);
       codes.push(failure.code);
-      const delay=delays[attempt];
-      if(!failure.retry || delay===undefined) {
-        report?.({codes,recovered:false});
-        throw failure;
+      if (failure.kind === 'limit') {
+        try {
+          release = await fetchReleaseViaWebRedirect(current, platform, arch, deb);
+        } catch {
+          report?.({codes,recovered:false});
+          throw failure;
+        }
+      } else {
+        const delay=delays[attempt];
+        if(!failure.retry || delay===undefined) {
+          report?.({codes,recovered:false});
+          throw failure;
+        }
+        await new Promise(resolve=>setTimeout(resolve,delay));
+        continue;
       }
-      await new Promise(resolve=>setTimeout(resolve,delay));
-      continue;
     }
     const latest=release.tag_name.slice(1);
     const available=newer(latest,current);
@@ -113,8 +159,11 @@ export type VerifiedDownload={file:string;version:string;digest:string};
 export async function downloadRelease(current:string, requested:string, downloads:string, report?:(trace:CheckTrace)=>void) {
   // Resolve again in the main process. The renderer cannot supply a URL or path.
   const {latest,available,asset}=await inspectRelease(current,process.platform,process.arch,!process.env.APPIMAGE,report);
-  if(!available || requested!==latest || !asset || !Number.isSafeInteger(asset.size) ||
-     asset.size<1 || asset.size>600*1024*1024) throw Error('Invalid update');
+  const maxBytes = 600*1024*1024;
+  const knownSize = asset?.size !== undefined;
+  if(!available || requested!==latest || !asset ||
+     (knownSize && (!Number.isSafeInteger(asset.size) || asset.size!<1 || asset.size!>maxBytes))) throw Error('Invalid update');
+  const limitBytes = knownSize ? asset.size! : maxBytes;
   const base='https://github.com/'+repo+'/releases/download/v'+latest+'/';
   const sums=await fetch(base+'SHA256SUMS.txt',{signal:AbortSignal.timeout(20000)});
   if(!sums.ok) throw Error('No checksums');
@@ -135,12 +184,12 @@ export async function downloadRelease(current:string, requested:string, download
         for await(const chunk of r.body) {
           if(chunk.length) idle.refresh();
           bytes+=chunk.length;
-          if(bytes>asset.size) throw Error('Size mismatch');
+          if(bytes>limitBytes) throw Error('Size mismatch');
           hash.update(chunk);
           await f.writeFile(chunk);
         }
       } finally { await f.close(); }
-      if(bytes!==asset.size || hash.digest('hex')!==expected) throw Error('Integrity failure');
+      if((knownSize && bytes!==asset.size) || bytes<1 || hash.digest('hex')!==expected) throw Error('Integrity failure');
       await rename(tmp,dest);
       return {file:dest,version:latest,digest:expected} satisfies VerifiedDownload;
     } catch(e) {

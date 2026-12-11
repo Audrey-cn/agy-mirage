@@ -741,11 +741,15 @@ if (!hasSingleInstanceLock) {
     setupTray();
 
     let bgChecking = false;
-    const runBackgroundUpdateCheck = async (): Promise<void> => {
+    let lastBgCheckAt = 0;
+    const runBackgroundUpdateCheck = async (force = false): Promise<void> => {
       if (bgChecking || !app.isPackaged || isQuitting) return;
+      const now = Date.now();
+      if (!force && lastBgCheckAt && now - lastBgCheckAt < 30 * 60 * 1000) return;
       const p = readDesktopPrefs();
       if (!p.autoCheckUpdates) return;
       bgChecking = true;
+      lastBgCheckAt = now;
       try {
         const { latest, available } = await inspectRelease(
           app.getVersion(),
@@ -774,10 +778,11 @@ if (!hasSingleInstanceLock) {
         bgChecking = false;
       }
     };
-    const initialUpdateTimer = setTimeout(() => { void runBackgroundUpdateCheck(); }, 15_000);
+    const initialUpdateTimer = setTimeout(() => { void runBackgroundUpdateCheck(true); }, 15_000);
     initialUpdateTimer.unref();
-    const periodicUpdateTimer = setInterval(() => { void runBackgroundUpdateCheck(); }, 6 * 60 * 60 * 1000);
+    const periodicUpdateTimer = setInterval(() => { void runBackgroundUpdateCheck(true); }, 2 * 60 * 60 * 1000);
     periodicUpdateTimer.unref();
+    app.on("browser-window-focus", () => { void runBackgroundUpdateCheck(false); });
 
     let launchedHidden = process.argv.includes("--hidden");
     try {
