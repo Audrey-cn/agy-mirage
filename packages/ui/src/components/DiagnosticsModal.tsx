@@ -1,15 +1,18 @@
+import GuardStats from './GuardStats';
+import type {RecordEntry} from '../api/client';
 import {useEffect, useState} from 'react';
 import {AlertTriangle, CheckCircle2, RefreshCw, Stethoscope, X, XCircle} from 'lucide-react';
 import type {DiagnosticAction, GlobalDiagnosticsReport} from '../api/client';
 import {useI18n} from '../i18n.js';
 
 export interface DiagnosticsModalProps {
+  records:RecordEntry[];
   onClose: () => void;
   onRun: (deepProbe: boolean) => Promise<GlobalDiagnosticsReport>;
   onAction: (action: DiagnosticAction) => Promise<void>;
 }
 
-export default function DiagnosticsModal({onClose, onRun, onAction}: DiagnosticsModalProps) {
+export default function DiagnosticsModal({onClose, onRun, onAction, records}: DiagnosticsModalProps) {
   const {t, lang} = useI18n();
   const L = (zh: string, en: string) => (lang === 'zh' ? zh : en);
   const [deepProbe, setDeepProbe] = useState(false);
@@ -83,6 +86,7 @@ export default function DiagnosticsModal({onClose, onRun, onAction}: Diagnostics
 
           {error && <p className="error" style={{margin: 0}}>{error}</p>}
 
+          <GuardStats records={records}/>
           {report && (
             <>
               <div style={{display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap'}}>

@@ -518,7 +518,7 @@ function setupTray(): void {
       ...(hasNewUpdate && cachedUpdate
         ? [{
             label: L(`⬆️ 新版本 v${cachedUpdate.latest} 可用 · 前往更新…`, `⬆️ Mirage v${cachedUpdate.latest} available…`),
-            click: () => openDeckAt("settings"),
+            click: () => openDeckAt("updates"),
           }]
         : []),
       { type: "separator" },
@@ -769,7 +769,7 @@ if (!hasSingleInstanceLock) {
             `app-update-${latest}`,
             L(`发现 Mirage 新版本 v${latest}`, `Mirage v${latest} available`),
             L("点击前往设置即可校验并一键安装更新。", "Click to open Settings and install the update."),
-            () => openDeckAt("settings"),
+            () => openDeckAt("updates"),
           );
         }
       } catch {

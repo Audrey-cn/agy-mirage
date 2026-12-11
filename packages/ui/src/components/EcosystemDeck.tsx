@@ -39,7 +39,9 @@ export default function EcosystemDeck({getKey, status, routes, ccSwitchDetected}
   const port = status?.port ?? 18765;
   const openaiUrl = `http://${host}:${port}/v1`;
   const rootUrl = `http://${host}:${port}`;
-  const fallbackModel = routes.defaultSlotId || routes.slots[0]?.slotId || 'deepseek-flash';
+  const [selectedModel,setSelectedModel]=useState('');
+  const [allModels,setAllModels]=useState(false);
+  const fallbackModel = routes.slots.find(s=>s.slotId===selectedModel)?.slotId || routes.defaultSlotId || routes.slots[0]?.slotId || 'deepseek-flash';
 
   const copyText = async (id: string, text: string) => {
     try {
@@ -78,7 +80,7 @@ export default function EcosystemDeck({getKey, status, routes, ccSwitchDetected}
     {id: 'oai', label: L('OpenAI / Responses 入口', 'OpenAI / Responses'), hint: L('同时支持 /v1/chat/completions 与 Codex /v1/responses', 'Supports both /v1/chat/completions & Codex /v1/responses'), value: openaiUrl},
     {id: 'root', label: L('Anthropic / Google 原生入口', 'Anthropic / Google Native'), hint: L('支持 Claude Code (/v1/messages + count_tokens) 与 Gemini CLI', 'Supports Claude Code (/v1/messages + count_tokens) & Gemini CLI'), value: rootUrl},
     {id: 'key', label: L('本机接入密钥', 'Local access key'), hint: L('旧占位符已失效，请复制并更新客户端。仅交给可信应用。', 'Replace legacy placeholders. Share only with trusted apps.'), value: '<LOCAL_KEY>'},
-    ...routes.slots.map(s => ({
+    ...routes.slots.filter(s=>allModels||s.slotId===fallbackModel).map(s => ({
       id: `slot-${s.slotId}`,
       label: L('Model ID', 'Model ID'),
       hint: s.displayName && s.displayName !== s.slotId ? s.displayName : L('已开放 /v1/models 自动抓取', 'Auto-fetched via /v1/models'),
@@ -90,10 +92,9 @@ export default function EcosystemDeck({getKey, status, routes, ccSwitchDetected}
     <div style={{display: 'grid', gap: 14}}>
       <div className="view-heading">
         <div>
-          <h2>{L('客户端接入', 'Client access')}</h2>
           <p style={{margin: '4px 0 0', fontSize: 12}}>
             {L(
-              '无需开启顶部 Antigravity 接管，本机网关随时独立运行；任意客户端填入下方参数即可共享防断流、多 Key 池与自动缓存。',
+              '本机网关可以独立使用，无需接管 Antigravity。',
               'Runs standalone without Antigravity takeover. Point any local client to these loopback parameters to share Anti-Drop retries, Multi-Key Pool, and Prompt Caching.',
             )}
           </p>
@@ -108,6 +109,12 @@ export default function EcosystemDeck({getKey, status, routes, ccSwitchDetected}
         </div>
 
         {copied==='error'&&<div role="alert">{L('复制失败，请检查剪贴板权限','Copy failed. Check clipboard permissions.')}</div>}
+        {routes.slots.length>1&&<div className="model-chooser">
+          <label>{L('接入模型','Model')}<select value={fallbackModel} onChange={e=>setSelectedModel(e.target.value)}>
+            {routes.slots.map(s=><option key={s.slotId} value={s.slotId}>{s.displayName} · {s.slotId}</option>)}
+          </select></label>
+          <button className="text-button" aria-expanded={allModels} onClick={()=>setAllModels(!allModels)}>{allModels?L('仅显示所选模型','Selected only'):L('全部模型 ID','All model IDs')}</button>
+        </div>}
         <div className="eco-param-table">
           {paramRows.map(row => (
             <div className="eco-param-row" key={row.id}>

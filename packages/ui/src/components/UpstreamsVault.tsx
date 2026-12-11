@@ -1,4 +1,4 @@
-import {Fragment, useState} from 'react';
+import {Fragment, useEffect, useState} from 'react';
 import {ChevronDown, ChevronRight, ClipboardPaste, Download, Pencil, Plus, Search, Sparkles, Trash2, X, Zap} from 'lucide-react';
 import type {DiscoveredModel, FetchModelsResult, LocalAppsPreview, NetworkAdvice, NetworkMode, OpenCircuit, ParsedPasteCandidate, Protocol, Routes, Sanitizer, StickyKeyAlert, Upstream} from '../api/client';
 import {PROVIDER_PRESETS} from '../presets';
@@ -8,7 +8,7 @@ const protocols:Protocol[]=['openai','openai-responses','anthropic','google-nati
 const flagKeys=['sanitizeSchema','extractInlineThinkTags','normalizeRoleSequence','adaptiveStreamOptions','downgradeImagesToText','salvageMalformedToolJson','autoPromptCaching'] as const;
 type FetchPayload={upstreamId?:string;protocol?:Protocol;baseUrl?:string;apiKey?:string;networkMode?:NetworkMode};
 
-export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetchModels,openCircuits,keyAlerts,onResetCircuit,previewLocalApps,applyLocalApps,parseImportText,applyParsedImport}:{upstreams:Upstream[];save:(u:Upstream[])=>Promise<boolean>;routes:Routes;onSaveRoutes:(r:Routes)=>Promise<boolean>;fetchModels:(p:FetchPayload)=>Promise<FetchModelsResult>;openCircuits?:OpenCircuit[];keyAlerts?:StickyKeyAlert[];onResetCircuit?:(upstreamId:string)=>Promise<void>;previewLocalApps?:()=>Promise<LocalAppsPreview>;applyLocalApps?:(sourceIds:string[])=>Promise<{imported:number;skipped:number;upstreams:Upstream[]}>;parseImportText?:(text:string)=>Promise<{candidates:ParsedPasteCandidate[]}>;applyParsedImport?:(items:{name:string;protocol:Protocol;baseUrl:string;apiKey:string;defaultModel?:string;enabledModels?:string[]}[])=>Promise<{imported:number;skipped:number;upstreams:Upstream[]}>}) {
+export default function UpstreamsVault({startAdding,onAddingStarted,upstreams,save,routes,onSaveRoutes,fetchModels,openCircuits,keyAlerts,onResetCircuit,previewLocalApps,applyLocalApps,parseImportText,applyParsedImport}:{startAdding:boolean;onAddingStarted:()=>void;upstreams:Upstream[];save:(u:Upstream[])=>Promise<boolean>;routes:Routes;onSaveRoutes:(r:Routes)=>Promise<boolean>;fetchModels:(p:FetchPayload)=>Promise<FetchModelsResult>;openCircuits?:OpenCircuit[];keyAlerts?:StickyKeyAlert[];onResetCircuit?:(upstreamId:string)=>Promise<void>;previewLocalApps?:()=>Promise<LocalAppsPreview>;applyLocalApps?:(sourceIds:string[])=>Promise<{imported:number;skipped:number;upstreams:Upstream[]}>;parseImportText?:(text:string)=>Promise<{candidates:ParsedPasteCandidate[]}>;applyParsedImport?:(items:{name:string;protocol:Protocol;baseUrl:string;apiKey:string;defaultModel?:string;enabledModels?:string[]}[])=>Promise<{imported:number;skipped:number;upstreams:Upstream[]}>}) {
  const {t,lang}=useI18n();
  const [committing,setCommitting]=useState(false);
  const [draft,setDraft]=useState<Upstream|null>(null);
@@ -123,13 +123,14 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
  const noise=all.filter(m=>m.isNoise).length;
  const visible=all.filter(m=>(showAll||!m.isNoise)&&(!query.trim()||m.id.toLowerCase().includes(query.trim().toLowerCase())));
 
+ useEffect(()=>{if(startAdding){open();onAddingStarted()}},[startAdding,onAddingStarted]);
  return <div>
-  <div className="view-heading"><h2>{t.shell.nav.upstreams}</h2><div className="actions">{(previewLocalApps||parseImportText)&&<button className="secondary-button" data-tooltip={L('支持剪贴板/文本智能识别，或从 CC Switch、Claude Code、Codex 等应用导入','Smart-paste text/clipboard, or import from CC Switch, Claude Code, Codex, etc.')} onClick={()=>void openImport()}><Download size={14}/> {L('导入','Import')}</button>}<button className="primary-button" onClick={()=>open()}><Plus size={14}/> {t.upstreams.addProvider}</button></div></div>
+  <div className="view-heading"><span className="muted">{L(`已配置 ${upstreams.length} 个供应商`,`${upstreams.length} configured providers`)}</span><div className="actions">{(previewLocalApps||parseImportText)&&<button className="secondary-button" data-tooltip={L('支持剪贴板/文本智能识别，或从 CC Switch、Claude Code、Codex 等应用导入','Smart-paste text/clipboard, or import from CC Switch, Claude Code, Codex, etc.')} onClick={()=>void openImport()}><Download size={14}/> {L('导入','Import')}</button>}<button className="primary-button" onClick={()=>open()}><Plus size={14}/> {t.upstreams.addProvider}</button></div></div>
   <div className="slot-list">{upstreams.map(u=><Fragment key={u.id}>
    <div className="row-card provider-row" tabIndex={0} aria-expanded={!!expanded[u.id]} onClick={()=>setExpanded(e=>({...e,[u.id]:!e[u.id]}))} onKeyDown={e=>{if(e.target===e.currentTarget&&(e.key==='Enter'||e.key===' ')){e.preventDefault();setExpanded(x=>({...x,[u.id]:!x[u.id]}))}}}>
     <div className="provider-main-col">
      <div className="provider-title-line">
-      <strong>{u.name}</strong>
+      <strong>{u.name}</strong>{!u.enabled&&<span className="mini-tag">{L('已停用','Disabled')}</span>}
       <span className={'protocol '+u.protocol}>{protocolLabel(t,u.protocol)}</span>
       {(u.apiKeyCount??0)>1&&<span className="mini-tag tabular-nums">{u.apiKeyCount} Keys</span>}
      </div>
@@ -154,10 +155,10 @@ export default function UpstreamsVault({upstreams,save,routes,onSaveRoutes,fetch
      {(()=>{const cb=openCircuits?.find(c=>c.upstreamId===u.id);if(!cb)return null;const sec=Math.max(1,Math.ceil(cb.remainingCooldownMs/1000));return <button type="button" className="mini-tag amber tabular-nums" style={{border:0,cursor:'pointer'}} data-tooltip={L('点击立即复位熔断冷却','Click to reset circuit breaker immediately')} onClick={()=>void onResetCircuit?.(u.id)}>{cb.state==='open'?L(`熔断 ${sec}s · 复位`,`Open ${sec}s · Reset`):L('半开试探 · 复位','Half-open · Reset')}</button>})()}
      <button className="icon-button" data-tooltip={L('测试连接与延迟','Test connection & latency')} aria-label={L('测试连接与延迟','Test connection & latency')} disabled={testing===u.id} onClick={()=>void quickTest(u)}><Zap size={14}/></button>
      <button className="icon-button" data-tooltip={L('编辑供应商与模型','Edit provider & models')} aria-label={L('编辑供应商与模型','Edit provider & models')} onClick={()=>open(u)}><Pencil size={14}/></button>
-     <button className="icon-button danger" data-tooltip={t.upstreams.deleteUpstream} aria-label={t.upstreams.deleteUpstream} onClick={()=>setConfirmDelete(u)}><Trash2 size={14}/></button>
+
     </span>
    </div>
-   {expanded[u.id]&&<div className="provider-expanded-list">{enrolledModels(u).length?enrolledModels(u).map(mid=><div className="provider-expanded-item" key={mid}><code style={{fontSize:12,fontWeight:600}}>{mid}</code>{isInSlot(u.id,mid)&&<span className="mini-tag green">{L('已上槽位','In slot')}</span>}</div>):<div className="provider-expanded-item"><small className="muted">{L('暂未入库模型，点击编辑勾选入库','No models enrolled yet — click Edit to select')}</small></div>}</div>}
+   {expanded[u.id]&&<div className="provider-expanded-list"><button className="text-button danger provider-delete" onClick={()=>setConfirmDelete(u)}><Trash2 size={14}/>{t.upstreams.deleteUpstream}</button>{enrolledModels(u).length?enrolledModels(u).map(mid=><div className="provider-expanded-item" key={mid}><code style={{fontSize:12,fontWeight:600}}>{mid}</code>{isInSlot(u.id,mid)&&<span className="mini-tag green">{L('已上槽位','In slot')}</span>}</div>):<div className="provider-expanded-item"><small className="muted">{L('暂未入库模型，点击编辑勾选入库','No models enrolled yet — click Edit to select')}</small></div>}</div>}
   </Fragment>)}{!upstreams.length&&<div className="empty panel">{t.upstreams.empty}</div>}</div>
   {draft&&<div className="modal-backdrop" onClick={()=>setDraft(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
    <div className="modal-header"><h3>{draft.name||t.upstreams.addProvider}</h3><button className="icon-button" title={t.modal.close} aria-label={t.modal.close} onClick={()=>setDraft(null)}><X size={16}/></button></div>

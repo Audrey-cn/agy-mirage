@@ -52,25 +52,25 @@ it.each(['en', 'zh'] as const)('keeps routing, health and recovery visible in %s
         setPage: noop,
         port: 1234,
         lang,
-        setLang: noop,
-        theme: 'dark',
-        setTheme: noop,
         issue: true,
         diagnose: noop,
         children: header,
         mac: false,
         notice: null,
-        onTray: noop,
       }),
     ),
   );
   for (const page of ['routing', 'upstreams', 'capabilities', 'ecosystem', 'inspector', 'settings'])
     expect(html).toContain('data-page="' + page + '"');
   expect(html).toContain('data-page="routing" aria-current="page"');
+  expect(html).not.toContain('tray-trigger');
+  expect(html).not.toContain('class="language"');
+  expect(html.indexOf('gateway-panel')).toBeLessThan(html.indexOf('route-tabs'));
+  expect(html.indexOf('route-tabs')).toBeLessThan(html.indexOf('new-route'));
   expect(html).toContain('bridge-action" disabled');
   for (const name of lang === 'zh'
-    ? ['体检', '托盘', '配置文件损坏', '模型槽位', '协同编排']
-    : ['Health', 'Tray', 'Invalid configuration', 'Model slots', 'Orchestration'])
+    ? ['体检', '配置文件损坏', '模型槽位', '协同编排']
+    : ['Health', 'Invalid configuration', 'Model slots', 'Orchestration'])
     expect(html).toContain(name);
 });
 

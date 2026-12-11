@@ -3,16 +3,14 @@ import {
   ArrowDown,
   ArrowUp,
   Brain,
-  BookOpen,
+  Box,
   Check,
-  ChevronRight,
+  Ellipsis,
   Clock3,
-  Code2,
   CornerDownRight,
   GripVertical,
   Image,
   Layers,
-  MessageCircle,
   Pencil,
   Radio,
   Shield,
@@ -21,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useI18n, fill } from '../i18n';
 import type { Routes, Slot, Upstream, RecordEntry } from '../api/client';
+import { auxiliaryRoles, isGroup } from '../orchestration';
 import { Prompt } from './Workspace';
 
 export function recentMedian(records: RecordEntry[], slot: Slot, now: number) {
@@ -53,11 +52,11 @@ export function RouteWorkbench({
   setDefault,
   choose,
   testing,
-  create,
-  addProvider,
   inspect,
   selectedSlot,
   selectSlot,
+  groups,
+  probeGroup,
 }: {
   routes: Routes;
   upstreams: Upstream[];
@@ -69,10 +68,10 @@ export function RouteWorkbench({
   setDefault: (s: Slot) => void;
   choose: (slot: Slot, id: string) => Promise<void>;
   testing: boolean;
-  create: () => void;
-  addProvider: () => void;
   inspect: (r: RecordEntry) => void;
   selectedSlot: string;
+  groups: boolean;
+  probeGroup: (s: Slot) => void;
   selectSlot: (id: string) => void;
 }) {
   const { lang, t } = useI18n(),
@@ -81,17 +80,17 @@ export function RouteWorkbench({
     pick = selectSlot,
     [drag, start] = useState(''),
     [over, hover] = useState('');
-  const [question, ask] = useState<'test' | 'remove' | null>(null),
+  const [question, ask] = useState<'test' | 'group' | 'remove' | null>(null),
     [saving, setSaving] = useState(false);
-  const slots = routes.slots,
+  const slots = groups ? routes.slots.filter(isGroup) : routes.slots,
     s = slots.find((v) => v.slotId === id) ?? slots[0];
   const provider = (key?: string) => upstreams.find((u) => u.id === key);
-  const group = (v: Slot) => v.kind === 'orchestrator' || v.synergy?.enabled;
+  const [more, setMore] = useState('');
   if (!s)
     return (
       <div className="empty-work">
         <Layers size={32} />
-        <h2>{zh ? '创建第一条路由' : 'Create your first route'}</h2>
+        <h2>{groups ? t.orchestrator.createFirst : zh ? '创建第一条路由' : 'Create your first route'}</h2>
         <p>
           {upstreams.length
             ? zh
@@ -101,9 +100,6 @@ export function RouteWorkbench({
               ? '先连接一个供应商，再选择模型。'
               : 'Connect a provider before choosing a model.'}
         </p>
-        <button className="secondary-button" onClick={upstreams.length ? create : addProvider}>
-          {upstreams.length ? (zh ? '选择模型' : 'Choose model') : zh ? '添加供应商' : 'Add provider'}
-        </button>
       </div>
     );
   const target = s.targets[0],
@@ -117,29 +113,42 @@ export function RouteWorkbench({
   );
   const shift = (step: number) => reorder(s.slotId, slots[index + step]!.slotId);
   const now = Date.now();
+  const medians = slots.map((v) => recentMedian(records, v, now));
+  const hasLatency = medians.some((ms) => ms !== null);
+  const roles = auxiliaryRoles(s);
   return (
     <div className="work-grid">
       <div className="ordered-list">
         <div className="work-label">
-          <span>{zh ? 'Antigravity 显示顺序' : 'Antigravity display order'}</span>
-          <div>
-            {[-1, 1].map((v) => (
-              <button
-                key={v}
-                className="icon-button"
-                disabled={!slots[index + v]}
-                onClick={() => shift(v)}
-                aria-label={v < 0 ? (zh ? '上移' : 'Move up') : zh ? '下移' : 'Move down'}
-              >
-                {v < 0 ? <ArrowUp size={15} /> : <ArrowDown size={15} />}
-              </button>
-            ))}
-          </div>
+          <span>
+            {groups
+              ? zh
+                ? '每个编排占一个模型槽位'
+                : 'Each group uses one model slot'
+              : zh
+                ? 'Antigravity 显示顺序'
+                : 'Antigravity display order'}
+          </span>
+          {!groups && (
+            <div>
+              {[-1, 1].map((v) => (
+                <button
+                  key={v}
+                  className="icon-button"
+                  disabled={!slots[index + v]}
+                  onClick={() => shift(v)}
+                  aria-label={v < 0 ? (zh ? '上移' : 'Move up') : zh ? '下移' : 'Move down'}
+                >
+                  {v < 0 ? <ArrowUp size={15} /> : <ArrowDown size={15} />}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         {slots.map((v, i) => {
           const a = v.targets[0],
-            ms = recentMedian(records, v, now),
-            Icon = group(v) ? Layers : [MessageCircle, Code2, BookOpen, Zap][i % 4]!;
+            ms = medians[i] ?? null,
+            Icon = isGroup(v) ? Layers : Box;
           return (
             <button
               key={v.slotId}
@@ -147,7 +156,7 @@ export function RouteWorkbench({
               className={'work-row' + (over === v.slotId ? ' over' : '')}
               aria-pressed={v === s}
               onClick={() => pick(v.slotId)}
-              draggable
+              title={v.displayName + ' · ' + (a?.model || v.slotId)}
               onDragStart={(e) => {
                 start(v.slotId);
                 e.dataTransfer.setData('text/plain', v.slotId);
@@ -169,41 +178,98 @@ export function RouteWorkbench({
                 hover('');
               }}
             >
-              <GripVertical className="gripper" size={15} />
-              <span className={'route-tile tint' + (i % 4)}>
+              {!groups && (
+                <span draggable className="gripper">
+                  <GripVertical size={15} />
+                </span>
+              )}
+              <span className={'route-tile' + (isGroup(v) ? ' tint2' : '')}>
                 <Icon size={19} />
               </span>
               <span className="work-name">
-                <strong>{v.displayName}</strong>
-                {routes.defaultSlotId === v.slotId && <em>{zh ? '默认' : 'Default'}</em>}
+                <span className="slot-title">
+                  <strong>{v.displayName}</strong>
+                  {routes.defaultSlotId === v.slotId && <em>{zh ? '默认' : 'Default'}</em>}
+                </span>
                 <small>
                   {a?.model || v.slotId} · {provider(a?.upstreamId)?.name || t.routing.noUpstream}
                 </small>
+                {groups && auxiliaryRoles(v).length > 0 && (
+                  <small className="role-summary">
+                    {auxiliaryRoles(v)
+                      .map(
+                        (r) =>
+                          (r.label || t.v23.roleKinds[r.kind]) +
+                          ' · ' +
+                          (r.target.model || provider(r.target.upstreamId)?.name || '—'),
+                      )
+                      .join('　')}
+                  </small>
+                )}
               </span>
-              <span className="latency">{ms === null ? '—' : ms + ' ms'}</span>
-              <ChevronRight size={15} />
+              {hasLatency && <span className="latency">{ms === null ? '—' : ms + ' ms'}</span>}
             </button>
           );
         })}
-        <div className="work-note">
-          <Clock3 size={14} />
-          {zh ? '近 5 分钟首字节延迟中位数' : 'Median time to first byte · last 5 min'}
-        </div>
+        {hasLatency && (
+          <div className="work-note">
+            <Clock3 size={14} />
+            {zh ? '近 5 分钟首字节延迟中位数' : 'Median time to first byte · last 5 min'}
+          </div>
+        )}
       </div>
       <section className="route-detail">
         <div className="work-label">
           <h2>{s.displayName}</h2>
-          <button className="secondary-button edit-route" onClick={() => edit(s)}>
-            <Pencil size={14} />
-            {zh ? '编辑' : 'Edit'}
-          </button>
+          <div className="detail-tools">
+            <button className="secondary-button edit-route" onClick={() => edit(s)}>
+              <Pencil size={14} />
+              {zh ? '编辑' : 'Edit'}
+            </button>
+            <div
+              className="more-actions"
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget)) setMore('');
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setMore('');
+                  e.currentTarget.querySelector('button')?.focus();
+                }
+              }}
+            >
+              <button
+                className="icon-button"
+                aria-label={zh ? '更多操作' : 'More actions'}
+                aria-expanded={more === s.slotId}
+                onClick={() => setMore(more === s.slotId ? '' : s.slotId)}
+              >
+                <Ellipsis size={16} />
+              </button>
+              {more === s.slotId && (
+                <button
+                  className="delete-action"
+                  onClick={() => {
+                    setMore('');
+                    ask('remove');
+                  }}
+                >
+                  <Trash2 size={14} />
+                  {isGroup(s) ? t.orchestrator.delete : zh ? '删除槽位' : 'Delete slot'}
+                </button>
+              )}
+            </div>
+          </div>
         </div>
         <div>
-          <small>{zh ? '上游模型' : 'Upstream model'}</small>
+          <small>{isGroup(s) ? t.orchestrator.roles.orchestrator : zh ? '上游模型' : 'Upstream model'}</small>
           <strong>{target?.model || s.slotId}</strong>
         </div>
         <label>
-          {zh ? '主供应商' : 'Primary provider'}
+          <span className="work-label">
+            {zh ? '主供应商' : 'Primary provider'}
+            <small>{zh ? '切换后下次请求生效' : 'Applies to next request'}</small>
+          </span>
           <select
             disabled={saving || !target}
             value={primary?.id ?? ''}
@@ -248,6 +314,24 @@ export function RouteWorkbench({
             )}
           </span>
         </div>
+        {isGroup(s) && (
+          <div className="role-map">
+            {!roles.length && (
+              <small>{zh ? '暂无辅助位，点击编辑添加' : 'Edit to add auxiliary roles'}</small>
+            )}
+            {roles.map((r) => (
+              <div className="work-label" key={r.id}>
+                <small>
+                  {r.label || t.v23.roleKinds[r.kind]}
+                  {r.kind === 'vision' && r.visionMode === 'relay' && (zh ? ' · 接力' : ' · Relay')}
+                </small>
+                <span title={provider(r.target.upstreamId)?.name}>
+                  {r.target.model || provider(r.target.upstreamId)?.name || '—'}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="route-caps">
           {s.supportsImages && (
             <span data-tooltip={t.routing.imagesOn}>
@@ -286,48 +370,53 @@ export function RouteWorkbench({
                   : 'No requests yet'
                 : (zh ? '上次请求' : 'Last request') + ' · HTTP ' + last.statusCode}
           </span>
-          <button
-            className="icon-button danger"
-            aria-label={zh ? '删除槽位' : 'Delete slot'}
-            onClick={() => ask('remove')}
-          >
-            <Trash2 size={15} />
-          </button>
         </div>
-        <button
-          className="secondary-button test-route"
-          disabled={testing || !primary?.enabled}
-          onClick={() => ask('test')}
-        >
-          <Radio size={15} />
-          {zh ? '测试此路由' : 'Test route'}
-        </button>
-        {routes.defaultSlotId !== s.slotId && (
-          <button className="text-button" onClick={() => setDefault(s)}>
-            <Check size={14} />
-            {zh ? '设为默认' : 'Set as default'}
+        <div className="route-actions">
+          {isGroup(s) && (
+            <button className="secondary-button test-group" disabled={testing} onClick={() => ask('group')}>
+              <Zap size={14} />
+              {zh ? '测试协同链路' : 'Test group'}
+            </button>
+          )}
+          <button
+            className="secondary-button test-route"
+            disabled={testing || !primary?.enabled}
+            onClick={() => ask('test')}
+          >
+            <Radio size={15} />
+            {zh ? '测试此路由' : 'Test route'}
           </button>
-        )}
+          {routes.defaultSlotId !== s.slotId && (
+            <button className="text-button" onClick={() => setDefault(s)}>
+              <Check size={14} />
+              {zh ? '设为默认' : 'Set as default'}
+            </button>
+          )}
+        </div>
       </section>
       {question && (
         <Prompt title={s.displayName} close={() => ask(null)}>
           <p>
-            {question === 'test'
+            {question === 'group'
               ? zh
-                ? '将发送实际测试请求，可能产生少量费用。'
-                : 'A live request will be sent and may incur charges.'
-              : zh
-                ? '将从模型列表中移除此路由。'
-                : 'Remove this route from the model list?'}
+                ? '将逐一测试主脑和各辅助模型，可能产生多次调用费用。'
+                : 'Testing every model may incur multiple charges.'
+              : question === 'test'
+                ? zh
+                  ? '将发送实际测试请求，可能产生少量费用。'
+                  : 'A live request will be sent and may incur charges.'
+                : zh
+                  ? '将从模型列表中移除此路由。'
+                  : 'Remove this route from the model list?'}
           </p>
           <button
             className="primary-button"
             onClick={() => {
-              question === 'test' ? run(s) : remove(s);
+              question === 'group' ? probeGroup(s) : question === 'test' ? run(s) : remove(s);
               ask(null);
             }}
           >
-            {question === 'test' ? (zh ? '开始测试' : 'Run test') : zh ? '确认删除' : 'Delete route'}
+            {question !== 'remove' ? (zh ? '开始测试' : 'Run test') : zh ? '确认删除' : 'Delete route'}
           </button>
         </Prompt>
       )}

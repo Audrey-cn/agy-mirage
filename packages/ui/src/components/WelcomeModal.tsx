@@ -3,6 +3,7 @@ import type { Page } from './Workspace';
 import { useI18n } from '../i18n';
 export type OnboardingMode = 'hidden' | 'modal' | 'floating' | 'minimized';
 interface Props {
+  setLang: (lang:'zh'|'en')=>void;
   mode: OnboardingMode;
   onModeChange: (m: OnboardingMode) => void;
   onDismissForever: () => void;
@@ -11,6 +12,7 @@ interface Props {
   progress: { hasUpstreams: boolean; hasSlots: boolean; isBridged: boolean };
 }
 export default function WelcomeModal({
+  setLang,
   mode,
   onModeChange,
   onDismissForever,
@@ -75,6 +77,7 @@ export default function WelcomeModal({
           <Sparkles size={19} />
         </span>
         <div>
+          <button className="text-button" onClick={()=>setLang(lang==='zh'?'en':'zh')}>{lang==='zh'?'English':'简体中文'}</button>
           <button
             className="icon-button"
             aria-label={L('收起', 'Minimize')}

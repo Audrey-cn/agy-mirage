@@ -1,7 +1,8 @@
+import { useSoftwareUpdate } from './useSoftwareUpdate';
 import { NoticeBar } from './components/NoticeBar';
 import { addRestartReason, continuationReason, requestNotice, type RestartReason } from './feedback';
 import { failureHint, nextFailure } from './feedback';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { gatewayLabel, gatewayHost } from './gateway-state';
 import { WifiOff, X } from 'lucide-react';
 import { Workspace, RouteHeader, Prompt, type Page } from './components/Workspace';
@@ -19,8 +20,7 @@ import {
   type Takeover,
 } from './api/client';
 import RoutingMatrix from './components/RoutingMatrix';
-import OrchestratorDeck from './components/OrchestratorDeck';
-import CapabilitiesDeck from './components/CapabilitiesDeck';
+const CapabilitiesDeck = lazy(() => import('./components/CapabilitiesDeck'));
 import UpstreamsVault from './components/UpstreamsVault';
 import LiveInspector from './components/LiveInspector';
 import EcosystemDeck from './components/EcosystemDeck';
@@ -54,7 +54,7 @@ export default function App() {
   );
   const [url, setUrl] = useState(query.get('api') || 'http://127.0.0.1:18765');
   const [token, setToken] = useState(query.get('token') || '');
-  const [backupRequest, openBackups] = useState(0);
+  const [settingsRequest, requestSettings] = useState<'backups' | 'about'>();
   const [page, setPage] = useState<Page>('routing');
   const [routes, setRoutes] = useState<Routes>(initialRoutes);
   const [upstreams, setUpstreams] = useState<Upstream[]>([]);
@@ -75,9 +75,16 @@ export default function App() {
   const [streaming, setStreaming] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [toast, setToast] = useState('');
+  const toastPage = useRef<Page>(page);
   const [offline, setOffline] = useState(false);
   const [failure, setFailure] = useState('');
-  const [availableUpdate, setAvailableUpdate] = useState<{ latest: string; available: boolean; ready?: boolean } | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<{
+    latest: string;
+    available: boolean;
+    ready?: boolean;
+  } | null>(null);
+  const software = useSoftwareUpdate(availableUpdate);
+  const [seenUpdate, setSeenUpdate] = useState('');
   const [skippedUpdate, setSkippedUpdate] = useState<string>('');
   const [requestFailure, setRequestFailure] = useState<RecordEntry | null>(null);
   const [imageRequest, openImage] = useState(0);
@@ -114,12 +121,16 @@ export default function App() {
   const t = getDict(lang);
   const client = useMemo(() => (connection ? new MirageAdminClient(connection) : null), [connection]);
   const tray = query.get('mode') === 'tray' || connection?.mode === 'tray';
-  const notify = useCallback((s: string) => {
-    window.clearTimeout(toastTimer.current);
-    setFailure('');
-    setToast(s);
-    toastTimer.current = window.setTimeout(() => setToast(''), 4000);
-  }, []);
+  const notify = useCallback(
+    (s: string) => {
+      window.clearTimeout(toastTimer.current);
+      setFailure('');
+      toastPage.current = page;
+      setToast(s);
+      toastTimer.current = window.setTimeout(() => setToast(''), 4000);
+    },
+    [page],
+  );
   const warn = useCallback((message: string) => {
     setToast('');
     setFailure(message);
@@ -128,12 +139,18 @@ export default function App() {
   useEffect(() => {
     const desktop = window.mirageDesktop;
     if (!desktop) return;
-    void desktop.getUpdateState?.().then((info) => {
-      if (info) setAvailableUpdate(info);
-    }).catch(() => {});
-    void desktop.getPrefs?.().then((p) => {
-      if (p?.skippedUpdateVersion) setSkippedUpdate(p.skippedUpdateVersion);
-    }).catch(() => {});
+    void desktop
+      .getUpdateState?.()
+      .then((info) => {
+        if (info) setAvailableUpdate(info);
+      })
+      .catch(() => {});
+    void desktop
+      .getPrefs?.()
+      .then((p) => {
+        if (p?.skippedUpdateVersion) setSkippedUpdate(p.skippedUpdateVersion);
+      })
+      .catch(() => {});
     return desktop.onUpdateAvailable?.((info) => setAvailableUpdate(info));
   }, []);
   const markRestartNeeded = useCallback((reason: RestartReason) => {
@@ -179,6 +196,7 @@ export default function App() {
     saveLang(lang);
   }, [lang]);
   const [decision, setDecision] = useState<'apply' | 'restore' | null>(null);
+  const [addingProvider, setAddingProvider] = useState(false);
   const [editor, setEditor] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [manage, setManage] = useState(false);
@@ -232,6 +250,10 @@ export default function App() {
         setPage('inspector');
         setThoughtAlert((prev) => (prev?.id === p.slice(8) ? null : prev));
         setRequestFailure((prev) => (prev?.id === p.slice(8) ? null : prev));
+      }
+      if (p === 'updates') {
+        requestSettings('about');
+        setPage('settings');
       }
       if (p === 'image') {
         openImage((n) => n + 1);
@@ -307,12 +329,19 @@ export default function App() {
         setRequestFailure((prev) => nextFailure(prev, r));
         setRecords((old) => [r, ...old.filter((x) => x.id !== r.id)].slice(0, 100));
         const kind = requestNotice(r);
-        if (r.continuity) setThoughtAlert(prev => prev?.taskId === r.continuity?.id ? null : prev);
-        if (kind === 'thought') setThoughtAlert({
-          taskId: r.continuity?.id,
-          id: r.id, model: r.targetModel || r.slotId,
-          detail: r.continuity?.state ?? r.sanitizations.find(a => a.rule === 'thinking_runaway_rescued' || a.rule === 'continuation_stopped')?.detail ?? '',
-        });
+        if (r.continuity) setThoughtAlert((prev) => (prev?.taskId === r.continuity?.id ? null : prev));
+        if (kind === 'thought')
+          setThoughtAlert({
+            taskId: r.continuity?.id,
+            id: r.id,
+            model: r.targetModel || r.slotId,
+            detail:
+              r.continuity?.state ??
+              r.sanitizations.find(
+                (a) => a.rule === 'thinking_runaway_rescued' || a.rule === 'continuation_stopped',
+              )?.detail ??
+              '',
+          });
         if (kind === 'image') setImageAlert(r.targetModel || r.slotId);
       },
       () => {
@@ -427,18 +456,6 @@ export default function App() {
         fill(t.shell.toast.takeoverFailed, {
           e: e instanceof Error ? e.message : String(e),
         }),
-      );
-    }
-  };
-  const loadPreview = async (source?: string) => {
-    try {
-      if (!client) return;
-      setPreview(await client.preview(source));
-    } catch (e) {
-      warn(
-        e instanceof SyntaxError
-          ? L('文件不是有效的 JSON，请检查后重试', 'Invalid JSON. Check the file and retry.')
-          : String(e),
       );
     }
   };
@@ -635,7 +652,8 @@ export default function App() {
       </button>
     </div>
   ) : (
-    toast && (
+    toast &&
+    toastPage.current === page && (
       <div role="status" className="toast">
         {toast}
       </div>
@@ -665,25 +683,38 @@ export default function App() {
       (!window.mirageDesktop?.platform && /mac/i.test(navigator.platform)));
   const routePage = page === 'routing' || page === 'orchestrator';
   const showGuide = onboardMode === 'modal' && status && !takeover?.configInvalid;
-  const openTray = window.mirageDesktop?.showTray;
   const manualRestart = window.mirageDesktop?.platform !== 'darwin';
   const newItem = () => {
     if (!upstreams.length) {
       setPage('upstreams');
-      notify(L('请先添加供应商', 'Add a provider first'));
+      setAddingProvider(true);
       return;
     }
     setEditor('');
   };
   const hasPendingUpdate = Boolean(
-    availableUpdate?.available && availableUpdate.latest && availableUpdate.latest !== skippedUpdate,
+    availableUpdate?.available &&
+    availableUpdate.latest &&
+    availableUpdate.latest !== skippedUpdate &&
+    software.phase !== 'saved',
   );
+  async function skipUpdate() {
+    if (!availableUpdate?.latest || !window.mirageDesktop?.setPrefs) return;
+    const ver = availableUpdate.latest;
+    try {
+      await window.mirageDesktop.setPrefs({ skippedUpdateVersion: ver });
+      setSkippedUpdate(ver);
+    } catch {
+      warn(L('无法保存更新偏好，请重试。', 'Could not save update preferences. Please retry.'));
+    }
+  }
   return (
     <I18nContext.Provider value={lang}>
       <Workspace
         page={page}
         setPage={(p) => {
           setEditor(null);
+          setToast('');
           setPage(p);
           if (onboardMode === 'modal') setOnboardMode('minimized');
         }}
@@ -693,10 +724,6 @@ export default function App() {
         hasUpdate={hasPendingUpdate}
         diagnose={() => setDiagOpen(true)}
         lang={lang}
-        setLang={setLang}
-        theme={theme}
-        setTheme={setTheme}
-        onTray={openTray}
         feedback={
           !showGuide &&
           !restartPrompt &&
@@ -704,35 +731,6 @@ export default function App() {
           !diagOpen && (
             <NoticeBar>
               {failure && toastEl}
-              {hasPendingUpdate && availableUpdate && page !== 'settings' && (
-                <div key="app-update" className="notice-content" role="status">
-                  <span>
-                    {lang === 'zh'
-                      ? `发现 Mirage 新版本 v${availableUpdate.latest}`
-                      : `Mirage v${availableUpdate.latest} is available`}
-                  </span>
-                  <button
-                    type="button"
-                    className="primary-button"
-                    style={{ padding: '4px 10px', fontSize: 12 }}
-                    onClick={() => setPage('settings')}
-                  >
-                    {lang === 'zh' ? '前往更新' : 'Update'}
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    style={{ padding: '4px 10px', fontSize: 12 }}
-                    onClick={() => {
-                      const ver = availableUpdate.latest;
-                      setSkippedUpdate(ver);
-                      void window.mirageDesktop?.setPrefs?.({ skippedUpdateVersion: ver }).catch(() => {});
-                    }}
-                  >
-                    {lang === 'zh' ? '忽略此版本' : 'Skip'}
-                  </button>
-                </div>
-              )}
               {takeover?.configInvalid && (
                 <div key="config" className="notice-content" role="alert">
                   <span>
@@ -744,7 +742,7 @@ export default function App() {
                     type="button"
                     className="secondary-button"
                     onClick={() => {
-                      openBackups((n) => n + 1);
+                      requestSettings('backups');
                       setPage('settings');
                     }}
                   >
@@ -806,9 +804,10 @@ export default function App() {
                         ? `思考守护介入 · ${thoughtAlert.model}`
                         : `Thought Guard · ${thoughtAlert.model}`}
                     </strong>{' '}
-                    —{' '}
-                    {continuationReason(thoughtAlert.detail, lang)}
-                    {lang === 'zh' ? '，请查看请求记录并核对未完成项。' : '. Check Requests for unfinished work.'}
+                    — {continuationReason(thoughtAlert.detail, lang)}
+                    {lang === 'zh'
+                      ? '，请查看请求记录并核对未完成项。'
+                      : '. Check Requests for unfinished work.'}
                   </span>
                   <button
                     type="button"
@@ -918,6 +917,46 @@ export default function App() {
                     )}
                   </div>
                 )}
+              {hasPendingUpdate &&
+                availableUpdate &&
+                availableUpdate.latest !== seenUpdate &&
+                page !== 'settings' &&
+                !software.busyUpdate && (
+                  <div key="app-update" className="notice-content" role="status">
+                    <span>
+                      {lang === 'zh'
+                        ? `发现 Mirage 新版本 v${availableUpdate.latest}`
+                        : `Mirage v${availableUpdate.latest} is available`}
+                    </span>
+                    <button
+                      type="button"
+                      className="primary-button"
+                      style={{ padding: '4px 10px', fontSize: 12 }}
+                      onClick={() => {
+                        setSeenUpdate(availableUpdate.latest);
+                        requestSettings('about');
+                        setPage('settings');
+                      }}
+                    >
+                      {lang === 'zh' ? '前往更新' : 'Update'}
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      style={{ padding: '4px 10px', fontSize: 12 }}
+                      onClick={() => void skipUpdate()}
+                    >
+                      {lang === 'zh' ? '忽略此版本' : 'Skip'}
+                    </button>
+                    <button
+                      className="icon-button"
+                      aria-label={L('稍后提醒', 'Dismiss for this session')}
+                      onClick={() => setSeenUpdate(availableUpdate.latest)}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
             </NoticeBar>
           )
         }
@@ -927,11 +966,6 @@ export default function App() {
             {!restartPrompt && !decision && !diagOpen && restartDismissed && restartReasons.length > 0 && (
               <button className="pending" onClick={() => setRestartDismissed(false)}>
                 {L('待重启', 'Restart pending')}
-              </button>
-            )}
-            {!routePage && status && !takeover?.configInvalid && (
-              <button className="gateway-shortcut" onClick={() => setPage('routing')}>
-                {gatewayLabel(takeover, lang)}
               </button>
             )}
           </>
@@ -945,6 +979,7 @@ export default function App() {
                 {routePage && (
                   <RouteHeader
                     state={takeover}
+                    hasProviders={upstreams.length > 0}
                     routes={routes}
                     groups={page === 'orchestrator'}
                     busy={switching || saving || offline}
@@ -956,7 +991,7 @@ export default function App() {
                     create={newItem}
                   />
                 )}
-                {page === 'routing' ? (
+                {routePage ? (
                   <RoutingMatrix
                     inspect={inspectRequest}
                     selectedSlot={selectedSlot}
@@ -965,11 +1000,8 @@ export default function App() {
                     choose={selectPrimary}
                     editor={editor}
                     clearEditor={() => setEditor(null)}
-                    editGroup={(s) => {
-                      setEditor(s.slotId);
-                      setPage('orchestrator');
-                    }}
-                    addProvider={() => setPage('upstreams')}
+                    groups={page === 'orchestrator'}
+                    probeSynergy={(id) => client.probeSynergy(id)}
                     routes={routes}
                     upstreams={upstreams}
                     capabilities={capabilities}
@@ -1002,56 +1034,52 @@ export default function App() {
                         n: p.attempts.length,
                       });
                     }}
-                    onNavigate={(p) => setPage(p)}
-                  />
-                ) : page === 'orchestrator' ? (
-                  <OrchestratorDeck
-                    editor={editor}
-                    clearEditor={() => setEditor(null)}
-                    routes={routes}
-                    upstreams={upstreams}
-                    save={saveRoutes}
-                    probeSynergy={(id) => client.probeSynergy(id)}
                   />
                 ) : page === 'capabilities' ? (
-                  <CapabilitiesDeck
-                    onError={warn}
-                    onRetry={() => setFailure('')}
-                    imageRequest={imageRequest}
-                    onImageOpened={() => openImage(0)}
-                    state={sidecars}
-                    routes={routes}
-                    upstreams={upstreams}
-                    capabilities={capabilities}
-                    onSaveSidecars={async (payload) => {
-                      const saved = await client.saveCapabilitySidecars(payload);
-                      setSidecars(saved);
-                      if (saved.effective.image.ready) setImageAlert(null);
-                      notify(
-                        lang === 'zh' ? '扩展能力配置已生效' : 'Capability settings saved & live immediately',
-                      );
-                    }}
-                    onSaveUpstreams={saveUpstreams}
-                    onTestSearch={(q) => client.testWebSearch(q)}
-                    onProbeSlot={async (id) => {
-                      const res = await client.probe(id);
-                      if (res.persistedCapability) {
-                        const cap = res.persistedCapability;
-                        setCapabilities((prev) => [cap, ...prev.filter((x) => x.key !== cap.key)]);
-                      }
-                      return res;
-                    }}
-                    onFetchModels={(p) => client.fetchModels(p)}
-                    onGetMcpStatus={() => client.mcpStatus()}
-                    onInstallMcp={async () => {
-                      const res = await client.installMcp();
-                      markRestartNeeded('mcp');
-                      return res;
-                    }}
-                    onGoUpstreams={() => setPage('upstreams')}
-                  />
+                  <Suspense fallback={<p role="status">{L('正在加载扩展能力…', 'Loading capabilities…')}</p>}>
+                    <CapabilitiesDeck
+                      onError={warn}
+                      onRetry={() => setFailure('')}
+                      imageRequest={imageRequest}
+                      onImageOpened={() => openImage(0)}
+                      state={sidecars}
+                      routes={routes}
+                      upstreams={upstreams}
+                      capabilities={capabilities}
+                      onSaveSidecars={async (payload) => {
+                        const saved = await client.saveCapabilitySidecars(payload);
+                        setSidecars(saved);
+                        if (saved.effective.image.ready) setImageAlert(null);
+                        notify(
+                          lang === 'zh'
+                            ? '扩展能力配置已生效'
+                            : 'Capability settings saved & live immediately',
+                        );
+                      }}
+                      onSaveUpstreams={saveUpstreams}
+                      onTestSearch={(q) => client.testWebSearch(q)}
+                      onProbeSlot={async (id) => {
+                        const res = await client.probe(id);
+                        if (res.persistedCapability) {
+                          const cap = res.persistedCapability;
+                          setCapabilities((prev) => [cap, ...prev.filter((x) => x.key !== cap.key)]);
+                        }
+                        return res;
+                      }}
+                      onFetchModels={(p) => client.fetchModels(p)}
+                      onGetMcpStatus={() => client.mcpStatus()}
+                      onInstallMcp={async () => {
+                        const res = await client.installMcp();
+                        markRestartNeeded('mcp');
+                        return res;
+                      }}
+                      onGoUpstreams={() => setPage('upstreams')}
+                    />
+                  </Suspense>
                 ) : page === 'upstreams' ? (
                   <UpstreamsVault
+                    startAdding={addingProvider}
+                    onAddingStarted={() => setAddingProvider(false)}
                     upstreams={upstreams}
                     save={saveUpstreams}
                     routes={routes}
@@ -1144,7 +1172,7 @@ export default function App() {
                 ) : page === 'settings' ? (
                   <SettingsDeck
                     appearance={
-                      <div className="panel appearance-controls">
+                      <div className="setting-block setting-appearance">
                         <label>
                           {L('界面语言', 'Language')}
                           <select value={lang} onChange={(e) => setLang(e.target.value as Lang)}>
@@ -1161,13 +1189,16 @@ export default function App() {
                         </label>
                       </div>
                     }
-                    backupRequest={backupRequest}
-                    onBackupsOpened={() => openBackups(0)}
+                    request={settingsRequest}
+                    onHandled={() => requestSettings(undefined)}
+                    onUpdateViewed={setSeenUpdate}
+                    software={software}
+                    hasUpdate={hasPendingUpdate}
+                    onSkip={() => void skipUpdate()}
                     status={status}
                     takeover={takeover}
                     preview={preview}
-                    records={records}
-                    onPreviewSource={loadPreview}
+                    onPreviewSource={(source) => client.preview(source)}
                     onRestore={restore}
                     onExportBundle={exportBundle}
                     onImportBundle={importBundle}
@@ -1181,6 +1212,7 @@ export default function App() {
         )}
         {client && status && !takeover?.configInvalid && (
           <WelcomeModal
+            setLang={setLang}
             mode={onboardMode}
             onModeChange={setOnboardMode}
             onDismissForever={dismissGuide}
@@ -1251,7 +1283,7 @@ export default function App() {
                 className="text-button"
                 onClick={() => {
                   setDecision(null);
-                  openBackups((n) => n + 1);
+                  requestSettings('backups');
                   setPage('settings');
                 }}
               >
@@ -1291,6 +1323,7 @@ export default function App() {
       )}
       {diagOpen && client && (
         <DiagnosticsModal
+          records={records}
           onClose={() => setDiagOpen(false)}
           onRun={(deep) => client.runDiagnostics(deep)}
           onAction={handleDiagnosticAction}

@@ -1,3 +1,6 @@
+import OrchestratorDeck,{GroupResults} from './OrchestratorDeck';
+import {isGroup} from '../orchestration';
+import type {SynergyProbeResult} from '../api/client';
 import {RouteWorkbench} from './RouteWorkbench';
 import {useEffect,useState} from 'react';
 import {ArrowDown, ArrowUp, Brain, GripVertical, Image, Layers, Plus, Shield, SlidersHorizontal, Trash2, X, Zap} from 'lucide-react';
@@ -18,22 +21,27 @@ const LABELS={
 // takeover* props are unused here (App.tsx owns that UI now) but stay optional so the current App call still type-checks.
 export interface Props {
  inspect:(r:RecordEntry)=>void;selectedSlot:string;selectSlot:(id:string)=>void;
- records:RecordEntry[];choose:(s:Slot,id:string)=>Promise<void>;editor:string|null;clearEditor:()=>void;editGroup:(s:Slot)=>void;addProvider:()=>void;
+ records:RecordEntry[];choose:(s:Slot,id:string)=>Promise<void>;editor:string|null;clearEditor:()=>void;groups:boolean;probeSynergy:(id:string)=>Promise<SynergyProbeResult>;
  routes:Routes;upstreams:Upstream[];save:(r:Routes)=>Promise<boolean>;
  capabilities?:ModelCapabilityRecord[];
  onSaveCapabilityOverride?:(payload:{upstreamId:string;model:string;supportsImages?:boolean;supportsThinking?:boolean})=>Promise<void>;
  probe?:(id:string)=>Promise<string>;
  onProbe?:(slotId:string,live:boolean)=>Promise<ProbeResult>;
- onNavigate?:(page:'capabilities'|'orchestrator')=>void;
  takeover?:Takeover|null;takeoverPreview?:{before:unknown;after:unknown}|null;
  onApplyTakeover?:()=>void;onRestoreTakeover?:(source:string)=>void;onLoadTakeoverPreview?:()=>void;
 }
-export default function RoutingMatrix({inspect,selectedSlot,selectSlot,records,choose,editor,clearEditor,editGroup,addProvider,routes,upstreams,capabilities=[],onSaveCapabilityOverride,save,probe,onProbe,onNavigate}:Props) {
+export default function RoutingMatrix({inspect,selectedSlot,selectSlot,records,choose,editor,clearEditor,groups,probeSynergy,routes,upstreams,capabilities=[],onSaveCapabilityOverride,save,probe,onProbe}:Props) {
  const {t,lang}=useI18n();
  const L=LABELS[lang];
  const [committing,setCommitting]=useState(false);
  const [draft,setDraft]=useState<Slot|null>(null);
- const [draftKind,setDraftKind]=useState<'single'|'orchestrator'>('single');
+ const [groupDraft,setGroupDraft]=useState<Slot|null|undefined>();
+ const [groupTest,setGroupTest]=useState<{slot:Slot;result?:SynergyProbeResult;error?:string}|null>(null);
+ const runGroup=async(slot:Slot)=>{
+   const pending={slot};setGroupTest(pending);
+   try{const result=await probeSynergy(slot.slotId);setGroupTest(prev=>prev===pending?{slot,result}:prev)}
+   catch(error){setGroupTest(prev=>prev===pending?{slot,error:String(error)}:prev)}
+ };
  const [origin,setOrigin]=useState('');
  const [originModel,setOriginModel]=useState('');
  const [tab,setTab]=useState<'basic'|'caps'>('basic');
@@ -41,10 +49,10 @@ export default function RoutingMatrix({inspect,selectedSlot,selectSlot,records,c
  const [capsTouched,setCapsTouched]=useState(false);
  const [test,setTest]=useState<{slotId:string;loading?:boolean;result?:ProbeResult;error?:string}|null>(null);
  const findCap=(upstreamId:string,modelId:string)=>{const clean=modelId.replace(/\[\d+[kKmM]\]$/,'').trim();return capabilities.find(c=>c.upstreamId===upstreamId&&c.model===clean)};
- const open=(s?:Slot)=>{setOrigin(s?.slotId||'');setOriginModel(s?.targets[0]?.model||'');setManual(false);setCapsTouched(false);setDraftKind('single');setDraft(s?{...s}:{slotId:'',displayName:'',maxTokens:65536,maxOutputTokens:8192,supportsImages:false,targets:[]});setTab('basic')};
+ const open=(s?:Slot)=>{setOrigin(s?.slotId||'');setOriginModel(s?.targets[0]?.model||'');setManual(false);setCapsTouched(false);setDraft(s?{...s}:{slotId:'',displayName:'',maxTokens:65536,maxOutputTokens:8192,supportsImages:false,targets:[]});setTab('basic')};
  const reorderSlots=(fromId:string,toId:string)=>{if(!fromId||!toId||fromId===toId)return;const list=[...routes.slots];const fromIdx=list.findIndex(x=>x.slotId===fromId);const toIdx=list.findIndex(x=>x.slotId===toId);if(fromIdx<0||toIdx<0)return;const [moved]=list.splice(fromIdx,1);list.splice(toIdx,0,moved!);void save({...routes,slots:list})};
  const uniqueId=(model:string)=>{const base=model.trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||`model-${Date.now()}`;const taken=new Set(routes.slots.filter(s=>s.slotId!==origin).map(s=>s.slotId));let id=base,n=2;while(taken.has(id))id=`${base}-${n++}`;return id};
- const commit=async(s:Slot)=>{const model=s.targets[0]?.model||'';const upstreamId=s.targets[0]?.upstreamId||'';const slotId=origin&&originModel===model?origin:uniqueId(model);const slot={...s,slotId};if(!await save({...routes,defaultSlotId:routes.defaultSlotId===origin?slotId:(routes.defaultSlotId||slotId),slots:origin?routes.slots.map(x=>x.slotId===origin?slot:x):[...routes.slots,slot]}))return false;if(capsTouched&&upstreamId&&model&&onSaveCapabilityOverride){await onSaveCapabilityOverride({upstreamId,model,supportsImages:s.supportsImages,supportsThinking:Boolean(s.supportsThinking)})}return true};
+ const commit=async(s:Slot)=>{const model=s.targets[0]?.model||'';const upstreamId=s.targets[0]?.upstreamId||'';const slotId=origin&&originModel===model?origin:uniqueId(model);const slot={...s,slotId};if(!await save({...routes,defaultSlotId:routes.defaultSlotId===origin?slotId:(routes.defaultSlotId||slotId),slots:origin?routes.slots.map(x=>x.slotId===origin?slot:x):[...routes.slots,slot]}))return false;selectSlot(slotId);if(capsTouched&&upstreamId&&model&&onSaveCapabilityOverride){await onSaveCapabilityOverride({upstreamId,model,supportsImages:s.supportsImages,supportsThinking:Boolean(s.supportsThinking)})}return true};
  const remove=(s:Slot)=>{const slots=routes.slots.filter(x=>x.slotId!==s.slotId);void save({...routes,slots,defaultSlotId:routes.defaultSlotId===s.slotId?(slots[0]?.slotId||''):routes.defaultSlotId});setDraft(null)};
  const runTest=async(s:Slot)=>{setTest({slotId:s.slotId,loading:true});try{setTest({slotId:s.slotId,result:onProbe?await onProbe(s.slotId,true):{ok:true,totalMs:0,attempts:[],replyPreview:probe?await probe(s.slotId):''}})}catch(e){setTest({slotId:s.slotId,error:String(e)})}};
  const setPrimary=(s:Slot,upstreamId:string)=>{if(!upstreamId)return s;const existing=s.targets.find(x=>x.upstreamId===upstreamId);const inferred=existing?.model||inferDefaultModelForUpstream(upstreamId,upstreams,routes,'general',capabilities);const target={upstreamId,model:inferred};const rest=s.targets.filter(x=>x.upstreamId!==upstreamId);if(!inferred)return {...s,targets:[target,...rest]};const d=lookupModelDefaults(inferred);const cap=findCap(upstreamId,inferred);const autoTiers=resolveAutoThinkingTiers(inferred,cap);return {...s,displayName:s.displayName||inferred,maxTokens:d.maxTokens,maxOutputTokens:d.maxOutputTokens,supportsImages:cap?cap.supportsImages:d.supportsImages,supportsThinking:autoTiers.supportsThinking,effortVariants:autoTiers.efforts.map(effort=>({effort})),targets:[target,...rest]}};
@@ -55,36 +63,19 @@ export default function RoutingMatrix({inspect,selectedSlot,selectSlot,records,c
  const knownModels=(upstreamId:string)=>{const u=upstreams.find(x=>x.id===upstreamId);const preset=PROVIDER_PRESETS.find(p=>p.baseUrl&&u?.baseUrl.startsWith(p.baseUrl));return [...new Set([...(u?.enabledModels||[]),u?.defaultModel,...routes.slots.flatMap(s=>s.targets.filter(x=>x.upstreamId===upstreamId).map(x=>x.model)),...(preset?.suggestedModels||[])].filter((m):m is string=>!!m))]};
  // Unified ordered list matching Antigravity Desktop 1:1 (includes both single-model slots & orchestrator groups).
 
- const isOrchestrator=(s:Slot)=>s.kind==='orchestrator'||Boolean(s.synergy?.enabled);
  const model=draft?.targets[0]?.model||'';
  const known=knownModels(draft?.targets[0]?.upstreamId||'');
  const isManual=manual||!known.includes(model);
  const matched=lookupModelDefaults(model).matched;
  const r=test?.result;
- useEffect(()=>{if(editor===''){open();clearEditor()}},[editor]);
- return <div><RouteWorkbench inspect={inspect} selectedSlot={selectedSlot} selectSlot={selectSlot} routes={routes} records={records} upstreams={upstreams} choose={choose} edit={s=>isOrchestrator(s)?editGroup(s):open(s)} run={runTest} remove={remove} testing={!!test?.loading} reorder={reorderSlots} setDefault={s=>void save({...routes,defaultSlotId:s.slotId})} create={()=>open()} addProvider={addProvider}/>
-   {draft&&<div className="modal-backdrop" onClick={()=>setDraft(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
+ useEffect(()=>{if(editor===''){if(groups)setGroupDraft(null);else open();clearEditor()}},[editor,groups]);
+ return <div><RouteWorkbench inspect={inspect} selectedSlot={selectedSlot} selectSlot={selectSlot} routes={routes} records={records} upstreams={upstreams} choose={choose} groups={groups} probeGroup={runGroup} edit={s=>isGroup(s)?setGroupDraft(s):open(s)} run={runTest} remove={remove} testing={!!test?.loading} reorder={reorderSlots} setDefault={s=>void save({...routes,defaultSlotId:s.slotId})}/>
+   {groupDraft!==undefined&&<OrchestratorDeck initial={groupDraft} routes={routes} upstreams={upstreams} save={save} selected={selectSlot}
+     switchToSingle={draft?()=>setGroupDraft(undefined):undefined} close={()=>{setGroupDraft(undefined);setDraft(null)}}/>}
+   {groupTest&&<GroupResults {...groupTest} close={()=>setGroupTest(null)}/>}
+   {draft&&groupDraft===undefined&&<div className="modal-backdrop" onClick={()=>setDraft(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
    <div className="modal-header"><h3>{draft.displayName||t.routing.newSlot}</h3><button className="icon-button" title={t.modal.close} aria-label={t.modal.close} onClick={()=>setDraft(null)}><X size={16}/></button></div>
-   {!origin&&onNavigate&&<div style={{padding:'10px 16px 0',display:'flex',alignItems:'center',justifyContent:'space-between',gap:10}}>
-    <span style={{fontSize:12,color:'var(--muted)'}}>{lang==='zh'?'槽位类型':'Slot Type'}</span>
-    <div className="segmented" role="group">
-     <button type="button" className={draftKind==='single'?'on':''} onClick={()=>setDraftKind('single')}>{lang==='zh'?'单个模型':'Single Model'}</button>
-     <button type="button" className={draftKind==='orchestrator'?'on':''} onClick={()=>setDraftKind('orchestrator')}>{lang==='zh'?'协同编排组':'Orchestrator Group'}</button>
-    </div>
-   </div>}
-   {draftKind==='orchestrator'&&!origin&&onNavigate?<div className="modal-body" style={{display:'grid',gap:12,padding:'18px 16px'}}>
-    <div className="sub-card" style={{display:'grid',gap:8,padding:14}}>
-     <div style={{display:'flex',alignItems:'center',gap:8}}>
-      <Layers size={16} style={{color:'var(--accent)'}}/>
-      <strong style={{fontSize:13}}>{lang==='zh'?'创建多脑协同编排组':'Create Multi-Brain Orchestrator Group'}</strong>
-     </div>
-     <p style={{margin:0,fontSize:12,lineHeight:1.6}}>{lang==='zh'?'把纯文本主力大脑（如 DeepSeek）与视觉识图、前端/代码执行等辅助模型融合成一个独立槽位；创建后将自动出现在「模型槽位」列表中，支持与其他槽位自由拖拽排序。':'Fuse a primary reasoning brain with vision/execution helpers into a single slot. Once created, it appears right here in Model Slots and can be reordered freely.'}</p>
-    </div>
-    <div className="modal-footer" style={{padding:0,border:0}}>
-     <button className="secondary-button" onClick={()=>setDraft(null)}>{t.modal.cancel}</button>
-     <button className="primary-button" onClick={()=>{setDraft(null);onNavigate('orchestrator')}}>{lang==='zh'?'前往协同编排组配置 →':'Configure Orchestrator Group →'}</button>
-    </div>
-   </div>:<>
+   {!origin&&<div className="segmented type-picker"><button className="on" aria-pressed="true">{lang==='zh'?'单个模型':'Single model'}</button><button onClick={()=>setGroupDraft(null)}>{lang==='zh'?'协同编排组':'Orchestrator group'}</button></div>}
    <div className="modal-tabs" role="tablist"><button role="tab" aria-selected={tab==='basic'} className={tab==='basic'?'on':''} onClick={()=>setTab('basic')}>{L.basic}</button><button role="tab" aria-selected={tab==='caps'} className={tab==='caps'?'on':''} onClick={()=>setTab('caps')}>{t.v23.capsTitle}</button></div>
    <div className="modal-body">{tab==='basic'?<div className="form-grid">
      <label>{L.provider}<select value={draft.targets[0]?.upstreamId||''} onChange={e=>setDraft(setPrimary(draft,e.target.value))}>{upstreamOptions(draft.targets[0]?.upstreamId||'')}</select></label>
@@ -109,7 +100,6 @@ export default function RoutingMatrix({inspect,selectedSlot,selectSlot,records,c
     <div><h4>{t.routing.failoverTitle}</h4><div className="target-list">{draft.targets.length<2&&<div className="empty compact">{t.routing.noTargets}</div>}{draft.targets.slice(1).map((x,i)=>{const at=i+1;return <div className="target" key={at}><span className="target-number">{at}</span><select aria-label={t.routing.targetUpstream} value={x.upstreamId} onChange={e=>{const nextUid=e.target.value;const nextModel=inferDefaultModelForUpstream(nextUid,upstreams,routes,'general',capabilities);setDraft({...draft,targets:draft.targets.map((y,j)=>j===at?{...y,upstreamId:nextUid,model:nextModel}:y)})}}>{upstreamOptions(x.upstreamId)}</select><ModelSelect ariaLabel={t.routing.targetModel} upstreamId={x.upstreamId} upstreams={upstreams} routes={routes} value={x.model} onChange={m=>setDraft({...draft,targets:draft.targets.map((y,j)=>j===at?{...y,model:m}:y)})} placeholder={t.routing.modelPlaceholder} zh={lang==='zh'}/><button className="bare" aria-label={t.routing.moveUp} disabled={at===1} onClick={()=>setDraft(move(draft,at,-1))}><ArrowUp size={14}/></button><button className="bare" aria-label={t.routing.moveDown} disabled={at===draft.targets.length-1} onClick={()=>setDraft(move(draft,at,1))}><ArrowDown size={14}/></button><button className="bare" aria-label={t.routing.removeTarget} onClick={()=>setDraft({...draft,targets:draft.targets.filter((_,j)=>j!==at)})}><Trash2 size={14}/></button></div>})}</div><button className="text-button" disabled={!upstreams.length} onClick={()=>{const uid=upstreams[0]?.id||'';const defM=inferDefaultModelForUpstream(uid,upstreams,routes,'general',capabilities);setDraft({...draft,targets:[...draft.targets,{upstreamId:uid,model:defM}]})}}>{t.routing.addTarget}</button></div>
    </>}</div>
    <div className="modal-footer"><button className="secondary-button" onClick={()=>setDraft(null)}>{t.modal.cancel}</button><button className="primary-button" disabled={committing||!model||!draft.targets[0]?.upstreamId} onClick={async()=>{if(committing)return;setCommitting(true);try{if(await commit(draft))setDraft(null)}finally{setCommitting(false)}}}>{t.modal.save}</button></div>
-   </>}
   </div></div>}
 
   {test&&<div className="modal-backdrop" onClick={()=>setTest(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>

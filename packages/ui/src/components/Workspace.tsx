@@ -1,19 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import {
-  Activity,
-  Blocks,
-  Cable,
-  ChevronRight,
-  Languages,
-  Moon,
-  Plus,
-  Server,
-  Settings2,
-  Stethoscope,
-  Sun,
-  Waypoints,
-  X,
-} from 'lucide-react';
+import { Activity, Blocks, Cable, Plus, Server, Settings2, Stethoscope, Waypoints, X } from 'lucide-react';
 import { MirageLogo } from './MirageLogo';
 import { gatewayHost, gatewayLabel } from '../gateway-state';
 import { useI18n, type Lang } from '../i18n';
@@ -33,36 +19,27 @@ export function Workspace({
   setPage,
   port,
   lang,
-  setLang,
-  theme,
-  setTheme,
   issue,
   diagnose,
   children,
   mac,
   notice,
   feedback,
-  onTray,
   hasUpdate,
 }: {
   page: Page;
   setPage: (p: Page) => void;
   port?: number;
   lang: Lang;
-  setLang: (l: Lang) => void;
-  theme: string;
-  setTheme: (s: string) => void;
   issue: boolean;
   diagnose: () => void;
   children: ReactNode;
   mac: boolean;
   notice: ReactNode;
   feedback?: ReactNode;
-  onTray?: () => void;
   hasUpdate?: boolean;
 }) {
   const zh = lang === 'zh',
-    dark = theme === 'dark',
     current = page === 'orchestrator' ? 'routing' : page;
   const item = navigation.find((x) => x[0] === current)!;
   const main = useRef<HTMLElement>(null);
@@ -120,9 +97,7 @@ export function Workspace({
       </aside>
       <div className="workspace-body">
         <header className="deskbar drag-region">
-          <span>Mirage</span>
-          <ChevronRight size={14} />
-          <strong>{zh ? item[2] : item[3]}</strong>
+          <h1>{zh ? item[2] : item[3]}</h1>
           {notice}
           {port && (
             <button className="diag-trigger" onClick={diagnose}>
@@ -131,27 +106,6 @@ export function Workspace({
               {issue && <i className="signal caution" />}
             </button>
           )}
-          {onTray && (
-            <button className="tray-trigger" onClick={onTray}>
-              {zh ? '托盘' : 'Tray'}
-            </button>
-          )}
-          <div className="bar-line" />
-          <button
-            className="language"
-            aria-label={zh ? 'Switch to English' : '切换到中文'}
-            onClick={() => setLang(zh ? 'en' : 'zh')}
-          >
-            <Languages size={16} />
-            {zh ? 'EN' : '中文'}
-          </button>
-          <button
-            className="appearance"
-            aria-label={dark ? (zh ? '切换浅色' : 'Light mode') : zh ? '切换深色' : 'Dark mode'}
-            onClick={() => setTheme(dark ? 'light' : 'dark')}
-          >
-            {dark ? <Sun size={17} /> : <Moon size={17} />}
-          </button>
         </header>
         <div className="workspace-feedback">{feedback}</div>
         <main ref={main}>
@@ -196,6 +150,7 @@ export function RouteHeader({
   toggle,
   routes,
   groups,
+  hasProviders = true,
   change,
   create,
 }: {
@@ -204,6 +159,7 @@ export function RouteHeader({
   toggle: () => void;
   routes: Routes;
   groups: boolean;
+  hasProviders?: boolean;
   change: (v: boolean) => void;
   create: () => void;
 }) {
@@ -213,32 +169,37 @@ export function RouteHeader({
   const count = routes.slots.filter((s) => s.kind === 'orchestrator' || s.synergy?.enabled).length;
   return (
     <>
-      <div className="routing-heading">
-        <h1>{zh ? '模型路由' : 'Model routing'}</h1>
-        <button className="primary-button new-route" onClick={create}>
-          <Plus size={16} />
-          {groups ? (zh ? '新建编排' : 'New group') : zh ? '新建路由' : 'New route'}
-        </button>
-      </div>
       <div className="gateway-panel">
         <Wave />
         <div className="gateway-info">
-          <div
+          <h2
             className={
-              'gateway-state' + (state?.configInvalid || state?.status === 'external_drift' ? ' warning' : '')
+              'gateway-title' + (state?.configInvalid || state?.status === 'external_drift' ? ' warning' : '')
             }
           >
-            <i className="signal" />
-            Antigravity · {zh ? '当前配置' : 'Configuration'}
-          </div>
-          <h2 className="gateway-title">{gatewayLabel(state, lang)}</h2>
+            {gatewayLabel(state, lang)}
+          </h2>
           <small>
-            {[
-              gatewayHost(state),
-              zh ? routes.slots.length + ' 个模型槽位' : routes.slots.length + ' model slots',
-            ]
-              .filter(Boolean)
-              .join(' · ')}
+            {gatewayHost(state) ||
+              (state?.configInvalid
+                ? zh
+                  ? '请检查配置或恢复备份'
+                  : 'Check the configuration or restore a backup'
+                : !routes.slots.length
+                  ? zh
+                    ? '请先创建模型槽位'
+                    : 'Create a model slot first'
+                  : !state
+                    ? zh
+                      ? '正在读取 Antigravity 配置'
+                      : 'Reading Antigravity configuration'
+                    : bridged
+                      ? zh
+                        ? 'Antigravity 通过本机网关连接'
+                        : 'Antigravity uses the local gateway'
+                      : zh
+                        ? 'Antigravity 暂未使用 Mirage 路由'
+                        : 'Antigravity is not using Mirage routes')}
           </small>
         </div>
         <button
@@ -249,12 +210,28 @@ export function RouteHeader({
           {bridged ? (zh ? '恢复配置…' : 'Restore…') : zh ? '开启接管…' : 'Enable bridge…'}
         </button>
       </div>
-      <div className="route-tabs" role="group" aria-label={zh ? '路由视图' : 'Route views'}>
-        <button aria-pressed={!groups} onClick={() => change(false)}>
-          {zh ? '模型槽位' : 'Model slots'} <span>{routes.slots.length}</span>
-        </button>
-        <button aria-pressed={groups} onClick={() => change(true)}>
-          {zh ? '协同编排' : 'Orchestration'} <span>{count}</span>
+      <div className="route-toolbar">
+        <div className="route-tabs" role="group" aria-label={zh ? '路由视图' : 'Route views'}>
+          <button aria-pressed={!groups} onClick={() => change(false)}>
+            {zh ? '模型槽位' : 'Model slots'} <span>{routes.slots.length}</span>
+          </button>
+          <button aria-pressed={groups} onClick={() => change(true)}>
+            {zh ? '协同编排' : 'Orchestration'} <span>{count}</span>
+          </button>
+        </div>
+        <button className="primary-button new-route" onClick={create}>
+          <Plus size={16} />
+          {!hasProviders
+            ? zh
+              ? '添加供应商'
+              : 'Add provider'
+            : groups
+              ? zh
+                ? '新建编排'
+                : 'New group'
+              : zh
+                ? '新建路由'
+                : 'New route'}
         </button>
       </div>
     </>

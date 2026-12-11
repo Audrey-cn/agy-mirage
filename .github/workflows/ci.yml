@@ -21,8 +21,6 @@ jobs:
           node-version: 22
           cache: npm
       - name: Install dependencies
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         run: npm ci
       - name: Typecheck
         run: npm run typecheck
@@ -30,3 +28,11 @@ jobs:
         run: npm run build
       - name: Run unit test suite
         run: npm test
+      - name: Launch Electron and verify update navigation
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            xvfb-run -a node scripts/smoke-desktop.cjs
+          else
+            node scripts/smoke-desktop.cjs
+          fi

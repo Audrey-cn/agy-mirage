@@ -349,10 +349,9 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
 
   return (
     <div style={{ display: 'grid', gap: 10 }}>
-      <h1>{zh ? '扩展能力' : 'Capabilities'}</h1>
       <p className="muted" style={{ margin: '0 0 4px' }}>
         {zh
-          ? '帮 DeepSeek / MiMo / Claude 等第三方主力模型补齐 Antigravity 原生工具能力。默认全自动生效，点击任意条目展开精细配置。'
+          ? '展开查看各项能力的配置、运行状态与测试选项。'
           : 'Automatically back-fill native Antigravity tool capabilities for any third-party model. Click any row to customize.'}
       </p>
 
@@ -361,7 +360,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
         <div className="cap-accordion-head" onClick={() => toggle('search')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('search'); }}>
           <div className="cap-icon-box"><IconWebSearch size={17} /></div>
           <div className="cap-head-text">
-            <strong>{zh ? '联网搜索（Web Search / googleSearch）' : 'Web Search (googleSearch)'}</strong>
+            <strong>{zh ? '联网搜索' : 'Web Search (googleSearch)'}</strong>
             <small>{zh ? '修复非 Gemini 模型调用 search_web 失效，自动合成引用卡片' : 'Fixes search_web on non-Gemini models with synthesized citations'}</small>
           </div>
           <span className={'mini-tag ' + (eff?.search.activeTier === 'off' ? 'amber' : eff?.search.activeTier === 'bing-rss' ? 'amber' : 'green')}>
@@ -448,7 +447,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
         <div id="image-tools" className="cap-accordion-head" onClick={() => toggle('image')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('image'); }}>
           <div className="cap-icon-box"><IconImageGen size={17} /></div>
           <div className="cap-head-text">
-            <strong>{zh ? '图片生成（Image Generation / generate_image）' : 'Image Generation (generate_image)'}</strong>
+            <strong>{zh ? '图片生成' : 'Image Generation (generate_image)'}</strong>
             <small>{zh ? '自动分流生图请求；无生图渠道时安全软降级，防止纯文本模型报错' : 'Routes image requests or gracefully soft-degrades when unconfigured'}</small>
           </div>
           <span className={'mini-tag ' + (eff?.image.ready ? 'green' : 'amber')}>
@@ -575,7 +574,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
         <div className="cap-accordion-head" onClick={() => toggle('guard')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('guard'); }}>
           <div className="cap-icon-box"><IconThoughtGuard size={17} /></div>
           <div className="cap-head-text">
-            <strong>{zh ? '思考防空转 & 断流守护（Thought Guard & Watchdog）' : 'Thought Guard & Stream Watchdog'}</strong>
+            <strong>{zh ? '思考防空转与断流守护' : 'Thought Guard & Stream Watchdog'}</strong>
             <small>{zh ? '处理重复推理、长时间没有正文和流式断连' : 'Intercepts runaway thinking & stalled streams automatically'}</small>
           </div>
           <span className="mini-tag green">{zh ? `已守护 ${enabledUpstreams.length} 个供应商` : `Guarding ${enabledUpstreams.length}`}</span>
@@ -769,7 +768,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
         <div className="cap-accordion-head" onClick={() => toggle('network')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('network'); }}>
           <div className="cap-icon-box"><IconNetworkRoute size={17} /></div>
           <div className="cap-head-text">
-            <strong>{zh ? '出站网络与代理分流（直连 / 系统代理）' : 'Outbound Network & Proxy Routing'}</strong>
+            <strong>{zh ? '出站网络与代理分流' : 'Outbound Network & Proxy Routing'}</strong>
             <small>{zh ? '国内厂商强制直连防代理拖慢/拦截，海外厂商走本机系统代理（无需开 TUN）' : 'Force Direct for domestic providers or System Proxy for overseas endpoints without TUN'}</small>
           </div>
           <span className="mini-tag green">
@@ -945,7 +944,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
         <div className="cap-accordion-head" onClick={() => toggle('fast')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('fast'); }}>
           <div className="cap-icon-box"><Zap size={16} /></div>
           <div className="cap-head-text">
-            <strong>{zh ? '子代理与后台大脑分流（Subagent & Fast Tier）' : 'Subagent & Fast-Tier Brain Routing'}</strong>
+            <strong>{zh ? '子代理与后台模型分流' : 'Subagent & Fast-Tier Brain Routing'}</strong>
             <small>{zh ? '保留原生 Harness，按需为 browser（视觉）/ research（长上下文）/ 后台轻量任务分配专属大脑' : 'Preserves native harness while routing browser, research, and background turns to dedicated brains'}</small>
           </div>
           <span className={'mini-tag ' + (activeSubCount > 0 ? 'green' : '')}>
@@ -1132,7 +1131,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
         <div className="cap-accordion-head" onClick={() => toggle('attachments')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('attachments'); }}>
           <div className="cap-icon-box"><IconAttachments size={17} /></div>
           <div className="cap-head-text">
-            <strong>{zh ? '多模态附件兼容 & 模型能力实测档案' : 'Attachments & Model Capability Profiles'}</strong>
+            <strong>{zh ? '多模态附件与模型能力档案' : 'Attachments & Model Capability Profiles'}</strong>
             <small>{zh ? 'PDF 原生块映射、非图片防 400 降级，以及各模型实测能力持久化记录' : 'PDF native blocks, non-image safety & persisted probe profiles'}</small>
           </div>
           <span className="mini-tag green">

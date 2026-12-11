@@ -70,7 +70,7 @@ export default function LiveInspector({inspectId,onInspected,records,clear,strea
  const clearLogs=async()=>{if(!clearErrorLogs||!window.confirm(L('确定永久清空异常日志？','Permanently clear the error log?')))return;try{await clearErrorLogs();setErrorHistory([]);setClearFailed(false)}catch{setClearFailed(true)}};
  const filtered=status==='persisted-errors'?errorHistory.filter(x=>!model||x.targetModel===model):records.filter(x=>(!model||x.targetModel===model)&&(status==='error'?x.statusCode>=400:status==='fixed'?x.sanitizations.length>0:true));
  const copyDiagnostic=(rec:RecordEntry|RedactedErrorLogEntry)=>{const bundle={mirageDiagnosticVersion:1,exportedAt:new Date().toISOString(),redacted:true,request:{id:rec.id,timestamp:rec.timestamp,slotId:rec.slotId,upstreamName:rec.upstreamName,protocol:rec.protocol,targetModel:rec.targetModel,isStream:rec.isStream,statusCode:rec.statusCode,ttfbMs:rec.ttfbMs?Math.round(rec.ttfbMs):undefined,totalMs:Math.round(rec.totalMs),hasImages:rec.hasImages,imageCount:rec.imageCount,toolCount:rec.toolCount,usage:'usage' in rec?rec.usage:undefined,errorMessage:rec.errorMessage,failoverAttempts:rec.failoverAttempts,sanitizations:rec.sanitizations,inboundSummary:'inboundSummary' in rec?rec.inboundSummary:undefined}};void navigator.clipboard?.writeText(JSON.stringify(bundle,null,2));setCopiedDiag(true);setTimeout(()=>setCopiedDiag(false),1800)};
- return <div>{clearFailed&&<p role="alert" className="error">{L('清空失败，请重试。','Could not clear the log. Please retry.')}</p>}{id&&!r&&<p role="status">{L('该请求已离开实时列表，可在错误日志中查找。','Request no longer in the live feed. Check the error log.')}</p>}<h1 style={{marginBottom:16}}>{t.shell.nav.inspector}</h1><div className="view-heading"><div className="actions" style={{width:'100%',justifyContent:'space-between',flexWrap:'wrap',gap:'8px 12px'}}>
+ return <div>{clearFailed&&<p role="alert" className="error">{L('清空失败，请重试。','Could not clear the log. Please retry.')}</p>}{id&&!r&&<p role="status">{L('该请求已离开实时列表，可在错误日志中查找。','Request no longer in the live feed. Check the error log.')}</p>}<div className="view-heading"><div className="actions" style={{width:'100%',justifyContent:'space-between',flexWrap:'wrap',gap:'8px 12px'}}>
    <div className="actions"><span className="live-label"><i className={streaming?'':'off'}/> {streaming?t.inspector.live:t.inspector.reconnecting}</span>
     <div className="segmented" role="group" aria-label={L('统计周期','Period')}>{PERIODS.map(([p,label])=><button key={p} type="button" className={period===p?'on':''} aria-pressed={period===p} onClick={()=>setPeriod(p)}>{label}</button>)}</div>
    </div>
@@ -92,7 +92,7 @@ export default function LiveInspector({inspectId,onInspected,records,clear,strea
    <div className="stat-card"><small>{L('平均响应耗时','Avg Latency')}</small><strong>{k.latency||t.inspector.none}</strong><small>{t.inspector.ms}</small></div>
    <div className="stat-card"><small>{L('累计静默修复','Silent Guards')}</small><strong style={{color:'#12a77a',fontWeight:700}}>{k.fixes}</strong><small>{L('已为你自动规避潜在报错','Potential errors prevented')}</small></div>
   </div>
-  {(dist.length>0||recent.length>0)&&<div className="monitor-charts" style={{marginBottom:14}}>
+  {(dist.length>0||recent.length>0)&&<details className="disclosure request-trends" open={k.n>=5}><summary>{L('模型用量与近期耗时','Model usage & recent latency')}</summary><div className="monitor-charts">
    <div className="panel"><small className="muted">{L('各模型消耗分布','Usage by Model')}</small><div style={{display:'grid',gap:8,marginTop:10}}>
     {dist.map(([name,m])=><div key={name} style={{display:'grid',gridTemplateColumns:'minmax(0,1fr) auto',gap:'3px 10px',fontSize:11}}>
      <span style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{name}</span>
@@ -101,7 +101,7 @@ export default function LiveInspector({inspectId,onInspected,records,clear,strea
     </div>)}
    </div></div>
    <div className="panel"><small className="muted">{L('近期请求耗时','Recent Latency')}</small><div style={{overflowX:'auto',marginTop:10}}><svg width={recent.length*18} height={72} viewBox={`0 0 ${recent.length*18} 100`} preserveAspectRatio="none" role="img" aria-label={L('近期请求耗时','Recent Latency')} style={{display:'block'}}>{recent.map((x,i)=>{const h=Math.max(4,x.totalMs/peak*100);return <rect key={x.id} x={i*18} y={100-h} width={14} height={h} rx={2} fill={x.statusCode<400?'#12a77a':'#e55e59'}><title>{x.slotId} · {x.targetModel} · {Math.round(x.totalMs)} {t.inspector.ms}</title></rect>})}</svg></div></div>
-  </div>}
+  </div></details>}
   <div className="feed-list">{filtered.map(x=>{const isOpen=open.has(x.id);const total=x.sanitizations.reduce((a,s)=>a+(s.count||1),0);return <div key={x.id} className="feed-row" style={{padding:0,gap:0}}>
    <button type="button" aria-expanded={isOpen} onClick={()=>toggle(x.id)} style={{display:'flex',alignItems:'center',gap:10,width:'100%',minWidth:0,padding:'10px 12px',border:0,background:'transparent',color:'inherit',textAlign:'left'}}>
     <i className="dot" style={{flex:'none',...(x.statusCode<400?{}:{background:'#e55e59',boxShadow:'none'})}}/>
