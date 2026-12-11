@@ -20,6 +20,8 @@ export interface DesktopPrefs {
   autoLaunch: boolean;
   autoTakeoverOnLaunch: boolean;
   systemNotifications: boolean;
+  autoCheckUpdates: boolean;
+  skippedUpdateVersion?: string;
 }
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -52,8 +54,11 @@ function getUiDistIndex(): string {
     : join(__dirname, "../../../packages/ui/dist/index.html");
 }
 
+let cachedUpdate: { latest: string; available: boolean; ready?: boolean } | undefined;
+let notifiedUpdateVersion: string | undefined;
+
 function readDesktopPrefs(): DesktopPrefs {
-  const defaults: DesktopPrefs = { autoLaunch: false, autoTakeoverOnLaunch: false, systemNotifications: true };
+  const defaults: DesktopPrefs = { autoLaunch: false, autoTakeoverOnLaunch: false, systemNotifications: true, autoCheckUpdates: true };
   try {
     if (existsSync(PREFS_PATH)) {
       const parsed = JSON.parse(readFileSync(PREFS_PATH, "utf8")) as Partial<DesktopPrefs>;
@@ -61,6 +66,12 @@ function readDesktopPrefs(): DesktopPrefs {
       defaults.autoTakeoverOnLaunch = Boolean(parsed.autoTakeoverOnLaunch);
       if (typeof parsed.systemNotifications === "boolean") {
         defaults.systemNotifications = parsed.systemNotifications;
+      }
+      if (typeof parsed.autoCheckUpdates === "boolean") {
+        defaults.autoCheckUpdates = parsed.autoCheckUpdates;
+      }
+      if (typeof parsed.skippedUpdateVersion === "string" && parsed.skippedUpdateVersion.trim()) {
+        defaults.skippedUpdateVersion = parsed.skippedUpdateVersion.trim();
       }
     }
   } catch {
@@ -88,6 +99,12 @@ function updateDesktopPrefs(patch: Partial<DesktopPrefs>): DesktopPrefs {
     systemNotifications: typeof patch.systemNotifications === "boolean"
       ? patch.systemNotifications
       : current.systemNotifications,
+    autoCheckUpdates: typeof patch.autoCheckUpdates === "boolean"
+      ? patch.autoCheckUpdates
+      : current.autoCheckUpdates,
+    ...(patch.skippedUpdateVersion !== undefined
+      ? (patch.skippedUpdateVersion ? { skippedUpdateVersion: patch.skippedUpdateVersion } : {})
+      : (current.skippedUpdateVersion ? { skippedUpdateVersion: current.skippedUpdateVersion } : {})),
   };
   try {
     mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
@@ -495,8 +512,15 @@ function setupTray(): void {
         }))
       : [{ label: L("尚未配置模型槽位", "No model slots"), enabled: false }];
 
+    const hasNewUpdate = Boolean(cachedUpdate?.available && cachedUpdate.latest !== prefs.skippedUpdateVersion);
     const menu = Menu.buildFromTemplate([
       { label: statusHeader, enabled: false },
+      ...(hasNewUpdate && cachedUpdate
+        ? [{
+            label: L(`⬆️ 新版本 v${cachedUpdate.latest} 可用 · 前往更新…`, `⬆️ Mirage v${cachedUpdate.latest} available…`),
+            click: () => openDeckAt("settings"),
+          }]
+        : []),
       { type: "separator" },
       { label: L("打开 Mirage 控制台", "Open Mirage"), click: () => openDeckAt() },
       { label: L("切换极速浮层", "Toggle quick panel"), click: () => toggleTrayPopover() },
@@ -532,6 +556,12 @@ function setupTray(): void {
         checked: prefs.systemNotifications,
         click: item => { menuPreference({ systemNotifications: item.checked }); },
       },
+      {
+        label: L("自动检查更新", "Auto-check updates"),
+        type: "checkbox",
+        checked: prefs.autoCheckUpdates,
+        click: item => { menuPreference({ autoCheckUpdates: item.checked }); },
+      },
       { type: "separator" },
       { label: L("退出 Mirage", "Quit Mirage"), click: () => { void requestQuit(); } },
     ]);
@@ -556,11 +586,17 @@ function setupIpc(): void {
     return writableBundle(process.execPath, homedir()).catch(() => undefined);
   };
   ipcMain.handle("mirage:version", () => app.getVersion());
+  ipcMain.handle("mirage:get-update-state", () => cachedUpdate ?? null);
   ipcMain.handle("mirage:check-update", async event => {
     if (event.sender !== deckWindow?.webContents) throw Error("Invalid sender");
     try {
       const {latest,available} = await inspectRelease(app.getVersion(),process.platform,process.arch,!process.env.APPIMAGE,recordUpdateIssue);
-      return {latest,available,ready:available && pending?.version===latest};
+      const state = {latest,available,ready:available && pending?.version===latest};
+      cachedUpdate = state;
+      if (deckWindow && !deckWindow.isDestroyed()) {
+        deckWindow.webContents.send("mirage:update-available", state);
+      }
+      return state;
     } catch (error) {
       if (error instanceof UpdateCheckError) return {error:error.kind};
       throw error;
@@ -703,6 +739,45 @@ if (!hasSingleInstanceLock) {
 
     setupIpc();
     setupTray();
+
+    let bgChecking = false;
+    const runBackgroundUpdateCheck = async (): Promise<void> => {
+      if (bgChecking || !app.isPackaged || isQuitting) return;
+      const p = readDesktopPrefs();
+      if (!p.autoCheckUpdates) return;
+      bgChecking = true;
+      try {
+        const { latest, available } = await inspectRelease(
+          app.getVersion(),
+          process.platform,
+          process.arch,
+          !process.env.APPIMAGE,
+          recordUpdateIssue,
+        );
+        const state = { latest, available, ready: available && cachedUpdate?.ready && cachedUpdate.latest === latest };
+        cachedUpdate = state;
+        if (deckWindow && !deckWindow.isDestroyed()) {
+          deckWindow.webContents.send("mirage:update-available", state);
+        }
+        if (available && latest !== p.skippedUpdateVersion && latest !== notifiedUpdateVersion) {
+          notifiedUpdateVersion = latest;
+          sendSystemNotification(
+            `app-update-${latest}`,
+            L(`发现 Mirage 新版本 v${latest}`, `Mirage v${latest} available`),
+            L("点击前往设置即可校验并一键安装更新。", "Click to open Settings and install the update."),
+            () => openDeckAt("settings"),
+          );
+        }
+      } catch {
+        // Background update checks stay completely silent on transient network/rate-limit errors.
+      } finally {
+        bgChecking = false;
+      }
+    };
+    const initialUpdateTimer = setTimeout(() => { void runBackgroundUpdateCheck(); }, 15_000);
+    initialUpdateTimer.unref();
+    const periodicUpdateTimer = setInterval(() => { void runBackgroundUpdateCheck(); }, 6 * 60 * 60 * 1000);
+    periodicUpdateTimer.unref();
 
     let launchedHidden = process.argv.includes("--hidden");
     try {

@@ -4,12 +4,21 @@ export interface DesktopPrefs {
   autoLaunch: boolean;
   autoTakeoverOnLaunch: boolean;
   systemNotifications: boolean;
+  autoCheckUpdates: boolean;
+  skippedUpdateVersion?: string;
+}
+
+export interface UpdateState {
+  latest: string;
+  available: boolean;
+  ready?: boolean;
 }
 
 export interface MirageDesktopBridge {
   platform: NodeJS.Platform;
   version():Promise<string>;
-  checkUpdate():Promise<{latest:string; available:boolean;ready?:boolean}|{error:string}>;
+  getUpdateState(): Promise<UpdateState | null>;
+  checkUpdate():Promise<UpdateState|{error:string}>;
   downloadUpdate(version:string):Promise<'ready'|'saved'|{error:string}>;
   installUpdate(version:string):Promise<'ready'|'busy'|'installing'|'installFailed'>;
   getConnection(): Promise<{ baseUrl: string; adminToken: string; port: number; mode: "deck" | "tray" }>;
@@ -25,6 +34,7 @@ export interface MirageDesktopBridge {
   onNavigate(cb: (page: string) => void): () => void;
   onOpenDiagnostics(cb: () => void): () => void;
   onRefreshState(cb: () => void): () => void;
+  onUpdateAvailable(cb: (info: UpdateState) => void): () => void;
 }
 
 // Native notifications can open the first window before React subscribes.
@@ -37,6 +47,7 @@ ipcRenderer.on("mirage:open-diagnostics",()=>{if(diagnostics)diagnostics();else 
 const api: MirageDesktopBridge = {
   platform: process.platform,
   version: () => ipcRenderer.invoke("mirage:version"),
+  getUpdateState: () => ipcRenderer.invoke("mirage:get-update-state"),
   checkUpdate: () => ipcRenderer.invoke("mirage:check-update"),
   downloadUpdate: version => ipcRenderer.invoke("mirage:download-update",version),
   installUpdate: version => ipcRenderer.invoke("mirage:install-update",version),
@@ -64,6 +75,11 @@ const api: MirageDesktopBridge = {
     const handler = () => cb();
     ipcRenderer.on("mirage:refresh-state", handler);
     return () => ipcRenderer.removeListener("mirage:refresh-state", handler);
+  },
+  onUpdateAvailable: cb => {
+    const handler = (_event: Electron.IpcRendererEvent, info: UpdateState) => cb(info);
+    ipcRenderer.on("mirage:update-available", handler);
+    return () => ipcRenderer.removeListener("mirage:update-available", handler);
   },
 };
 

@@ -77,6 +77,8 @@ export default function App() {
   const [toast, setToast] = useState('');
   const [offline, setOffline] = useState(false);
   const [failure, setFailure] = useState('');
+  const [availableUpdate, setAvailableUpdate] = useState<{ latest: string; available: boolean; ready?: boolean } | null>(null);
+  const [skippedUpdate, setSkippedUpdate] = useState<string>('');
   const [requestFailure, setRequestFailure] = useState<RecordEntry | null>(null);
   const [imageRequest, openImage] = useState(0);
   const toastTimer = useRef<number | undefined>(undefined);
@@ -123,6 +125,17 @@ export default function App() {
     setFailure(message);
   }, []);
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+  useEffect(() => {
+    const desktop = window.mirageDesktop;
+    if (!desktop) return;
+    void desktop.getUpdateState?.().then((info) => {
+      if (info) setAvailableUpdate(info);
+    }).catch(() => {});
+    void desktop.getPrefs?.().then((p) => {
+      if (p?.skippedUpdateVersion) setSkippedUpdate(p.skippedUpdateVersion);
+    }).catch(() => {});
+    return desktop.onUpdateAvailable?.((info) => setAvailableUpdate(info));
+  }, []);
   const markRestartNeeded = useCallback((reason: RestartReason) => {
     setToast('');
     setFailure('');
@@ -662,6 +675,9 @@ export default function App() {
     }
     setEditor('');
   };
+  const hasPendingUpdate = Boolean(
+    availableUpdate?.available && availableUpdate.latest && availableUpdate.latest !== skippedUpdate,
+  );
   return (
     <I18nContext.Provider value={lang}>
       <Workspace
@@ -674,6 +690,7 @@ export default function App() {
         mac={!!isMacElectron}
         port={offline ? undefined : status?.port}
         issue={!!(hasHealthIssue || takeover?.configInvalid)}
+        hasUpdate={hasPendingUpdate}
         diagnose={() => setDiagOpen(true)}
         lang={lang}
         setLang={setLang}
@@ -687,6 +704,35 @@ export default function App() {
           !diagOpen && (
             <NoticeBar>
               {failure && toastEl}
+              {hasPendingUpdate && availableUpdate && page !== 'settings' && (
+                <div key="app-update" className="notice-content" role="status">
+                  <span>
+                    {lang === 'zh'
+                      ? `发现 Mirage 新版本 v${availableUpdate.latest}`
+                      : `Mirage v${availableUpdate.latest} is available`}
+                  </span>
+                  <button
+                    type="button"
+                    className="primary-button"
+                    style={{ padding: '4px 10px', fontSize: 12 }}
+                    onClick={() => setPage('settings')}
+                  >
+                    {lang === 'zh' ? '前往更新' : 'Update'}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    style={{ padding: '4px 10px', fontSize: 12 }}
+                    onClick={() => {
+                      const ver = availableUpdate.latest;
+                      setSkippedUpdate(ver);
+                      void window.mirageDesktop?.setPrefs?.({ skippedUpdateVersion: ver }).catch(() => {});
+                    }}
+                  >
+                    {lang === 'zh' ? '忽略此版本' : 'Skip'}
+                  </button>
+                </div>
+              )}
               {takeover?.configInvalid && (
                 <div key="config" className="notice-content" role="alert">
                   <span>

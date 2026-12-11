@@ -43,6 +43,7 @@ export function Workspace({
   notice,
   feedback,
   onTray,
+  hasUpdate,
 }: {
   page: Page;
   setPage: (p: Page) => void;
@@ -58,6 +59,7 @@ export function Workspace({
   notice: ReactNode;
   feedback?: ReactNode;
   onTray?: () => void;
+  hasUpdate?: boolean;
 }) {
   const zh = lang === 'zh',
     dark = theme === 'dark',
@@ -77,6 +79,20 @@ export function Workspace({
     >
       <Icon size={17} />
       {zh ? cn : en}
+      {id === 'settings' && hasUpdate && (
+        <span
+          aria-label={zh ? '有新版本可用' : 'Update available'}
+          style={{
+            marginLeft: 'auto',
+            width: 7,
+            height: 7,
+            borderRadius: '50%',
+            background: 'var(--accent)',
+            boxShadow: '0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent)',
+            flex: 'none',
+          }}
+        />
+      )}
     </button>
   );
   return (

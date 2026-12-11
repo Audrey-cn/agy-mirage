@@ -52,6 +52,16 @@ export default function SettingsDeck({
   };
   const [phase,setPhase] = useState<'idle'|'checking'|'downloading'|'saved'|'failed'|'ready'|'busy'|'installing'|'installFailed'>('idle');
   useEffect(()=>{ void desktop?.version?.().then(setVersion).catch(()=>setPhase('failed')); },[desktop]);
+  useEffect(()=>{
+    if(!desktop) return;
+    const apply = (info: {latest:string; available:boolean; ready?:boolean} | null) => {
+      if (!info) return;
+      setUpdate(info);
+      if (info.ready) setPhase('ready');
+    };
+    void desktop.getUpdateState?.().then(apply).catch(() => {});
+    return desktop.onUpdateAvailable?.(apply);
+  },[desktop]);
   const busyUpdate = phase==='checking' || phase==='downloading' || phase==='installing';
   const canInstall = phase==='ready' || phase==='busy';
   async function checkUpdate() {
@@ -84,7 +94,7 @@ export default function SettingsDeck({
   useEffect(()=>{if(backupRequest){setTab('backups');onBackupsOpened?.()}},[backupRequest,onBackupsOpened]);
   const [diffSource, setDiffSource] = useState<string>('');
   const [diffLabel, setDiffLabel] = useState<string>('');
-  const [desktopPrefs, setDesktopPrefs] = useState<DesktopPrefs>({autoLaunch: false, autoTakeoverOnLaunch: false, systemNotifications: true});
+  const [desktopPrefs, setDesktopPrefs] = useState<DesktopPrefs>({autoLaunch: false, autoTakeoverOnLaunch: false, systemNotifications: true, autoCheckUpdates: true});
   const [prefsError,setPrefsError]=useState(false);
   const [updating,setUpdating]=useState(false);
   const hasDesktopBridge = typeof window !== 'undefined' && Boolean(window.mirageDesktop?.getPrefs);
@@ -172,6 +182,69 @@ export default function SettingsDeck({
           </div>
         </div>
       </div>
+
+      {desktop?.checkUpdate && (
+        <div
+          className="panel"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+            marginBottom: 12,
+            ...(update?.available ? { borderColor: 'var(--accent)', boxShadow: '0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent)' } : {}),
+          }}
+        >
+          <div style={{display: 'grid', gap: 3, minWidth: 0}}>
+            <div style={{display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap'}}>
+              <strong style={{fontSize: 13.5}}>{L('软件更新', 'Software Updates')}</strong>
+              {version && <span className="mini-tag tabular-nums">v{version}</span>}
+              {update?.available && (
+                <span className="mini-tag green tabular-nums">
+                  {L(`发现新版本 v${update.latest}`, `v${update.latest} available`)}
+                </span>
+              )}
+            </div>
+            <span className="update-status" style={{fontSize: 12, color: 'var(--muted)'}} role={phase==='failed' || phase==='installFailed'?'alert':'status'}>
+              {phase==='failed' ? (failureMessages[failure] ?? failureMessages.check)
+                : phase==='ready' ? L('已校验','Verified')+' v'+update?.latest
+                : phase==='busy' ? L('网关仍有请求，请在完成后重试安装。','Gateway requests are active. Retry after they finish.')
+                : phase==='installing' ? L('准备安装','Preparing')+' v'+update?.latest+'…'
+                : phase==='installFailed' ? L('无法安装，原版本仍在运行。请重新下载或检查安装权限。','Installation failed. Mirage is still running. Download again or check permissions.')
+                : phase==='saved' ? L('已校验安装包。请在下载目录中打开并完成安装。','Verified. Open the installer in Downloads to finish.')
+                : phase==='downloading' && update ? L('下载并校验','Downloading and verifying')+' v'+update.latest+'…'
+                : update ? L('GitHub 正式版','GitHub release')+' v'+update.latest+(update.available?'':L(' · 已是最新版本',' · Up to date'))
+                : desktopPrefs.autoCheckUpdates !== false
+                  ? L('已开启后台静默巡检，发现新版本时主动提醒。','Checks GitHub silently in the background and notifies on new releases.')
+                  : L('仅在手动点击后连接 GitHub 检查更新。','Connects to GitHub only when requested.')}
+            </span>
+          </div>
+          <div className="actions" style={{flexWrap:'wrap',gap:10,alignItems:'center'}}>
+            <label style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:12,color:'var(--muted)',cursor:hasDesktopBridge?'pointer':'not-allowed'}}>
+              <input
+                type="checkbox"
+                disabled={!hasDesktopBridge}
+                checked={desktopPrefs.autoCheckUpdates !== false}
+                onChange={() => void toggleDesktopPref('autoCheckUpdates')}
+                style={{width:14,height:14,accentColor:'var(--accent)'}}
+              />
+              {L('自动检查更新', 'Auto-check')}
+            </label>
+            <div className="update-buttons">
+              <button className="secondary-button check-update" disabled={busyUpdate} onClick={checkUpdate}>
+                {phase==='checking' ? L('正在检查…','Checking…') : L('检查更新','Check for updates')}
+              </button>
+              {update?.available && phase!=='saved' && (
+                <button className="primary-button download-update" disabled={busyUpdate} onClick={getUpdate}>
+                  {phase==='installing' ? L('准备安装…','Preparing…') : canInstall ? L('安装并重启','Install and restart')
+                  : phase==='downloading' ? L('下载中…','Downloading…') : L('下载并安装','Download update')}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {tab === 'engine' && (
         <div style={{display: 'grid', gap: 12}}>
@@ -398,32 +471,6 @@ export default function SettingsDeck({
               <small className="muted">{L('Antigravity 专属全协议 GenAI 网关与热切换控制台', 'Universal GenAI Gateway & Hot-Switch Control Deck for Antigravity')}</small>
             </div>
           </div>
-          {desktop?.checkUpdate && (
-            <div className="actions" style={{flexWrap:'wrap',gap:10}}>
-              <div className="update-buttons">
-                <button className="secondary-button check-update" disabled={busyUpdate} onClick={checkUpdate}>
-                  {phase==='checking' ? L('正在检查…','Checking…') : L('检查更新','Check for updates')}
-                </button>
-                {update?.available && phase!=='saved' && (
-                  <button className="primary-button download-update" disabled={busyUpdate} onClick={getUpdate}>
-                    {phase==='installing' ? L('准备安装…','Preparing…') : canInstall ? L('安装并重启','Install and restart')
-                    : phase==='downloading' ? L('下载中…','Downloading…') : L('下载安装包','Download installer')}
-                  </button>
-                )}
-              </div>
-              <span className="update-status" role={phase==='failed' || phase==='installFailed'?'alert':'status'}>
-                {phase==='failed' ? (failureMessages[failure] ?? failureMessages.check)
-                  : phase==='ready' ? L('已校验','Verified')+' v'+update?.latest
-                  : phase==='busy' ? L('网关仍有请求，请在完成后重试安装。','Gateway requests are active. Retry after they finish.')
-                  : phase==='installing' ? L('准备安装','Preparing')+' v'+update?.latest+'…'
-                  : phase==='installFailed' ? L('无法安装，原版本仍在运行。请重新下载或检查安装权限。','Installation failed. Mirage is still running. Download again or check permissions.')
-                  : phase==='saved' ? L('已校验安装包。请在下载目录中打开并完成安装。','Verified. Open the installer in Downloads to finish.')
-                  : phase==='downloading' && update ? L('下载并校验','Downloading and verifying')+' v'+update.latest+'…'
-                  : update ? L('GitHub 正式版','GitHub release')+' v'+update.latest+(update.available?'':L(' · 无需更新',' · No update needed'))
-                  : L('仅在点击后连接 GitHub。','Connects to GitHub only when requested.')}
-              </span>
-            </div>
-          )}
           <div style={{display: 'grid', gap: 6, fontSize: 12, color: 'var(--muted)', lineHeight: 1.7}}>
             <div>• {L('隐私与安全声明：所有 API 密钥与配置文件仅保存在本机 0600 权限目录（~/.agy-mirage），绝不上传任何第三方服务器；实时观测与统计仅保存结构化数值，不持久化对话原文。', 'Privacy & Security: All API keys and configs stay strictly on your machine (0600 permissions in ~/.agy-mirage). Zero cloud telemetry; stats store numeric counters only, never prompt text.')}</div>
             <div>• {L('配置安全承诺：首次接管前自动保存不可变初始基线快照（baseline-original.json），随时可一键无损还原官方直连或任意历史配置。', 'Config Safety: Immutable baseline snapshot is saved before first takeover; one-click lossless restore anytime.')}</div>
