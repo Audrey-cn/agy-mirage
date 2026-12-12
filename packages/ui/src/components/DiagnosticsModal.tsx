@@ -1,3 +1,4 @@
+import { ModalBackdrop } from './ModalBackdrop';
 import GuardStats from './GuardStats';
 import type {RecordEntry} from '../api/client';
 import {useEffect, useState} from 'react';
@@ -58,7 +59,7 @@ export default function DiagnosticsModal({onClose, onRun, onAction, records}: Di
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <ModalBackdrop close={onClose}>
       <div className="modal-card" role="dialog" aria-modal="true" style={{maxWidth: 660}} onClick={e => e.stopPropagation()}>
         <div className="modal-header">
           <Stethoscope size={16} style={{color: 'var(--accent)'}} />
@@ -126,6 +127,6 @@ export default function DiagnosticsModal({onClose, onRun, onAction, records}: Di
           <button type="button" className="secondary-button" onClick={onClose}>{t.modal.close}</button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

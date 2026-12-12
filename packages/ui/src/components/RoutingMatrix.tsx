@@ -1,3 +1,5 @@
+import {CircleCheck as Positive, CircleX as Negative} from 'lucide-react';
+import { ModalBackdrop } from './ModalBackdrop';
 import { parseModelEffort } from '../../../core/src/sanitizer/effort';
 import OrchestratorDeck,{GroupResults} from './OrchestratorDeck';
 import {isGroup} from '../orchestration';
@@ -43,6 +45,7 @@ export default function RoutingMatrix({inspect,selectedSlot,selectSlot,records,c
    try{const result=await probeSynergy(slot.slotId);setGroupTest(prev=>prev===pending?{slot,result}:prev)}
    catch(error){setGroupTest(prev=>prev===pending?{slot,error:String(error)}:prev)}
  };
+ const [nameEdited,setNameEdited]=useState(false);
  const [origin,setOrigin]=useState('');
  const [originModel,setOriginModel]=useState('');
  const [tab,setTab]=useState<'basic'|'caps'>('basic');
@@ -50,14 +53,14 @@ export default function RoutingMatrix({inspect,selectedSlot,selectSlot,records,c
  const [capsTouched,setCapsTouched]=useState(false);
  const [test,setTest]=useState<{slotId:string;loading?:boolean;result?:ProbeResult;error?:string}|null>(null);
  const findCap=(upstreamId:string,modelId:string)=>{const clean=modelId.replace(/\[\d+[kKmM]\]$/,'').trim();return capabilities.find(c=>c.upstreamId===upstreamId&&c.model===clean)};
- const open=(s?:Slot)=>{setOrigin(s?.slotId||'');setOriginModel(s?.targets[0]?.model||'');setManual(false);setCapsTouched(false);setDraft(s?{...s}:{slotId:'',displayName:'',maxTokens:65536,maxOutputTokens:8192,supportsImages:false,targets:[]});setTab('basic')};
+ const open=(s?:Slot)=>{setNameEdited(!!s);setOrigin(s?.slotId||'');setOriginModel(s?.targets[0]?.model||'');setManual(false);setCapsTouched(false);setDraft(s?{...s}:{slotId:'',displayName:'',maxTokens:65536,maxOutputTokens:8192,supportsImages:false,targets:[]});setTab('basic')};
  const reorderSlots=(fromId:string,toId:string)=>{if(!fromId||!toId||fromId===toId)return;const list=[...routes.slots];const fromIdx=list.findIndex(x=>x.slotId===fromId);const toIdx=list.findIndex(x=>x.slotId===toId);if(fromIdx<0||toIdx<0)return;const [moved]=list.splice(fromIdx,1);list.splice(toIdx,0,moved!);void save({...routes,slots:list})};
  const uniqueId=(model:string)=>{const base=model.trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||`model-${Date.now()}`;const taken=new Set(routes.slots.filter(s=>s.slotId!==origin).map(s=>s.slotId));let id=base,n=2;while(taken.has(id))id=`${base}-${n++}`;return id};
- const commit=async(s:Slot)=>{const model=s.targets[0]?.model||'';const upstreamId=s.targets[0]?.upstreamId||'';const slotId=origin&&!parseModelEffort(origin).effort&&originModel===model?origin:uniqueId(model);const slot={...s,slotId};if(!await save({...routes,defaultSlotId:routes.defaultSlotId===origin?slotId:(routes.defaultSlotId||slotId),slots:origin?routes.slots.map(x=>x.slotId===origin?slot:x):[...routes.slots,slot]}))return false;selectSlot(slotId);if(capsTouched&&upstreamId&&model&&onSaveCapabilityOverride){await onSaveCapabilityOverride({upstreamId,model,supportsImages:s.supportsImages,supportsThinking:Boolean(s.supportsThinking)})}return true};
+ const commit=async(s:Slot)=>{const model=s.targets[0]?.model||'';const upstreamId=s.targets[0]?.upstreamId||'';const slotId=origin&&!parseModelEffort(origin).effort&&originModel===model?origin:uniqueId(model);const slot={...s,slotId,displayName:s.displayName.trim()||model};if(!await save({...routes,defaultSlotId:routes.defaultSlotId===origin?slotId:(routes.defaultSlotId||slotId),slots:origin?routes.slots.map(x=>x.slotId===origin?slot:x):[...routes.slots,slot]}))return false;selectSlot(slotId);if(capsTouched&&upstreamId&&model&&onSaveCapabilityOverride){await onSaveCapabilityOverride({upstreamId,model,supportsImages:s.supportsImages,supportsThinking:Boolean(s.supportsThinking)})}return true};
  const remove=(s:Slot)=>{const slots=routes.slots.filter(x=>x.slotId!==s.slotId);void save({...routes,slots,defaultSlotId:routes.defaultSlotId===s.slotId?(slots[0]?.slotId||''):routes.defaultSlotId});setDraft(null)};
  const runTest=async(s:Slot)=>{setTest({slotId:s.slotId,loading:true});try{setTest({slotId:s.slotId,result:onProbe?await onProbe(s.slotId,true):{ok:true,totalMs:0,attempts:[],replyPreview:probe?await probe(s.slotId):''}})}catch(e){setTest({slotId:s.slotId,error:String(e)})}};
- const setPrimary=(s:Slot,upstreamId:string)=>{if(!upstreamId)return s;const existing=s.targets.find(x=>x.upstreamId===upstreamId);const inferred=existing?.model||inferDefaultModelForUpstream(upstreamId,upstreams,routes,'general',capabilities);const target={upstreamId,model:inferred};const rest=s.targets.filter(x=>x.upstreamId!==upstreamId);if(!inferred)return {...s,targets:[target,...rest]};const d=lookupModelDefaults(inferred);const cap=findCap(upstreamId,inferred);const autoTiers=resolveAutoThinkingTiers(inferred,cap);return {...s,displayName:s.displayName||inferred,maxTokens:d.maxTokens,maxOutputTokens:d.maxOutputTokens,supportsImages:cap?cap.supportsImages:d.supportsImages,supportsThinking:autoTiers.supportsThinking,effortVariants:autoTiers.efforts.map(effort=>({effort})),targets:[target,...rest]}};
- const setModel=(model:string)=>{const d=lookupModelDefaults(model);const upstreamId=draft!.targets[0]?.upstreamId||'';const cap=findCap(upstreamId,model);const autoTiers=resolveAutoThinkingTiers(model,cap);setDraft({...draft!,displayName:model,maxTokens:d.maxTokens,maxOutputTokens:d.maxOutputTokens,supportsImages:cap?cap.supportsImages:d.supportsImages,supportsThinking:autoTiers.supportsThinking,effortVariants:autoTiers.efforts.map(effort=>({effort})),targets:[{upstreamId,model},...draft!.targets.slice(1)]})};
+ const setPrimary=(s:Slot,upstreamId:string)=>{if(!upstreamId)return s;const existing=s.targets.find(x=>x.upstreamId===upstreamId);const inferred=existing?.model||inferDefaultModelForUpstream(upstreamId,upstreams,routes,'general',capabilities);const target={upstreamId,model:inferred};const rest=s.targets.filter(x=>x.upstreamId!==upstreamId);if(!inferred)return {...s,targets:[target,...rest]};const d=lookupModelDefaults(inferred);const cap=findCap(upstreamId,inferred);const autoTiers=resolveAutoThinkingTiers(inferred,cap);return {...s,displayName:nameEdited?s.displayName:inferred,maxTokens:d.maxTokens,maxOutputTokens:d.maxOutputTokens,supportsImages:cap?cap.supportsImages:d.supportsImages,supportsThinking:autoTiers.supportsThinking,effortVariants:autoTiers.efforts.map(effort=>({effort})),targets:[target,...rest]}};
+ const setModel=(model:string)=>{const d=lookupModelDefaults(model);const upstreamId=draft!.targets[0]?.upstreamId||'';const cap=findCap(upstreamId,model);const autoTiers=resolveAutoThinkingTiers(model,cap);setDraft({...draft!,displayName:nameEdited?draft!.displayName:model,maxTokens:d.maxTokens,maxOutputTokens:d.maxOutputTokens,supportsImages:cap?cap.supportsImages:d.supportsImages,supportsThinking:autoTiers.supportsThinking,effortVariants:autoTiers.efforts.map(effort=>({effort})),targets:[{upstreamId,model},...draft!.targets.slice(1)]})};
  const move=(s:Slot,i:number,d:number)=>{const a=[...s.targets];[a[i],a[i+d]]=[a[i+d]!,a[i]!];return {...s,targets:a}};
  const upstreamOptions=(current:string)=><>{!upstreams.some(u=>u.id===current)&&<option value={current}>{current||t.routing.chooseUpstream}</option>}{upstreams.map(u=><option key={u.id} value={u.id}>{u.name}{u.enabled?'':t.routing.disabled}</option>)}</>;
  // Enrolled models under this provider come first, followed by defaultModel, routed models, and preset suggestions.
@@ -66,7 +69,7 @@ export default function RoutingMatrix({inspect,selectedSlot,selectSlot,records,c
 
  const model=draft?.targets[0]?.model||'';
  const known=knownModels(draft?.targets[0]?.upstreamId||'');
- const isManual=manual||!known.includes(model);
+ const isManual=!!draft?.targets[0]?.upstreamId&&(manual||!known.includes(model));
  const matched=lookupModelDefaults(model).matched;
  const r=test?.result;
  useEffect(()=>{if(editor===''){if(groups)setGroupDraft(null);else open();clearEditor()}},[editor,groups]);
@@ -74,14 +77,17 @@ export default function RoutingMatrix({inspect,selectedSlot,selectSlot,records,c
    {groupDraft!==undefined&&<OrchestratorDeck initial={groupDraft} routes={routes} upstreams={upstreams} save={save} selected={selectSlot}
      switchToSingle={draft?()=>setGroupDraft(undefined):undefined} close={()=>{setGroupDraft(undefined);setDraft(null)}}/>}
    {groupTest&&<GroupResults {...groupTest} close={()=>setGroupTest(null)}/>}
-   {draft&&groupDraft===undefined&&<div className="modal-backdrop" onClick={()=>setDraft(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
-   <div className="modal-header"><h3>{draft.displayName||t.routing.newSlot}</h3><button className="icon-button" title={t.modal.close} aria-label={t.modal.close} onClick={()=>setDraft(null)}><X size={16}/></button></div>
+   {draft&&groupDraft===undefined&&<ModalBackdrop close={()=>setDraft(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
+   <div className="modal-header"><h3>{origin ? (lang==='zh'?'编辑模型槽位':'Edit model slot') : t.routing.newSlot}</h3><button className="icon-button" title={t.modal.close} aria-label={t.modal.close} onClick={()=>setDraft(null)}><X size={16}/></button></div>
    {!origin&&<div className="segmented type-picker"><button className="on" aria-pressed="true">{lang==='zh'?'单个模型':'Single model'}</button><button onClick={()=>setGroupDraft(null)}>{lang==='zh'?'协同编排组':'Orchestrator group'}</button></div>}
    <div className="modal-tabs" role="tablist"><button role="tab" aria-selected={tab==='basic'} className={tab==='basic'?'on':''} onClick={()=>setTab('basic')}>{L.basic}</button><button role="tab" aria-selected={tab==='caps'} className={tab==='caps'?'on':''} onClick={()=>setTab('caps')}>{t.v23.capsTitle}</button></div>
    <div className="modal-body">{tab==='basic'?<div className="form-grid">
-     <label>{L.provider}<select value={draft.targets[0]?.upstreamId||''} onChange={e=>setDraft(setPrimary(draft,e.target.value))}>{upstreamOptions(draft.targets[0]?.upstreamId||'')}</select></label>
-     <label>{t.routing.targetModel}<select disabled={!draft.targets[0]?.upstreamId} value={isManual?MANUAL:model} onChange={e=>{if(e.target.value===MANUAL)setManual(true);else{setManual(false);setModel(e.target.value)}}}>{known.map(m=><option key={m} value={m}>{m}</option>)}<option value={MANUAL}>{L.manual}</option></select>{isManual&&<input autoFocus disabled={!draft.targets[0]?.upstreamId} placeholder={t.routing.modelPlaceholder} value={model} onChange={e=>setModel(e.target.value)}/>}</label>
-     <label className="full">{t.routing.displayNameHint}<input value={draft.displayName} onChange={e=>setDraft({...draft,displayName:e.target.value})}/></label>
+     <label className="full slot-display-name">{t.routing.displayNameHint}
+       <input value={draft.displayName} placeholder={lang==='zh'?'自定义名称，例如「北极星」':'Choose a name, e.g. Polaris'} onChange={e=>{setNameEdited(true);setDraft({...draft,displayName:e.target.value})}}/>
+       <small>{lang==='zh'?'可以随时改名。留空时使用所选模型的名称。':'Rename it any time. Leave blank to use the model name.'}</small>
+     </label>
+     <label>{L.provider}<select value={draft.targets[0]?.upstreamId||''} onChange={e=>{setManual(false);setDraft(setPrimary(draft,e.target.value))}}>{upstreamOptions(draft.targets[0]?.upstreamId||'')}</select></label>
+     <label>{t.routing.targetModel}<select disabled={!draft.targets[0]?.upstreamId} value={isManual?MANUAL:model} onChange={e=>{if(e.target.value===MANUAL)setManual(true);else{setManual(false);setModel(e.target.value)}}}>{!draft.targets[0]?.upstreamId&&<option value="">{lang==='zh'?'请先选择供应商':'Choose a provider first'}</option>}{known.map(m=><option key={m} value={m}>{m}</option>)}<option value={MANUAL}>{L.manual}</option></select>{isManual&&<input autoFocus disabled={!draft.targets[0]?.upstreamId} placeholder={lang==='zh'?'输入模型 ID':'Enter a model ID'} value={model} onChange={e=>setModel(e.target.value)}/>}</label>
     </div>:<>
     <div className="cap-row">
      {(()=>{const cap=findCap(draft.targets[0]?.upstreamId||'',model);const badge=(val:boolean)=>{if(capsTouched||cap?.source==='manual')return <span className="mini-tag">{lang==='zh'?'手动覆盖':'Manual'}</span>;if(cap)return <span className={'mini-tag '+(val?'green':'')}>{val?(lang==='zh'?'实测支持':'Verified'):(lang==='zh'?'实测不支持':'Not detected')}</span>;return <span className="mini-tag">{lang==='zh'?'预设推测':'Preset'}</span>};return <>
@@ -101,17 +107,17 @@ export default function RoutingMatrix({inspect,selectedSlot,selectSlot,records,c
     <div><h4>{t.routing.failoverTitle}</h4><div className="target-list">{draft.targets.length<2&&<div className="empty compact">{t.routing.noTargets}</div>}{draft.targets.slice(1).map((x,i)=>{const at=i+1;return <div className="target" key={at}><span className="target-number">{at}</span><select aria-label={t.routing.targetUpstream} value={x.upstreamId} onChange={e=>{const nextUid=e.target.value;const nextModel=inferDefaultModelForUpstream(nextUid,upstreams,routes,'general',capabilities);setDraft({...draft,targets:draft.targets.map((y,j)=>j===at?{...y,upstreamId:nextUid,model:nextModel}:y)})}}>{upstreamOptions(x.upstreamId)}</select><ModelSelect ariaLabel={t.routing.targetModel} upstreamId={x.upstreamId} upstreams={upstreams} routes={routes} value={x.model} onChange={m=>setDraft({...draft,targets:draft.targets.map((y,j)=>j===at?{...y,model:m}:y)})} placeholder={t.routing.modelPlaceholder} zh={lang==='zh'}/><button className="bare" aria-label={t.routing.moveUp} disabled={at===1} onClick={()=>setDraft(move(draft,at,-1))}><ArrowUp size={14}/></button><button className="bare" aria-label={t.routing.moveDown} disabled={at===draft.targets.length-1} onClick={()=>setDraft(move(draft,at,1))}><ArrowDown size={14}/></button><button className="bare" aria-label={t.routing.removeTarget} onClick={()=>setDraft({...draft,targets:draft.targets.filter((_,j)=>j!==at)})}><Trash2 size={14}/></button></div>})}</div><button className="text-button" disabled={!upstreams.length} onClick={()=>{const uid=upstreams[0]?.id||'';const defM=inferDefaultModelForUpstream(uid,upstreams,routes,'general',capabilities);setDraft({...draft,targets:[...draft.targets,{upstreamId:uid,model:defM}]})}}>{t.routing.addTarget}</button></div>
    </>}</div>
    <div className="modal-footer"><button className="secondary-button" onClick={()=>setDraft(null)}>{t.modal.cancel}</button><button className="primary-button" disabled={committing||!model||!draft.targets[0]?.upstreamId} onClick={async()=>{if(committing)return;setCommitting(true);try{if(await commit(draft))setDraft(null)}finally{setCommitting(false)}}}>{t.modal.save}</button></div>
-  </div></div>}
+  </div></ModalBackdrop>}
 
-  {test&&<div className="modal-backdrop" onClick={()=>setTest(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
+  {test&&<ModalBackdrop close={()=>setTest(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}>
    <div className="modal-header"><h3>{t.v23.test.title}</h3><button className="icon-button" title={t.modal.close} aria-label={t.modal.close} onClick={()=>setTest(null)}><X size={16}/></button></div>
    <div className="modal-body">{test.loading?<p className="muted">{t.routing.probing}</p>:test.error?<p className="error">{test.error}</p>:r&&<>
     <div className="picker-toolbar"><span className={'mini-tag '+(r.ok?'green':'error')}>{r.ok?t.v23.test.passed:t.v23.test.failed}</span><span className="tabular-nums">{t.v23.test.latency} · {Math.round(r.totalMs)} {t.inspector.ms}</span></div>
     {!r.ok&&<p className="error">{r.attempts.map(a=>a.error).filter(Boolean).join(' / ')||t.v23.test.failed}</p>}
-    <div className="test-modal-caps">{([['vision',r.capabilities?.visionAccepted],['tools',r.capabilities?.toolCallSupported],['thinking',r.capabilities?.thinkingDetected]] as const).map(([k,ok])=><span key={k} className={ok?'on':''}>{L.caps[k]} {ok?'✓':'✗'}</span>)}</div>
+    <div className="test-modal-caps">{([['vision',r.capabilities?.visionAccepted],['tools',r.capabilities?.toolCallSupported],['thinking',r.capabilities?.thinkingDetected]] as const).map(([k,ok])=><span key={k} className={ok?'on':''}>{L.caps[k]} {ok?<Positive size={14} aria-label={lang==='zh'?'支持':'Supported'}/>:<Negative size={14} aria-label={lang==='zh'?'未检测到':'Not detected'}/>}</span>)}</div>
     <div><h4>{t.v23.test.reply}</h4><pre>{r.replyPreview||t.v23.test.none}</pre></div>
    </>}</div>
    <div className="modal-footer"><button className="secondary-button" onClick={()=>setTest(null)}>{t.modal.close}</button></div>
-  </div></div>}
+  </div></ModalBackdrop>}
  </div>;
 }

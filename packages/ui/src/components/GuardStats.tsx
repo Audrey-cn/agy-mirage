@@ -69,15 +69,15 @@ export default function GuardStats({ records }: { records: RecordEntry[] }) {
     <details className="disclosure guard-stats">
       <summary>
         {L('内核守护', 'Core protections')}
-        <small>{L('当前载入的请求记录', 'Loaded requests')}</small>
+        <small>{L('已载入 ' + records.length + ' 条请求', records.length + ' loaded requests')}</small>
       </summary>
       <div className="disclosure-body">
         {engineCards.map((c) => (
-          <div key={c.title}>
-            <div className="work-label">
-              <strong>{c.title}</strong>
-              <span className="count">{L(c.hits + ' 次', c.hits + ' hits')}</span>
-            </div>
+          <div key={c.title} className="guard-item">
+            <strong>{c.title}</strong>
+            <span data-active={c.hits > 0}>
+              {L(c.hits + ' 次', c.hits + (c.hits === 1 ? ' hit' : ' hits'))}
+            </span>
             <small className="muted">{c.desc}</small>
           </div>
         ))}

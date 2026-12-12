@@ -23,10 +23,12 @@ import {
 } from './api/client';
 import RoutingMatrix from './components/RoutingMatrix';
 const CapabilitiesDeck = lazy(() => import('./components/CapabilitiesDeck'));
-import UpstreamsVault from './components/UpstreamsVault';
+const UpstreamsVault = lazy(() => import('./components/UpstreamsVault'));
+import { ConfigImportDialog, type ImportOptions, type PendingImport } from './components/ConfigImportDialog';
 import LiveInspector from './components/LiveInspector';
-import EcosystemDeck from './components/EcosystemDeck';
-import SettingsDeck from './components/SettingsDeck';
+const EcosystemDeck = lazy(() => import('./components/EcosystemDeck'));
+const ConfigLibrary=lazy(()=>import('./components/ConfigLibrary').then(module=>({default:module.ConfigLibrary})));
+const SettingsDeck = lazy(() => import('./components/SettingsDeck'));
 import DiagnosticsModal from './components/DiagnosticsModal';
 import GlobalTooltip from './components/GlobalTooltip';
 import WelcomeModal, { type OnboardingMode } from './components/WelcomeModal';
@@ -100,6 +102,17 @@ export default function App() {
     id: string;
     model: string;
   } | null>(null);
+  const [lowBalance,setLowBalance]=useState('');
+  const mutedBalance=useRef('');
+  const showBalances=()=>{
+    setPage('inspector');
+    requestAnimationFrame(()=>{
+      const usage=document.querySelector<HTMLDetailsElement>('.usage-budget');
+      if(!usage)return;
+      usage.open=true;
+      window.dispatchEvent(new Event('mirage-open-balances'));
+    });
+  };
   const [imageAlert, setImageAlert] = useState<string | null>(null);
   const [restartReasons, setRestartReasons] = useState<RestartReason[]>([]);
   const [restartFailed, setRestartFailed] = useState(false);
@@ -195,6 +208,7 @@ export default function App() {
   }, [lang]);
   const [decision, setDecision] = useState<'apply' | 'restore' | null>(null);
   const [addingProvider, setAddingProvider] = useState(false);
+  const [pendingImport, setPendingImport] = useState<PendingImport | null>(null);
   const [editor, setEditor] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [manage, setManage] = useState(false);
@@ -220,16 +234,30 @@ export default function App() {
     setToast('');
   }, [lang]);
   useEffect(() => {
+    if (!client||tray)return;
+    let active=true;
+    const low=()=>void client.balances().then(rows=>{
+      if(!active)return;
+      const low=rows.filter(r=>r.low);
+      const info=low.slice(0,2).map(r=>r.name+' K'+(r.keyIndex+1)+' · '+r.remaining+' '+(r.unit??'')).join(' / ')+(low.length>2?' +'+(low.length-2):'');
+      if(!info)mutedBalance.current='';
+      setLowBalance(info!==mutedBalance.current?info:'');
+    }).catch(()=>{});
+    low();
+    const timer=window.setInterval(low,60000);
     const onFocus = () => {
-      if (client)
-        void client
-          .routes()
-          .then(setRoutes)
-          .catch(() => {});
+      low();
+      void Promise.all([client.routes(),client.takeover(),client.preview().catch(()=>null)]).then(([routes,state,preview])=>{
+        if(!active)return;
+        setRoutes(routes);
+        setTakeover(state);
+        setPreview(preview);
+      }).catch(()=>{});
     };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [client]);
+    window.addEventListener('mirage-balances',low);
+    return () => {active=false;window.clearInterval(timer);window.removeEventListener('focus',onFocus);window.removeEventListener('mirage-balances',low)};
+  }, [client,tray]);
   useEffect(() => {
     if (!connection && window.mirageDesktop)
       window.mirageDesktop
@@ -377,14 +405,21 @@ export default function App() {
           }),
     );
   };
+  const syncState=async()=>{
+    const state=await client?.takeover().catch(()=>null);
+    if(state)setTakeover(state);
+    return state;
+  };
+  const localSave = L('已保存到 Mirage，未同步至 Antigravity。请查看外部变更。','Saved in Mirage only. Review external changes before syncing to Antigravity.');
   const selectPrimary = async (slot: Routes['slots'][number], upstreamId: string) => {
     if (!client) return;
     try {
       const saved = await client.switchPrimary(slot.slotId, upstreamId, slot.targets);
-      const restart = takeover?.status === 'bridged' && antigravityModelSignature(routesRef.current) !== antigravityModelSignature(saved);
+      const latest=await syncState();
+      const restart = latest?.status === 'bridged' && antigravityModelSignature(routesRef.current) !== antigravityModelSignature(saved);
       setRoutes(saved);
       setFailure('');
-      notify(restart
+      notify(latest?.status==='external_drift'?localSave:restart
         ? L('窗口已变更，请重启 Antigravity', 'Window changed. Restart Antigravity.')
         : L('主供应商已切换，下次请求生效', 'Provider changed for the next request'));
       void window.mirageDesktop?.routesChanged?.(restart);
@@ -400,7 +435,9 @@ export default function App() {
       const changed = antigravityModelSignature(routesRef.current) !== antigravityModelSignature(saved);
       setRoutes(saved);
       void window.mirageDesktop?.routesChanged?.();
-      if (changed && takeover?.status === 'bridged') {
+      const latest=await syncState();
+      if(latest?.status==='external_drift')notify(localSave);
+      else if (changed && latest?.status === 'bridged') {
         markRestartNeeded('routes');
       } else notify(L('路由已保存，下次请求生效', 'Routes saved for the next request'));
     } catch (e) {
@@ -419,9 +456,11 @@ export default function App() {
       const saved = await client.saveUpstreams(u);
       setUpstreams(saved.upstreams);
       const updated = await client.routes().catch(() => null);
+      const latest=await syncState();
       if (updated) setRoutes(updated);
       if (!updated) warn(L('供应商已保存，请刷新路由', 'Providers saved. Refresh routes.'));
-      else if (takeover?.status === 'bridged' && antigravityModelSignature(routesRef.current) !== antigravityModelSignature(updated)) {
+      else if(latest?.status==='external_drift')notify(localSave);
+      else if (latest?.status === 'bridged' && antigravityModelSignature(routesRef.current) !== antigravityModelSignature(updated)) {
         markRestartNeeded('routes');
       } else notify(L('供应商已保存', 'Providers saved'));
       void window.mirageDesktop?.routesChanged?.();
@@ -454,11 +493,16 @@ export default function App() {
   const apply = async () => {
     try {
       if (!client) return;
-      setTakeover(await client.apply());
+      setTakeover(await client.apply(takeover?.currentSha256??'missing'));
       setPreview(await client.preview().catch(() => null));
       void window.mirageDesktop?.routesChanged?.();
       markRestartNeeded('apply');
     } catch (e) {
+      if(e instanceof Error&&e.message==='409'){
+        await refresh();
+        warn(L('外部配置再次变化，请核对后重试。','Configuration changed again. Review it and retry.'));
+        return;
+      }
       warn(
         fill(t.shell.toast.takeoverFailed, {
           e: e instanceof Error ? e.message : String(e),
@@ -517,53 +561,41 @@ export default function App() {
       );
     }
   };
-  const importBundle = async (file: File) => {
+  const previewImportBundle = async (value: unknown, options: ImportOptions = {}) => {
     if (!client) return;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SyntaxError('Invalid bundle');
+    const bundle = { ...value, preserveLocal: options.preserveLocal, expectedRevision: options.expectedRevision };
+    const preview = await client.previewConfigImport(bundle);
+    if (options.expectedRevision !== undefined && options.expectedRevision !== preview.revision) throw new Error('409');
+    setPendingImport({ preview, bundle: { ...bundle, expectedRevision: preview.revision }, onApplied: options.onApplied });
+  };
+  const importBundle = async (file: File) => {
     try {
-      const parsed = JSON.parse(await file.text());
-      const counts = (old: number, list?: unknown[]) =>
-        Array.isArray(list) ? old + ' → ' + list.length : L('不变', 'Unchanged');
-      if (
-        !window.confirm(
-          L(
-            '导入将替换相应列表。请先核对数量并保留备份。',
-            'Import replaces the supplied lists. Verify counts and keep a backup.',
-          ) +
-            '\n' +
-            L('供应商', 'Providers') +
-            ' ' +
-            counts(upstreams.length, parsed.upstreams) +
-            '\n' +
-            L('槽位', 'Slots') +
-            ' ' +
-            counts(routes.slots.length, parsed.routes?.slots),
-        )
-      )
-        return;
-      const res = await client.importConfig(parsed);
-      const needsRestart =
-        takeover?.status === 'bridged' &&
-        antigravityModelSignature(routesRef.current) !== antigravityModelSignature(res.routes);
-      setUpstreams(res.upstreams);
-      setRoutes(res.routes);
-      void window.mirageDesktop?.routesChanged?.();
-      if (needsRestart) {
-        setFailure('');
-        markRestartNeeded('routes');
-        return;
-      }
-      notify(
-        lang === 'zh'
-          ? '配置已导入（本机已有密钥自动保留）'
-          : 'Config imported (existing local keys preserved)',
-      );
+      await previewImportBundle(JSON.parse(await file.text()));
     } catch (e) {
-      warn(
-        e instanceof SyntaxError
-          ? L('文件不是有效的 JSON，请检查后重试', 'Invalid JSON. Check the file and retry.')
-          : String(e),
-      );
+      warn(e instanceof SyntaxError
+        ? L('文件不是有效的 JSON，请检查后重试', 'Invalid JSON. Check the file and retry.')
+        : L('请检查配置版本、供应商和槽位引用。', 'Check the file version, providers and slot references.'));
     }
+  };
+  const confirmImport = async () => {
+    if (!pendingImport || !client) return;
+    const res = await client.importConfig(pendingImport.bundle);
+    const latest=await syncState();
+    const needsRestart = latest?.status === 'bridged' &&
+      antigravityModelSignature(routesRef.current) !== antigravityModelSignature(res.routes);
+    setUpstreams(res.upstreams);
+    setRoutes(res.routes);
+    setPendingImport(null);
+    setFailure('');
+    void window.mirageDesktop?.routesChanged?.();
+    if (needsRestart) markRestartNeeded('routes');
+    const pending = res.upstreams.filter(u => u.repair).length;
+    if (pending) {
+      setPage('upstreams');
+      notify(L(`配置已导入，${pending} 个供应商待补齐或验证`, `Imported. ${pending} providers need credentials or verification.`));
+    } else notify(latest?.status==='external_drift'?localSave:L('配置已导入', 'Configuration imported'));
+    pendingImport.onApplied?.();
   };
   const requestBridge = async () => {
     if (!client || !takeover || switching || takeover.configInvalid) return;
@@ -718,6 +750,7 @@ export default function App() {
   return (
     <I18nContext.Provider value={lang}>
       <Workspace
+        bridge={routePage && takeover && client && status && !showGuide ? { state: takeover, toggle: requestBridge, busy: switching || saving || offline, routes } : undefined}
         page={page}
         setPage={(p) => {
           setEditor(null);
@@ -725,6 +758,19 @@ export default function App() {
           setPage(p);
           if (onboardMode === 'modal') setOnboardMode('minimized');
         }}
+        shortcuts={client && status && !showGuide ? {
+          routes,
+          jump: (id) => {
+            setSelectedSlot(id);
+            setPage('routing');
+            requestAnimationFrame(() => {
+              document.querySelector<HTMLButtonElement>('.work-row[aria-pressed=true]')?.focus();
+            });
+          },
+          create: () => { setPage('routing'); newItem(); },
+          addProvider: () => { setPage('upstreams'); setAddingProvider(true); },
+          settings: (tab) => { requestSettings(tab); setPage('settings'); },
+        } : undefined}
         mac={!!isMacElectron}
         port={offline ? undefined : status?.port}
         issue={!!(hasHealthIssue || takeover?.configInvalid)}
@@ -773,6 +819,15 @@ export default function App() {
                   </button>
                 </div>
               )}
+              {takeover?.modelsOutOfSync && <div key="unsynced" className="notice-content">
+                <span>{L('Antigravity 中的槽位与 Mirage 不一致。','The Antigravity slot list differs from Mirage.')}</span>
+                <button className="secondary-button" onClick={()=>setDecision('apply')}>{L('核对并同步…','Review & sync…')}</button>
+              </div>}
+              {lowBalance && <div key="balance" className="notice-content">
+                <span>{L('额度偏低 · ','Low balance · ')}{lowBalance}</span>
+                <button className="secondary-button" onClick={showBalances}>{L('查看余额','View balance')}</button>
+                <button className="icon-button" aria-label={t.modal.close} onClick={()=>{mutedBalance.current=lowBalance;setLowBalance('')}}><X size={14}/></button>
+              </div>}
               {requestFailure && (
                 <div key="request" className="notice-content request-problem" role="alert">
                   <span>
@@ -982,6 +1037,7 @@ export default function App() {
           <>
             {(!client || (!status && offline)) && connectionBar(t.shell.connectTitle, t.shell.connectHint)}
             {client && status && (
+              <Suspense key={page} fallback={<p role="status">{L('正在载入…','Loading…')}</p>}>
               <div className="main-view-stage" key={page}>
                 {routePage && (
                   <RouteHeader
@@ -1113,6 +1169,11 @@ export default function App() {
                       }
                     }}
                     previewLocalApps={() => client.previewLocalApps()}
+                    verifyProvider={async (provider, live, activate) => {
+                      const result = await client.verifyProvider(provider, live, activate);
+                      if (result.upstreams) setUpstreams(result.upstreams);
+                      return result;
+                    }}
                     applyLocalApps={async (ids) => {
                       const res = await client.applyLocalApps(ids);
                       setUpstreams(res.upstreams);
@@ -1137,6 +1198,7 @@ export default function App() {
                   />
                 ) : page === 'inspector' ? (
                   <LiveInspector
+                    client={client}
                     inspectId={inspectId}
                     onInspected={() => setInspectId('')}
                     records={records}
@@ -1169,8 +1231,11 @@ export default function App() {
                         )
                     }
                   />
-                ) : page === 'ecosystem' ? (
+                ) : page === 'ecosystem' || page === 'cc-switch' ? (
                   <EcosystemDeck
+                    importing={page === 'cc-switch'}
+                    setImporting={(enabled) => setPage(enabled ? 'cc-switch' : 'ecosystem')}
+                    client={client}
                     getKey={() => client.clientKey()}
                     status={status}
                     routes={routes}
@@ -1178,6 +1243,7 @@ export default function App() {
                   />
                 ) : page === 'settings' ? (
                   <SettingsDeck
+                    library={<ConfigLibrary client={client} refresh={refresh} preview={previewImportBundle} />}
                     appearance={
                       <div className="setting-block setting-appearance">
                         <label>
@@ -1214,6 +1280,7 @@ export default function App() {
                   />
                 ) : null}
               </div>
+              </Suspense>
             )}
           </>
         )}
@@ -1233,6 +1300,9 @@ export default function App() {
           />
         )}
       </Workspace>
+      {pendingImport && (
+        <ConfigImportDialog preview={pendingImport.preview} close={() => setPendingImport(null)} apply={confirmImport} />
+      )}
       <UpdateDialogs software={software} blocked={!!(showGuide || restartPrompt || decision || diagOpen || editor !== null || addingProvider)}
         details={()=>{ requestSettings('about');setPage('settings'); }} skip={()=>void skipUpdate()} />
       {restartPrompt && (
@@ -1310,6 +1380,10 @@ export default function App() {
                   'Back up the current configuration and write the local gateway and model list. Restart Antigravity to apply.',
                 )}
               </p>
+              {(drift||takeover?.modelsOutOfSync)&&<>
+                <p style={{overflowWrap:'anywhere'}}>{L('当前模型','Current models')} · {((preview?.before as {models?:{modelIds?:string[]}})?.models?.modelIds||[]).join(' · ')||'—'}<br/>{L('将写入','Proposed')} · {routes.slots.map(s=>s.displayName).join(' · ')||'—'}</p>
+                <button className="secondary-button" onClick={()=>setDecision(null)}>{L('保留外部配置','Keep external configuration')}</button>
+              </>}
               {routes.slots.length ? (
                 <button className="primary-button apply-bridge" onClick={() => void confirmMode()}>
                   {L('备份并写入', 'Back up and apply')}

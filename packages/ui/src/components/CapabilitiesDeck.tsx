@@ -1,6 +1,7 @@
+import {CircleCheck as Positive} from 'lucide-react';
 import { resolveBuiltInGuardProfile } from '../../../core/src/sanitizer/thought-guard';
-import { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Prompt } from './Workspace';
 import {
   ArrowRight,
   CheckCircle2,
@@ -9,7 +10,6 @@ import {
   Globe,
   ShieldAlert,
   Sparkles,
-  X,
   XCircle,
   Zap,
 } from 'lucide-react';
@@ -52,6 +52,44 @@ interface Props {
 }
 
 type SectionKey = 'search' | 'image' | 'guard' | 'network' | 'fast' | 'attachments';
+
+function CapabilityHeader({
+  section, icon, title, description, status, active, action, expanded, onToggle,
+}: {
+  section: SectionKey;
+  icon: ReactNode;
+  title: string;
+  description: string;
+  status: string;
+  active?: boolean;
+  action?: ReactNode;
+  expanded: boolean;
+  onToggle: (key: SectionKey) => void;
+}) {
+  const id = 'cap-' + section;
+  return (
+    <div className="cap-accordion-head">
+      <button
+        id={section === 'image' ? 'image-tools' : id + '-toggle'}
+        type="button"
+        className="cap-toggle"
+        aria-expanded={expanded}
+        aria-controls={expanded ? id : undefined}
+        aria-describedby={id + '-status'}
+        onClick={() => onToggle(section)}
+      >
+        <span className="cap-icon-box" aria-hidden="true">{icon}</span>
+        <span className="cap-head-text">
+          <strong>{title}</strong>
+          <small>{description}</small>
+        </span>
+      </button>
+      <span id={id + '-status'} className={'cap-status' + (active ? ' active' : '')}>{status}</span>
+      {action}
+      <ChevronDown size={16} aria-hidden="true" className={'cap-chevron' + (expanded ? ' open' : '')} />
+    </div>
+  );
+}
 
 function searchQualityInfo(provider: string, zh: boolean): {
   label: string;
@@ -106,10 +144,18 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
   const { lang } = useI18n();
   const zh = lang === 'zh';
 
-  // Accordion: collapsed by default so all 4 capabilities fit cleanly at a glance
   const [openKey, setOpenKey] = useState<SectionKey | null>(null);
   const showSaveError=()=>onError(zh?'保存失败，请检查配置和写入权限后重试。':'Could not save. Check configuration and write permissions, then retry.');
-  useEffect(()=>{if(imageRequest){setOpenKey('image');onImageOpened?.();document.getElementById('image-tools')?.scrollIntoView({block:'start'})}},[imageRequest,onImageOpened]);
+  useEffect(() => {
+    if (!imageRequest) return;
+    setOpenKey('image');
+    onImageOpened?.();
+    requestAnimationFrame(() => {
+      const trigger = document.getElementById('image-tools');
+      trigger?.focus({ preventScroll: true });
+      trigger?.scrollIntoView({ block: 'start' });
+    });
+  }, [imageRequest, onImageOpened]);
   const toggle = (k: SectionKey) => setOpenKey(prev => (prev === k ? null : k));
 
   const [searchMode, setSearchMode] = useState(state?.search.mode ?? 'auto');
@@ -163,11 +209,13 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
   const [netRowBusy, setNetRowBusy] = useState<Record<string, boolean>>({});
   const [netResults, setNetResults] = useState<Record<string, { ok: boolean; latencyMs: number; advice?: NetworkAdvice; error?: string; note?: string }>>({});
 
-  // Slot capability probe right inside Card 4
   const probeableSlots = routes.slots.filter(s => s.targets.length > 0);
-  const [probeSlotId, setProbeSlotId] = useState(routes.defaultSlotId || probeableSlots[0]?.slotId || '');
+  const [probeSelection, setProbeSelection] = useState('');
+  const probeSlotId = probeableSlots.find(s => s.slotId === probeSelection)?.slotId
+    ?? probeableSlots.find(s => s.slotId === routes.defaultSlotId)?.slotId
+    ?? probeableSlots[0]?.slotId ?? '';
   const [probingSlot, setProbingSlot] = useState(false);
-  const [probeMsg, setProbeMsg] = useState('');
+  const [probeMsg, setProbeMsg] = useState<{ok: boolean; message: string} | null>(null);
 
   useEffect(() => {
     if (!state) return;
@@ -202,14 +250,25 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
     setGuardDrafts(next);
   }, [upstreams]);
 
-  useEffect(() => {
-    if (!probeSlotId && (routes.defaultSlotId || probeableSlots[0]?.slotId)) {
-      setProbeSlotId(routes.defaultSlotId || probeableSlots[0]?.slotId || '');
-    }
-  }, [probeSlotId, routes.defaultSlotId, probeableSlots]);
-
   const eff = state?.effective;
   const enabledUpstreams = upstreams.filter(u => u.enabled);
+  const guardedCount = enabledUpstreams.filter(u => u.maxThoughtChars !== 0 || u.streamIdleTimeoutMs !== 0).length;
+  const directCount = enabledUpstreams.filter(u => u.networkMode === 'direct').length;
+  const proxyCount = enabledUpstreams.filter(u => u.networkMode === 'system-proxy').length;
+  const autoCount = enabledUpstreams.length - directCount - proxyCount;
+  const networkStatus = [
+    autoCount && (zh ? `自动 ${autoCount}` : `Auto ${autoCount}`),
+    directCount && (zh ? `直连 ${directCount}` : `Direct ${directCount}`),
+    proxyCount && (zh ? `代理 ${proxyCount}` : `Proxy ${proxyCount}`),
+  ].filter(Boolean).join(' · ');
+  const unavailable = zh ? '状态未知' : 'Status unavailable';
+  const off = zh ? '已关闭' : 'Off';
+  const noProviders = zh ? '无启用的供应商' : 'No enabled providers';
+  const searchLabels: Record<string, string> = {
+    off, 'bing-rss': zh ? 'Bing 中文 RSS' : 'Bing CN RSS',
+    'gemini-reuse': 'Gemini', tavily: 'Tavily', bocha: zh ? '博查' : 'Bocha',
+    brave: 'Brave', searxng: 'SearXNG', 'native-auto': zh ? '自动' : 'Automatic',
+  };
 
   const handleSaveSidecars = async () => {
     onRetry();setSaving(true);
@@ -333,64 +392,54 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
   const handleProbeSlot = async () => {
     if (!probeSlotId || !window.confirm(zh ? '将发起真实模型请求，可能产生费用。继续吗？' : 'Send live model requests? Charges may apply.')) return;
     setProbingSlot(true);
-    setProbeMsg('');
+    setProbeMsg(null);
     try {
       const res = await onProbeSlot(probeSlotId);
-      if(!res.ok){setProbeMsg(zh ? '测试未通过，请查看请求记录。' : 'Probe failed. Check Requests for details.');return;}
-      setProbeMsg(
-        zh
-          ? `实测完成（${Math.round(res.totalMs)}ms），能力档案已更新并持久化。`
-          : `Verified in ${Math.round(res.totalMs)}ms; capability profile persisted.`,
-      );
+      const message = res.ok
+        ? (zh ? `实测完成，用时 ${Math.round(res.totalMs)} ms` : `Probe completed in ${Math.round(res.totalMs)} ms`)
+        : (zh ? '测试未通过，请查看请求记录。' : 'Probe failed. Check Requests for details.');
+      setProbeMsg({ ok: res.ok, message });
     } catch (e) {
-      setProbeMsg(e instanceof Error ? e.message : String(e));
+      setProbeMsg({ ok: false, message: e instanceof Error ? e.message : String(e) });
     } finally {
       setProbingSlot(false);
     }
   };
 
   return (
-    <div style={{ display: 'grid', gap: 10 }}>
-      <p className="muted" style={{ margin: '0 0 4px' }}>
-        {zh
-          ? '展开查看各项能力的配置、运行状态与测试选项。'
-          : 'Automatically back-fill native Antigravity tool capabilities for any third-party model. Click any row to customize.'}
-      </p>
-
-      {/* ── 1. Web Search ── */}
+    <div className="capabilities-deck">
+      <div className="cap-group">
+        <h2>{zh ? '工具服务' : 'Tools'}</h2>
+        <div className="cap-group-surface">
       <section className="cap-accordion">
-        <div className="cap-accordion-head" onClick={() => toggle('search')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('search'); }}>
-          <div className="cap-icon-box"><IconWebSearch size={17} /></div>
-          <div className="cap-head-text">
-            <strong>{zh ? '联网搜索' : 'Web Search (googleSearch)'}</strong>
-            <small>{zh ? '修复非 Gemini 模型调用 search_web 失效，自动合成引用卡片' : 'Fixes search_web on non-Gemini models with synthesized citations'}</small>
-          </div>
-          <span className={'mini-tag ' + (eff?.search.activeTier === 'off' ? 'amber' : eff?.search.activeTier === 'bing-rss' ? 'amber' : 'green')}>
-            {eff ? (zh ? eff.search.activeLabel : ({
-              'off':'Off','bing-rss':'Bing CN RSS · No key required','gemini-reuse':'Gemini '+(eff.search.activeLabel.match(/[(].+[)]/)?.[0] ?? ''),
-              'tavily':'Tavily Search','bocha':'Bocha AI Search','brave':'Brave Search','searxng':'Self-hosted SearXNG','native-auto':'Automatic'
-            } as Record<string,string>)[eff.search.activeTier] ?? eff.search.activeTier) : zh ? '自动瀑布流' : 'Auto Cascade'}
-          </span>
-          <button
-            type="button"
-            className="secondary-button"
-            style={{ padding: '5px 10px', fontSize: 11.5 }}
-            disabled={testingSearch}
-            onClick={e => { e.stopPropagation(); void handleTestSearch(); }}
-          >
-            <Zap size={12} />
-            <span>{testingSearch ? (zh ? '测试中…' : 'Testing…') : (zh ? '测试连通性' : 'Test')}</span>
-          </button>
-          <ChevronDown size={15} className={'cap-chevron' + (openKey === 'search' ? ' open' : '')} />
-        </div>
-
+        <CapabilityHeader
+          section="search"
+          expanded={openKey === 'search'}
+          onToggle={toggle}
+          icon={<IconWebSearch size={18} />}
+          title={zh ? '联网搜索' : 'Web search'}
+          description={zh ? '选择搜索引擎，配置密钥与自建服务' : 'Choose a search service and configure access keys'}
+          status={eff ? searchLabels[eff.search.activeTier] ?? eff.search.activeTier : unavailable}
+          active={!!eff && eff.search.activeTier !== 'off'}
+          action={
+            <button type="button" className="secondary-button" disabled={testingSearch} onClick={() => void handleTestSearch()}>
+              {testingSearch ? (zh ? '测试中…' : 'Testing…') : (zh ? '测试连通性' : 'Test search')}
+            </button>
+          }
+        />
         {openKey === 'search' && (
-          <div className="cap-accordion-body">
+          <div className="cap-accordion-body" id="cap-search">
+            {eff && (
+              <p className="muted">
+                {zh ? `当前使用「${eff.search.activeLabel}」。连通性测试使用已保存的配置。`
+                  : `Testing uses the saved configuration (${searchLabels[eff.search.activeTier] ?? eff.search.activeTier}).`}
+              </p>
+            )}
             <div className="form-grid">
               <label className="full">
                 {zh ? '搜索策略' : 'Search Strategy'}
                 <select value={searchMode} onChange={e => setSearchMode(e.target.value)}>
-                  <option value="auto">{zh ? '自动瀑布流（推荐：Gemini → Tavily/博查 → Bing 中文 RSS 兜底）' : 'Auto Cascade (Recommended)'}</option>
+                  <option value="auto">{zh ? '自动选择可用的搜索服务（推荐）' : 'Auto Cascade (Recommended)'}</option>
                   <option value="gemini">{zh ? '优先复用 Gemini 原生搜索' : 'Prefer Gemini Native'}</option>
                   <option value="tavily">Tavily Search API</option>
                   <option value="bocha">{zh ? '博查 Bocha AI Search（国内直连）' : 'Bocha AI Search (CN Direct)'}</option>
@@ -420,7 +469,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
 
             <div className="cap-footer-bar">
               <div className="cap-links-row">
-                <span className="muted" style={{ fontSize: 11.5 }}>{zh ? '获取免费额度：' : 'Get free quota:'}</span>
+                <span className="muted" style={{ fontSize: 12 }}>{zh ? '获取免费额度：' : 'Get free quota:'}</span>
                 <a className="ext-pill" href="https://app.tavily.com" target="_blank" rel="noreferrer">
                   <span>Tavily Search API</span>
                   <ExternalLink size={11} />
@@ -444,40 +493,28 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
         )}
       </section>
 
-      {/* ── 2. Image Generation ── */}
       <section className="cap-accordion">
-        <div id="image-tools" className="cap-accordion-head" onClick={() => toggle('image')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('image'); }}>
-          <div className="cap-icon-box"><IconImageGen size={17} /></div>
-          <div className="cap-head-text">
-            <strong>{zh ? '图片生成' : 'Image Generation (generate_image)'}</strong>
-            <small>{zh ? '自动分流生图请求；无生图渠道时安全软降级，防止纯文本模型报错' : 'Routes image requests or gracefully soft-degrades when unconfigured'}</small>
-          </div>
-          <span className={'mini-tag ' + (eff?.image.ready ? 'green' : 'amber')}>
-            {eff?.image.ready
-              ? (zh ? `已就绪 · ${eff.image.resolvedUpstreamName}` : `Ready · ${eff.image.resolvedUpstreamName}`)
-              : (zh ? '未配置（安全软降级）' : 'Not configured (Safe fallback)')}
-          </span>
-          <ChevronDown size={15} className={'cap-chevron' + (openKey === 'image' ? ' open' : '')} />
-        </div>
-
+        <CapabilityHeader
+          section="image"
+          expanded={openKey === 'image'}
+          onToggle={toggle}
+          icon={<IconImageGen size={18} />}
+          title={zh ? '图片生成' : 'Image generation'}
+          description={zh ? '指定生图模型，接入 Antigravity MCP' : 'Choose an image model and connect Antigravity MCP'}
+          status={!eff ? unavailable : eff.image.mode === 'off' ? off
+            : eff.image.ready ? eff.image.resolvedUpstreamName || (zh ? '已就绪' : 'Ready')
+            : (zh ? '未配置' : 'Not configured')}
+          active={eff?.image.ready}
+        />
         {openKey === 'image' && (
-          <div className="cap-accordion-body">
-            {!eff?.image.ready && (
+          <div className="cap-accordion-body" id="cap-image">
+            {!eff?.image.ready && imageMode !== 'off' && (
               <div className="cap-guide-box">
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
                   <ShieldAlert size={15} style={{ color: 'var(--warn)', flex: 'none', marginTop: 2 }} />
                   <div style={{ fontSize: 12, lineHeight: 1.6 }}>
-                    <strong>{zh ? '如何开启图片生成？（任选其一，不配置也不会报错）' : 'How to enable Image Generation?'}</strong>
-                    <div className="muted" style={{ marginTop: 3 }}>
-                      {zh
-                        ? '1. 在左侧「供应商」中添加任意支持生图的渠道（硅基流动免费 FLUX、OpenAI、Gemini、火山或智谱），回到这里会自动识别启用；'
-                        : '1. Add any image-capable provider (SiliconFlow free FLUX, OpenAI, Gemini, Volcengine, or Zhipu) in Providers — auto-detected here;'}
-                    </div>
-                    <div className="muted">
-                      {zh
-                        ? '2. 或在下方将策略切换为「手动指定」，从已有供应商中绑定一个生图模型后点击保存。'
-                        : '2. Or switch mode below to Custom and bind an existing provider + image model.'}
-                    </div>
+                    {zh ? '添加支持生图的供应商，或在下方手动指定现有供应商和模型。'
+                      : 'Add an image provider or choose an existing provider and model below.'}
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -505,7 +542,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
               <label className={imageMode === 'custom' ? '' : 'full'}>
                 {zh ? '生图分流策略' : 'Image Routing Mode'}
                 <select value={imageMode} onChange={e => setImageMode(e.target.value)}>
-                  <option value="auto">{zh ? '自动复用（推荐：自动识别可用生图供应商；无渠道时软降级提示）' : 'Auto Reuse (Recommended)'}</option>
+                  <option value="auto">{zh ? '自动识别可用的生图供应商（推荐）' : 'Auto Reuse (Recommended)'}</option>
                   <option value="custom">{zh ? '手动指定供应商与生图模型' : 'Custom Provider & Model'}</option>
                   <option value="off">{zh ? '关闭拦截（直接透传给主模型）' : 'Off'}</option>
                 </select>
@@ -542,10 +579,12 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
             </div>
 
             <div className="cap-footer-bar">
-              <span className="muted" style={{ fontSize: 11.5 }}>
-                {eff?.image.ready
+              <span className="muted" style={{ fontSize: 12 }}>
+                {eff?.image.mode === 'off'
+                  ? (zh ? '生图请求将交给主模型。' : 'Image requests go to the primary model.')
+                  : eff?.image.ready
                   ? (zh ? `当前生效：${eff.image.resolvedUpstreamName} · ${eff.image.resolvedModel}` : `Active: ${eff.image.resolvedUpstreamName} · ${eff.image.resolvedModel}`)
-                  : (zh ? '未配置时触发 generate_image 将返回友好中文指引，零 400/500 报错。' : 'Gracefully returns guidance when unconfigured.')}
+                  : (zh ? '未配置生图服务时，调用 generate_image 会返回配置指引。' : 'Gracefully returns guidance when unconfigured.')}
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 {onInstallMcp && (
@@ -558,8 +597,8 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                     {mcpInstalling
                       ? (zh ? '接入中…' : 'Installing…')
                       : mcpInstalled
-                        ? (zh ? '✓ 已接入反重力 MCP 生图' : '✓ Antigravity MCP Ready')
-                        : (zh ? '一键接入反重力 MCP 生图' : 'Install Antigravity MCP Tool')}
+                        ? (zh ? '已接入 Antigravity MCP' : 'Antigravity MCP Ready')
+                        : (zh ? '接入 Antigravity MCP' : 'Install Antigravity MCP Tool')}
                   </button>
                 )}
                 <button type="button" className="primary-button" disabled={saving} onClick={() => void handleSaveSidecars()}>
@@ -570,55 +609,70 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
           </div>
         )}
       </section>
-
-      {/* ── 3. Thought Guard & Stream Idle Watchdog ── */}
-      <section className="cap-accordion">
-        <div className="cap-accordion-head" onClick={() => toggle('guard')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('guard'); }}>
-          <div className="cap-icon-box"><IconThoughtGuard size={17} /></div>
-          <div className="cap-head-text">
-            <strong>{zh ? '思考防空转与断流守护' : 'Thought Guard & Stream Watchdog'}</strong>
-            <small>{zh ? '处理重复推理、长时间没有正文和流式断连' : 'Intercepts runaway thinking & stalled streams automatically'}</small>
-          </div>
-          <span className="mini-tag green">{zh ? `已守护 ${enabledUpstreams.length} 个供应商` : `Guarding ${enabledUpstreams.length}`}</span>
-          <ChevronDown size={15} className={'cap-chevron' + (openKey === 'guard' ? ' open' : '')} />
         </div>
+      </div>
 
+      <div className="cap-group">
+        <h2>{zh ? '连接与稳定性' : 'Connectivity & reliability'}</h2>
+        <div className="cap-group-surface">
+      <section className="cap-accordion">
+        <CapabilityHeader
+          section="guard"
+          expanded={openKey === 'guard'}
+          onToggle={toggle}
+          icon={<IconThoughtGuard size={18} />}
+          title={zh ? '思考与断流守护' : 'Thinking & stream guard'}
+          description={zh ? '限制重复推理，设置超时和中断后的处理方式' : 'Set thinking limits, timeouts and recovery behavior'}
+          status={!enabledUpstreams.length ? noProviders
+            : zh ? `已守护 ${guardedCount} / ${enabledUpstreams.length}` : `Guarding ${guardedCount} / ${enabledUpstreams.length}`}
+          active={guardedCount > 0}
+        />
         {openKey === 'guard' && (
-          <div className="cap-accordion-body">
-            <div className="cap-compat-grid">
-              <div className="cap-compat-item">
-                <Sparkles size={14} style={{ color: 'var(--warn)', flex: 'none', marginTop: 1 }} />
-                <div>
-                  <strong>{zh ? '高风险长思考模型（自动严格档）' : 'Unbounded-Thinking Models (Auto Strict)'}</strong>
-                  <small className="muted">
-                    {zh
-                      ? 'MiniMax、豆包、DeepSeek R1 等默认 12,000 字，断流超时 35 秒。重复推理会提前触发接续。'
-                      : 'MiniMax, Doubao and R1 default to 12K characters and 35 s idle. Repetition can trigger earlier continuation.'}
-                  </small>
-                </div>
-              </div>
-              <div className="cap-compat-item">
-                <CheckCircle2 size={14} style={{ color: 'var(--ok)', flex: 'none', marginTop: 1 }} />
-                <div>
-                  <strong>{zh ? '通用模型（自动标准档）' : 'General Models (Auto Standard)'}</strong>
-                  <small className="muted">
-                    {zh
-                      ? '默认 28,000 字，断流超时 60 秒。高强度工具任务在输出额度允许时可用 56,000 字。手动上限优先，接续可能额外计费。'
-                      : '28K characters and 60 s idle. High-effort tool tasks allow 56K if the output budget permits. Manual limits take priority. Continuations may cost extra.'}
-                  </small>
-                </div>
-              </div>
-            </div>
-
+          <div className="cap-accordion-body" id="cap-guard">
             <p className="muted">
-              {zh ? '接续与工具纠错合计最多追加一次，可能额外计费。接续最长 60 秒，普通任务最多 2,048 个输出 token，高强度任务最多 4,096 个，原有较低上限优先。'
-                : 'One extra generation at most for continuation or tool correction. Charges may apply. Continuations allow 60 s and up to 2,048 output tokens, or 4,096 for high effort. Lower limits take priority.'}
+              {zh ? '选择策略立即生效。手动修改上限后，请在该行保存。接续和工具纠错最多追加一次请求，可能产生费用。'
+                : 'Presets apply immediately. Save manual limits per row. Continuation or tool correction may incur one extra request.'}
             </p>
-            <p className="muted">{zh
-              ? '动态响应按任务选择上限。低强度、常规工具或短输出任务为 16K 字 / 60 秒，常规推理为 28K / 120 秒，高强度工具任务在输出额度至少为 16,384 token 时为 56K / 180 秒。严格档最多 12K / 60 秒。时间从首个思考片段起算，收到后续片段时检查。断流单独计时。'
-              : 'Responsive limits are 16K chars / 60s for low effort, short outputs or routine tool use, 28K / 120s for standard reasoning, and 56K / 180s for high-effort tools with at least 16,384 output tokens. Strict models stay at 12K / 60s. Time is checked on frames after thinking starts. Idle timeout is separate.'}</p>
+            <details className="cap-help">
+              <summary>{zh ? '高级说明 · 自动档、动态响应与接续上限' : 'Advanced · presets and continuation limits'}</summary>
+              <div className="cap-compat-grid">
+                <div className="cap-compat-item">
+                  <Sparkles size={14} style={{ color: 'var(--warn)', flex: 'none', marginTop: 1 }} />
+                  <div>
+                    <strong>{zh ? '高风险长思考模型（自动严格档）' : 'Unbounded-Thinking Models (Auto Strict)'}</strong>
+                    <small className="muted">
+                      {zh
+                        ? 'MiniMax、豆包、DeepSeek R1 等默认 12,000 字，断流超时 35 秒。重复推理会提前触发接续。'
+                        : 'MiniMax, Doubao and R1 default to 12K characters and 35 s idle. Repetition can trigger earlier continuation.'}
+                    </small>
+                  </div>
+                </div>
+                <div className="cap-compat-item">
+                  <CheckCircle2 size={14} style={{ color: 'var(--ok)', flex: 'none', marginTop: 1 }} />
+                  <div>
+                    <strong>{zh ? '通用模型（自动标准档）' : 'General Models (Auto Standard)'}</strong>
+                    <small className="muted">
+                      {zh
+                        ? '默认 28,000 字，断流超时 60 秒。高强度工具任务在输出额度允许时可用 56,000 字。手动上限优先，接续可能额外计费。'
+                        : '28K characters and 60 s idle. High-effort tool tasks allow 56K if the output budget permits. Manual limits take priority. Continuations may cost extra.'}
+                    </small>
+                  </div>
+                </div>
+              </div>
+
+              <p className="muted">
+                {zh ? '接续与工具纠错合计最多追加一次，可能额外计费。接续最长 60 秒，普通任务最多 2,048 个输出 token，高强度任务最多 4,096 个，原有较低上限优先。'
+                  : 'One extra generation at most for continuation or tool correction. Charges may apply. Continuations allow 60 s and up to 2,048 output tokens, or 4,096 for high effort. Lower limits take priority.'}
+              </p>
+              <p className="muted">{zh
+                ? '动态响应按任务选择上限。低强度、常规工具或短输出任务为 16K 字 / 60 秒，常规推理为 28K / 120 秒，高强度工具任务在输出额度至少为 16,384 token 时为 56K / 180 秒。严格档最多 12K / 60 秒。时间从首个思考片段起算，收到后续片段时检查。断流单独计时。'
+                : 'Responsive limits are 16K chars / 60s for low effort, short outputs or routine tool use, 28K / 120s for standard reasoning, and 56K / 180s for high-effort tools with at least 16,384 output tokens. Strict models stay at 12K / 60s. Time is checked on frames after thinking starts. Idle timeout is separate.'}</p>
+            </details>
             {enabledUpstreams.length === 0 ? (
-              <div className="empty compact">{zh ? '暂无已启用的供应商' : 'No enabled providers'}</div>
+              <div className="cap-empty">
+                <span className="muted">{noProviders}</span>
+                <button className="secondary-button" onClick={onGoUpstreams}>{zh ? '管理供应商' : 'Manage providers'}</button>
+              </div>
             ) : (
               <div className="guard-table">
                 <div className="guard-table-head">
@@ -693,7 +747,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                           type="number"
                           min={0}
                           step={2000}
-                          aria-label={zh ? '思考上限字符' : 'Max thought chars'}
+                          aria-label={zh ? `${u.name} 思考上限字符` : `${u.name} max thought chars`}
                           value={d.maxThoughtChars}
                           onChange={e => setGuardDrafts(prev => ({ ...prev, [u.id]: { ...d, maxThoughtChars: Number(e.target.value) } }))}
                         />
@@ -706,7 +760,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                           min={0}
                           step={5}
                           disabled={responsive}
-                          aria-label={zh ? '断流超时秒' : 'Idle timeout seconds'}
+                          aria-label={zh ? `${u.name} 断流超时秒` : `${u.name} idle timeout seconds`}
                           value={d.streamIdleTimeoutSec}
                           onChange={e => setGuardDrafts(prev => ({ ...prev, [u.id]: { ...d, streamIdleTimeoutSec: Number(e.target.value) } }))}
                         />
@@ -773,64 +827,60 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
         )}
       </section>
 
-      {/* ── 4. Outbound Network & Proxy Routing (Direct vs System Proxy) ── */}
       <section className="cap-accordion">
-        <div className="cap-accordion-head" onClick={() => toggle('network')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('network'); }}>
-          <div className="cap-icon-box"><IconNetworkRoute size={17} /></div>
-          <div className="cap-head-text">
-            <strong>{zh ? '出站网络与代理分流' : 'Outbound Network & Proxy Routing'}</strong>
-            <small>{zh ? '国内厂商强制直连防代理拖慢/拦截，海外厂商走本机系统代理（无需开 TUN）' : 'Force Direct for domestic providers or System Proxy for overseas endpoints without TUN'}</small>
-          </div>
-          <span className="mini-tag green">
-            {(() => {
-              const directCount = enabledUpstreams.filter(u => u.networkMode === 'direct').length;
-              const proxyCount = enabledUpstreams.filter(u => u.networkMode === 'system-proxy').length;
-              if (!directCount && !proxyCount) return zh ? '全部自动' : 'All Auto';
-              return zh ? `直连 ${directCount} · 代理 ${proxyCount}` : `Direct ${directCount} · Proxy ${proxyCount}`;
-            })()}
-          </span>
-          <button
-            type="button"
-            className="secondary-button"
-            style={{ padding: '5px 10px', fontSize: 11.5 }}
-            disabled={netBenchmarking || enabledUpstreams.length === 0}
-            onClick={e => { e.stopPropagation(); setOpenKey('network'); void handleNetBenchmarkAll(); }}
-          >
-            <Zap size={12} />
-            <span>{netBenchmarking ? (zh ? '测速中…' : 'Testing…') : (zh ? '对比测速' : 'Benchmark')}</span>
-          </button>
-          <ChevronDown size={15} className={'cap-chevron' + (openKey === 'network' ? ' open' : '')} />
-        </div>
-
+        <CapabilityHeader
+          section="network"
+          expanded={openKey === 'network'}
+          onToggle={toggle}
+          icon={<IconNetworkRoute size={18} />}
+          title={zh ? '网络与代理' : 'Network & proxy'}
+          description={zh ? '按供应商选择直连或系统代理' : 'Choose a direct connection or system proxy per provider'}
+          status={networkStatus || noProviders}
+          action={
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={netBenchmarking || !enabledUpstreams.length}
+              onClick={() => { setOpenKey('network'); void handleNetBenchmarkAll(); }}
+            >
+              {netBenchmarking ? (zh ? '测速中…' : 'Testing…') : (zh ? '对比测速' : 'Benchmark')}
+            </button>
+          }
+        />
         {openKey === 'network' && (
-          <div className="cap-accordion-body">
-            <div className="cap-compat-grid">
-              <div className="cap-compat-item">
-                <CheckCircle2 size={14} style={{ color: 'var(--ok)', flex: 'none', marginTop: 1 }} />
-                <div>
-                  <strong>{zh ? '什么时候选「强制直连」？' : 'When to use Direct?'}</strong>
-                  <small className="muted">
-                    {zh
-                      ? 'DeepSeek、火山方舟、智谱、MiniMax、硅基流动等国内接口——绕开本机代理，避免被节点阻断或平白多绕一圈超高延迟。'
-                      : 'Domestic endpoints (DeepSeek, Volcengine, Zhipu, MiniMax) — bypasses proxy to avoid blocks & extra latency.'}
-                  </small>
+          <div className="cap-accordion-body" id="cap-network">
+            <details className="cap-help">
+              <summary>{zh ? '如何选择直连或系统代理？' : 'When should I use a proxy?'}</summary>
+              <div className="cap-compat-grid">
+                <div className="cap-compat-item">
+                  <CheckCircle2 size={14} style={{ color: 'var(--ok)', flex: 'none', marginTop: 1 }} />
+                  <div>
+                    <strong>{zh ? '什么时候选「强制直连」？' : 'When to use Direct?'}</strong>
+                    <small className="muted">
+                      {zh
+                        ? 'DeepSeek、火山方舟、智谱、MiniMax、硅基流动等国内接口——绕开本机代理，避免被节点阻断或平白多绕一圈超高延迟。'
+                        : 'Domestic endpoints (DeepSeek, Volcengine, Zhipu, MiniMax) — bypasses proxy to avoid blocks & extra latency.'}
+                    </small>
+                  </div>
+                </div>
+                <div className="cap-compat-item">
+                  <Globe size={14} style={{ color: 'var(--accent)', flex: 'none', marginTop: 1 }} />
+                  <div>
+                    <strong>{zh ? '什么时候选「本机系统代理」？' : 'When to use System Proxy?'}</strong>
+                    <small className="muted">
+                      {zh
+                        ? 'Google Gemini、OpenAI、Anthropic、Agnes 等海外接口——自动读取 macOS / Windows 系统代理，无需开启全局 TUN。'
+                        : 'Overseas APIs (Gemini, OpenAI, Anthropic) — automatically uses OS HTTP/HTTPS proxy without TUN.'}
+                    </small>
+                  </div>
                 </div>
               </div>
-              <div className="cap-compat-item">
-                <Globe size={14} style={{ color: 'var(--accent)', flex: 'none', marginTop: 1 }} />
-                <div>
-                  <strong>{zh ? '什么时候选「本机系统代理」？' : 'When to use System Proxy?'}</strong>
-                  <small className="muted">
-                    {zh
-                      ? 'Google Gemini、OpenAI、Anthropic、Agnes 等海外接口——自动读取 macOS / Windows 系统代理，无需开启全局 TUN。'
-                      : 'Overseas APIs (Gemini, OpenAI, Anthropic) — automatically uses OS HTTP/HTTPS proxy without TUN.'}
-                  </small>
-                </div>
-              </div>
-            </div>
-
+            </details>
             {enabledUpstreams.length === 0 ? (
-              <div className="empty compact">{zh ? '暂无已启用的供应商' : 'No enabled providers'}</div>
+              <div className="cap-empty">
+                <span className="muted">{noProviders}</span>
+                <button className="secondary-button" onClick={onGoUpstreams}>{zh ? '管理供应商' : 'Manage providers'}</button>
+              </div>
             ) : (
               <>
                 <div className="guard-table">
@@ -916,7 +966,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                               </span>
                             );
                           })() : (
-                            <span className="muted" style={{ fontSize: 11 }}>—</span>
+                            <span className="muted" style={{ fontSize: 12 }}>—</span>
                           )}
                         </div>
                       </div>
@@ -926,7 +976,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
 
                 {Object.entries(netResults).some(([id, r]) => r.advice && r.advice.recommended !== (upstreams.find(u => u.id === id)?.networkMode ?? 'auto')) && (
                   <div className="cap-footer-bar">
-                    <span className="muted" style={{ fontSize: 11.5 }}>
+                    <span className="muted" style={{ fontSize: 12 }}>
                       {zh ? '检测到更优出站链路，可一键应用全部推荐模式。' : 'Faster routes detected; apply all recommendations in one click.'}
                     </span>
                     <button type="button" className="primary-button" onClick={() => void handleApplyAllRecommendedNet()}>
@@ -939,8 +989,12 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
           </div>
         )}
       </section>
+        </div>
+      </div>
 
-      {/* ── 5. Subagent & Fast-Tier Brain Routing ── */}
+      <div className="cap-group">
+        <h2>{zh ? '模型分流与实测' : 'Routing & model tests'}</h2>
+        <div className="cap-group-surface">
       {(() => {
         const activeSubCount = [eff?.subagents?.browser?.ready, eff?.subagents?.research?.ready, eff?.fast?.ready].filter(Boolean).length;
         const browserEffectiveModel = browserModel || enabledUpstreams.find(u => u.id === browserUpstreamId)?.defaultModel || '';
@@ -951,28 +1005,26 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
         );
         return (
       <section className="cap-accordion">
-        <div className="cap-accordion-head" onClick={() => toggle('fast')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('fast'); }}>
-          <div className="cap-icon-box"><Zap size={16} /></div>
-          <div className="cap-head-text">
-            <strong>{zh ? '子代理与后台模型分流' : 'Subagent & Fast-Tier Brain Routing'}</strong>
-            <small>{zh ? '保留原生 Harness，按需为 browser（视觉）/ research（长上下文）/ 后台轻量任务分配专属大脑' : 'Preserves native harness while routing browser, research, and background turns to dedicated brains'}</small>
-          </div>
-          <span className={'mini-tag ' + (activeSubCount > 0 ? 'green' : '')}>
-            {activeSubCount > 0
-              ? (zh ? `已启用 ${activeSubCount} 项分流` : `${activeSubCount} Active`)
-              : (zh ? '未启用（均跟随主脑）' : 'Off (All Use Primary)')}
-          </span>
-          <ChevronDown size={15} className={'cap-chevron' + (openKey === 'fast' ? ' open' : '')} />
-        </div>
-
+        <CapabilityHeader
+          section="fast"
+          expanded={openKey === 'fast'}
+          onToggle={toggle}
+          icon={<Zap size={18} />}
+          title={zh ? '子代理与后台任务' : 'Subagents & background tasks'}
+          description={zh ? '为浏览器、代码调研和轻量任务分配模型' : 'Assign models to browsing, research and utility tasks'}
+          status={!eff ? unavailable : activeSubCount
+            ? (zh ? `已分流 ${activeSubCount} / 3` : `${activeSubCount} / 3 routed`)
+            : (zh ? '跟随主模型' : 'Using primary')}
+          active={activeSubCount > 0}
+        />
         {openKey === 'fast' && (
-          <div className="cap-accordion-body">
+          <div className="cap-accordion-body" id="cap-fast">
             {/* Sub-panel A: Browser Subagent */}
             <div className="cap-subpanel" style={{ marginBottom: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
                 <div>
                   <strong style={{ fontSize: 12.5 }}>{zh ? '浏览器子代理（browser）' : 'Browser Subagent (browser)'}</strong>
-                  <div className="muted" style={{ fontSize: 11 }}>{zh ? '识别 webview_browser 工具指纹，100% 保留原生浏览器窗格与人工接管，推荐绑定「快 + 原生视觉」模型' : 'Matches webview_browser fingerprint; keeps native webview pane — recommend fast Vision model'}</div>
+                  <div className="muted" style={{ fontSize: 12 }}>{zh ? '优先选择支持截图的视觉模型，保留原生浏览器和人工接管。' : 'Use a vision model for screenshots in the native browser.'}</div>
                 </div>
                 <span className={'mini-tag ' + (eff?.subagents?.browser?.ready ? 'green' : '')}>
                   {eff?.subagents?.browser?.ready ? (zh ? eff.subagents.browser.activeLabel : eff.subagents.browser.activeLabel.replace(/^已启用/, 'Enabled')) : (zh ? '视觉推荐' : 'Vision')}
@@ -983,7 +1035,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                   {zh ? '分流策略' : 'Routing Mode'}
                   <select value={browserMode} onChange={e => setBrowserMode(e.target.value)}>
                     <option value="off">{zh ? '跟随当前主模型（默认）' : 'Follow Primary Model (Default)'}</option>
-                    <option value="custom">{zh ? '指定专属视觉大脑（出错自动回退主脑）' : 'Dedicated Vision Brain (Auto-Fallback)'}</option>
+                    <option value="custom">{zh ? '指定视觉模型（失败时使用主模型）' : 'Vision model with fallback to primary'}</option>
                   </select>
                 </label>
                 {browserMode === 'custom' && (
@@ -1027,7 +1079,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
                 <div>
                   <strong style={{ fontSize: 12.5 }}>{zh ? '代码调研子代理（research）' : 'Research Subagent (research)'}</strong>
-                  <div className="muted" style={{ fontSize: 11 }}>{zh ? '仅匹配只读检索沙箱子代理（绝不误伤主代理和写代码子代理），推荐绑定「低价长上下文」模型省旗舰额度' : 'Matches read-only research subagents only (never coding turns) — recommend cheap long-context model'}</div>
+                  <div className="muted" style={{ fontSize: 12 }}>{zh ? '只读代码检索适合使用长上下文模型。' : 'Use a long-context model for read-only code research.'}</div>
                 </div>
                 <span className={'mini-tag ' + (eff?.subagents?.research?.ready ? 'green' : '')}>
                   {eff?.subagents?.research?.ready ? (zh ? eff.subagents.research.activeLabel : eff.subagents.research.activeLabel.replace(/^已启用/, 'Enabled')) : (zh ? '长上下文省额度' : 'Long Context')}
@@ -1038,7 +1090,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                   {zh ? '分流策略' : 'Routing Mode'}
                   <select value={researchMode} onChange={e => setResearchMode(e.target.value)}>
                     <option value="off">{zh ? '跟随当前主模型（默认）' : 'Follow Primary Model (Default)'}</option>
-                    <option value="custom">{zh ? '指定专属调研大脑（出错自动回退主脑）' : 'Dedicated Research Brain (Auto-Fallback)'}</option>
+                    <option value="custom">{zh ? '指定调研模型（失败时使用主模型）' : 'Research model with fallback to primary'}</option>
                   </select>
                 </label>
                 {researchMode === 'custom' && (
@@ -1077,7 +1129,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
                 <div>
                   <strong style={{ fontSize: 12.5 }}>{zh ? '后台轻量任务（Fast Tier）' : 'Background Utility Tasks (Fast Tier)'}</strong>
-                  <div className="muted" style={{ fontSize: 11 }}>{zh ? '起对话标题、/compact 压缩等无工具轻量请求自动分流至高速廉价通道' : 'Offloads title generation & compaction (no tools/images) to a fast cheap model'}</div>
+                  <div className="muted" style={{ fontSize: 12 }}>{zh ? '用轻量模型生成标题或压缩对话。' : 'Use a lightweight model for titles and compaction.'}</div>
                 </div>
                 <span className={'mini-tag ' + (eff?.fast?.ready ? 'green' : '')}>
                   {eff?.fast?.ready ? (zh ? eff.fast.activeLabel : eff.fast.activeLabel.replace(/^已启用/, 'Enabled')) : (zh ? '标题 / 压缩' : 'Utility')}
@@ -1088,7 +1140,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                   {zh ? '分流策略' : 'Fast Tier Mode'}
                   <select value={fastMode} onChange={e => setFastMode(e.target.value)}>
                     <option value="off">{zh ? '跟随当前主模型（默认）' : 'Follow Primary Model (Default)'}</option>
-                    <option value="custom">{zh ? '指定高速廉价通道（出错自动回退主脑）' : 'Custom Fast Provider (Auto-Fallback)'}</option>
+                    <option value="custom">{zh ? '指定快速模型（失败时使用主模型）' : 'Fast model with fallback to primary'}</option>
                   </select>
                 </label>
                 {fastMode === 'custom' && (
@@ -1123,11 +1175,11 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
             </div>
 
             <div className="cap-footer-bar">
-              <span className="muted" style={{ fontSize: 11.5 }}>
-                {zh ? '全程保留 Antigravity 原生子代理 Harness 与 Prompt Cache；修改后实时热生效，无需重启。' : 'Preserves native harness & Prompt Cache; changes hot-reload immediately.'}
+              <span className="muted" style={{ fontSize: 12 }}>
+                {zh ? '分流配置保存后立即生效，出错时自动回退主模型。' : 'Changes apply on save. The primary model handles fallback.'}
               </span>
               <button type="button" className="primary-button" disabled={saving} onClick={() => void handleSaveSidecars()}>
-                {saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存大脑分流设置' : 'Save Brain Routing')}
+                {saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存分流设置' : 'Save routing')}
               </button>
             </div>
           </div>
@@ -1136,39 +1188,37 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
         );
       })()}
 
-      {/* ── 6. Multimodal Attachments & Verified Model Capabilities ── */}
       <section className="cap-accordion">
-        <div className="cap-accordion-head" onClick={() => toggle('attachments')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') toggle('attachments'); }}>
-          <div className="cap-icon-box"><IconAttachments size={17} /></div>
-          <div className="cap-head-text">
-            <strong>{zh ? '多模态附件与模型能力档案' : 'Attachments & Model Capability Profiles'}</strong>
-            <small>{zh ? 'PDF 原生块映射、非图片防 400 降级，以及各模型实测能力持久化记录' : 'PDF native blocks, non-image safety & persisted probe profiles'}</small>
-          </div>
-          <span className="mini-tag green">
-            {zh ? `已记录 ${capabilities.length} 个模型` : `${capabilities.length} verified`}
-          </span>
-          <ChevronDown size={15} className={'cap-chevron' + (openKey === 'attachments' ? ' open' : '')} />
-        </div>
-
+        <CapabilityHeader
+          section="attachments"
+          expanded={openKey === 'attachments'}
+          onToggle={toggle}
+          icon={<IconAttachments size={18} />}
+          title={zh ? '附件与模型能力' : 'Attachments & model profiles'}
+          description={zh ? '查看附件处理方式，实测视觉、工具和思考能力' : 'Review attachment handling and probe model capabilities'}
+          status={zh ? `${capabilities.length} 份档案` : `${capabilities.length} profile${capabilities.length === 1 ? '' : 's'}`}
+        />
         {openKey === 'attachments' && (
-          <div className="cap-accordion-body">
-            <div className="cap-compat-grid">
-              <div className="cap-compat-item">
-                <CheckCircle2 size={14} style={{ color: 'var(--ok)', flex: 'none' }} />
-                <div>
-                  <strong>{zh ? 'Anthropic PDF 原生文档块' : 'Anthropic Native PDF Document'}</strong>
-                  <small className="muted">{zh ? '自动将 PDF inlineData 转为原生 document 块，不再误当图片报 400' : 'Maps PDF inlineData to native Anthropic document blocks'}</small>
+          <div className="cap-accordion-body" id="cap-attachments">
+            <details className="cap-help">
+              <summary>{zh ? 'PDF、音频和视频的处理方式' : 'How PDF, audio and video are handled'}</summary>
+              <div className="cap-compat-grid">
+                <div className="cap-compat-item">
+                  <CheckCircle2 size={14} style={{ color: 'var(--ok)', flex: 'none' }} />
+                  <div>
+                    <strong>{zh ? 'Anthropic PDF 原生文档块' : 'Anthropic Native PDF Document'}</strong>
+                    <small className="muted">{zh ? '自动将 PDF inlineData 转为原生 document 块，不再误当图片报 400' : 'Maps PDF inlineData to native Anthropic document blocks'}</small>
+                  </div>
+                </div>
+                <div className="cap-compat-item">
+                  <CheckCircle2 size={14} style={{ color: 'var(--ok)', flex: 'none' }} />
+                  <div>
+                    <strong>{zh ? 'OpenAI 非图片附件安全降级' : 'OpenAI Non-Image Safe Downgrade'}</strong>
+                    <small className="muted">{zh ? '自动将 PDF/音视频转为安全文本说明，防止整轮对话 400 中断' : 'Safely downgrades unsupported PDF/audio/video attachments'}</small>
+                  </div>
                 </div>
               </div>
-              <div className="cap-compat-item">
-                <CheckCircle2 size={14} style={{ color: 'var(--ok)', flex: 'none' }} />
-                <div>
-                  <strong>{zh ? 'OpenAI 非图片附件安全降级' : 'OpenAI Non-Image Safe Downgrade'}</strong>
-                  <small className="muted">{zh ? '自动将 PDF/音视频转为安全文本说明，防止整轮对话 400 中断' : 'Safely downgrades unsupported PDF/audio/video attachments'}</small>
-                </div>
-              </div>
-            </div>
-
+            </details>
             <div className="cap-probe-toolbar">
               <span style={{ fontSize: 12, fontWeight: 600 }}>{zh ? '模型实测能力档案' : 'Verified Model Profiles'}</span>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginLeft: 'auto', flexWrap: 'wrap' }}>
@@ -1177,7 +1227,8 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                     <select
                       aria-label={zh ? '选择要实测的槽位' : 'Select slot to probe'}
                       value={probeSlotId}
-                      onChange={e => setProbeSlotId(e.target.value)}
+                      disabled={probingSlot}
+                      onChange={e => { setProbeSelection(e.target.value); setProbeMsg(null); }}
                       style={{ padding: '5px 26px 5px 10px', fontSize: 11.5 }}
                     >
                       {probeableSlots.map(s => (
@@ -1200,15 +1251,17 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
             </div>
 
             {probeMsg && (
-              <div className="inline-notice" style={{ marginBottom: 8 }}>
-                <CheckCircle2 size={14} style={{ color: 'var(--ok)', flex: 'none' }} />
-                <span>{probeMsg}</span>
+              <div className="cap-probe-result" role="status">
+                {probeMsg.ok ? <CheckCircle2 size={15} color="var(--ok)" /> : <XCircle size={15} color="var(--danger)" />}
+                <span>{probeMsg.message}</span>
               </div>
             )}
 
             {capabilities.length === 0 ? (
               <div className="empty compact">
-                {zh ? '尚未记录模型实测档案，点击上方「一键实测能力」即可自动探测并持久化视觉/工具/思考/缓存支持情况。' : 'No verified profiles yet. Click Probe Now above.'}
+                {probeableSlots.length
+                  ? (zh ? '实测后会在这里显示模型支持的视觉、工具、思考和缓存能力。' : 'Run a probe to record vision, tools, thinking and cache support.')
+                  : (zh ? '请先在「模型路由」配置可用的槽位。' : 'Configure a slot in Model routing to run a probe.')}
               </div>
             ) : (
               <div style={{ display: 'grid', gap: 6 }}>
@@ -1216,7 +1269,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                   <div key={c.key} className="sub-row">
                     <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
                       <strong style={{ fontSize: 12.5 }}>{c.model}</strong>
-                      {c.latencyMs !== undefined && <span className="muted tabular-nums" style={{ fontSize: 11 }}>{c.latencyMs}ms</span>}
+                      {c.latencyMs !== undefined && <span className="muted tabular-nums" style={{ fontSize: 12 }}>{c.latencyMs}ms</span>}
                     </div>
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       {c.supportsImages && <span className="mini-tag green">{zh ? '视觉' : 'Vision'}</span>}
@@ -1233,26 +1286,12 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
           </div>
         )}
       </section>
+        </div>
+      </div>
 
-      {/* ── Web Search Connectivity Test Result Modal (Portal to document.body to avoid transform clipping) ── */}
-      {searchModal && createPortal(
-        <div className="modal-backdrop" onClick={() => setSearchModal(null)}>
-          <div className="modal-card" role="dialog" aria-modal="true" style={{ maxWidth: 560 }} onClick={e => e.stopPropagation()}>
-            <div className="modal-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                {searchModal.result?.ok ? (
-                  <CheckCircle2 size={18} style={{ color: 'var(--ok)' }} />
-                ) : (
-                  <XCircle size={18} style={{ color: 'var(--danger)' }} />
-                )}
-                <h3>{zh ? 'Web Search 连通性测试报告' : 'Web Search Connectivity Report'}</h3>
-              </div>
-              <button className="icon-button" aria-label={zh ? '关闭' : 'Close'} onClick={() => setSearchModal(null)}>
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="modal-body" style={{ display: 'grid', gap: 12 }}>
+      {searchModal && (
+        <Prompt title={zh ? '搜索测试结果' : 'Search test results'} close={() => setSearchModal(null)}>
+          <div className="cap-search-report">
               {searchModal.error || !searchModal.result?.ok ? (
                 <div className="drift-alert" style={{ fontSize: 12.5 }}>
                   <strong>{zh ? '测试未通过：' : 'Test failed: '}</strong>
@@ -1266,7 +1305,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                     <div className="cap-report-summary">
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                         <strong style={{ color: 'var(--ok)', fontSize: 13 }}>
-                          {zh ? `✓ 连通通过 · 命中 ${res.results.length} 条实时结果` : `✓ Connected · ${res.results.length} live results`}
+                          <Positive size={15} aria-hidden="true"/> {zh ? `连通通过 · 命中 ${res.results.length} 条实时结果` : `Connected · ${res.results.length} live results`}
                         </strong>
                         <span className={'mini-tag ' + (q.tone === 'green' ? 'green' : q.tone === 'amber' ? 'amber' : '')}>
                           {q.label}
@@ -1296,9 +1335,8 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                   </>
                 );
               })()}
-            </div>
-
-            <div className="modal-footer">
+          </div>
+          <div className="cap-report-actions">
               <button type="button" className="secondary-button" disabled={testingSearch} onClick={() => void handleTestSearch()}>
                 <Zap size={13} />
                 <span>{zh ? '再测一次' : 'Re-test'}</span>
@@ -1306,10 +1344,8 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
               <button type="button" className="primary-button" onClick={() => setSearchModal(null)}>
                 {zh ? '完成' : 'Done'}
               </button>
-            </div>
           </div>
-        </div>,
-        document.body,
+        </Prompt>
       )}
     </div>
   );

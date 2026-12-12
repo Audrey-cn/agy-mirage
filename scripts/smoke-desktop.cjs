@@ -49,23 +49,34 @@ async function launch() {
   try {
     const config = join(root, 'config.json');
     writeFileSync(config, '{}');
+    const env = {
+      MIRAGE_CONFIG_PATH: config,
+      MIRAGE_PORT: String(port),
+      MIRAGE_DATA_DIR: join(root, 'data'),
+      MIRAGE_UI_DEV_URL: '',
+      MIRAGE_RESTART_DRY_RUN: '1',
+    };
+    const electron = require('electron');
+    const args = [__filename, '--user-data-dir=' + join(root, 'profile'), '--disable-gpu'];
+    // Launch the bundle as Finder does. Directly spawning its executable on macOS
+    // can leave Chromium helpers waiting after the application emits "quit".
+    const mac = process.platform === 'darwin';
     const child = require('node:child_process').spawnSync(
-      require('electron'),
-      [__filename, '--user-data-dir=' + join(root, 'profile'), '--disable-gpu'],
+      mac ? '/usr/bin/open' : electron,
+      mac ? [
+        '-n', '-W', join(electron, '../../..'),
+        ...Object.entries(env).flatMap(([key, value]) => ['--env', key + '=' + value]),
+        '--args', ...args,
+      ] : args,
       {
         stdio: 'inherit',
         timeout: 60000,
         killSignal: 'SIGKILL',
-        env: {
-          ...process.env,
-          MIRAGE_CONFIG_PATH: config,
-          MIRAGE_PORT: String(port),
-          MIRAGE_DATA_DIR: join(root, 'data'),
-          MIRAGE_UI_DEV_URL: '',
-          MIRAGE_RESTART_DRY_RUN: '1',
-        },
+        env: { ...process.env, ...env },
       },
     );
+    const failure = join(root, 'failure');
+    if (require('node:fs').existsSync(failure)) throw Error(readFileSync(failure, 'utf8'));
     if (child.error) throw child.error;
     assert.equal(child.status, 0);
     assert.equal(readFileSync(config, 'utf8'), '{}');
@@ -127,6 +138,28 @@ async function smoke() {
   const opened = join(process.env.MIRAGE_DATA_DIR, 'desktop-version.txt');
   assert.equal(readFileSync(opened, 'utf8'), current);
   assert.equal(await evaluate("!!document.querySelector('.release-welcome')"), false);
+  await click('.fold-rail');
+  await wait('.rail-folded .fold-rail[aria-expanded=false]');
+  await click('.fold-rail');
+  await wait('.fold-rail[aria-expanded=true]');
+  await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { key:'k', ctrlKey:true }))");
+  await wait('.quick-jump[open] input');
+  assert.equal(await evaluate('document.activeElement === document.querySelector(".quick-jump input")'), true);
+  await evaluate(`(() => {
+    const field = document.querySelector('.quick-jump input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'cc switch');
+    field.dispatchEvent(new Event('input', {bubbles:true}));
+  })()`);
+  await wait('.jump-list [role=option]:only-child');
+  await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))");
+  await wait('.client-import:not([hidden])');
+  assert.equal(await evaluate("document.querySelectorAll('.eco-deeplink-btn').length"), 8);
+  assert.equal(await evaluate("document.querySelector('.client-manual').hidden"), true);
+  await wait('[data-page=ecosystem][aria-current=page]');
+  await click('.client-switch button:first-child');
+  await wait('.client-manual:not([hidden])');
+  await click('.client-switch button:last-child');
+  await wait('.client-import:not([hidden])');
   await click('[data-page=settings]');
   await wait('.settings-links');
   assert.equal(await evaluate("document.querySelectorAll('.settings-links button').length"), 2);
@@ -174,10 +207,10 @@ async function smoke() {
   }
   await evaluate(`document.documentElement.dataset.theme = '${theme}'`);
   wc.send('mirage:refresh-state');
-  await wait('.gateway-info:not([data-attention])');
+  await wait('.gateway-info:not([data-attention]), .connection-chip');
   // Simulate a release event over real IPC, without downloading or installing anything.
   wc.send('mirage:update-available', { latest: '9.9.9', available: true });
-  await wait('[data-page=settings] span');
+  await wait('[data-page=settings] .update-dot');
   await wait('.notice-bar[data-kind=update] .primary-button');
   assert.match(await evaluate("document.querySelector('.notice-content').innerText"), /9\.9\.9/);
   await click('.notice-content .primary-button');
@@ -212,7 +245,7 @@ async function smoke() {
     /测试亮点|Test highlight/,
   );
   await click('.update-later');
-  await wait('[data-page=settings] span');
+  await wait('[data-page=settings] .update-dot');
   assert.equal(await evaluate("!!document.querySelector('.update-ready-dialog')"), false);
   // Simulate an existing user opening the upgraded main window, then reopening it.
   writeFileSync(opened, require('../packages/ui/src/releases.json')[1].version);
@@ -234,14 +267,19 @@ async function smoke() {
   assert.equal(await evaluate("!!document.querySelector('.release-welcome')"), false);
   assert.equal(await evaluate('window.mirageDesktop.highlights(true,false)'), null);
   if (process.platform === 'darwin') await checkDock(window);
-  writeFileSync(join(process.env.MIRAGE_DATA_DIR, '..', 'passed'), process.platform);
-  app.exit(0);
+  app.once('quit', (_event, code) => {
+    if (code === 0)
+      writeFileSync(join(process.env.MIRAGE_DATA_DIR, '..', 'passed'), process.platform);
+  });
+  app.quit();
 }
 
 if (process.versions.electron) {
   setTimeout(() => require('electron').app.exit(1), 45000);
   smoke().catch((error) => {
     console.error(error);
+    if (process.env.MIRAGE_DATA_DIR)
+      writeFileSync(join(process.env.MIRAGE_DATA_DIR, '..', 'failure'), error.stack || String(error));
     require('electron').app.exit(1);
   });
 } else {

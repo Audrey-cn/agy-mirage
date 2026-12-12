@@ -1,6 +1,7 @@
 import { cleanModelHistory, ResponseGuard, RetryIncompleteTool } from "../sanitizer/response-guard.js";
 import type { GenAIStreamFrame } from "../types.js";
-import { createSseWriter, type AdapterContext, type AdapterResult } from "./shared.js";
+import { createSseWriter, UpstreamError, type AdapterContext, type AdapterResult } from "./shared.js";
+import type { SettleUsage } from "../inspector/usage-budget-types.js";
 
 type Execute = (ctx: AdapterContext) => Promise<AdapterResult>;
 
@@ -26,11 +27,22 @@ async function runGuarded(ctx: AdapterContext, dispatch: Execute): Promise<Adapt
           : "The last tool request was rejected before execution because required arguments were missing. Check the declared schema and send a complete structured call. If information is unavailable, ask for it. Do not invent values or print tool markup.",
       }] }],
     } : body;
+    let settle: SettleUsage | undefined;
+    let measured: AdapterResult["usage"];
     try {
       const result = await dispatch({
         ...ctx, body: request,
+        beforePost(body) {
+          if (!ctx.meter) return;
+          const wire = body as Record<string, unknown>;
+          const generation = wire.generationConfig as Record<string, unknown> | undefined;
+          const cap = wire.max_tokens ?? wire.max_completion_tokens ?? wire.max_output_tokens ?? generation?.maxOutputTokens;
+          settle = ctx.meter(ctx, request, typeof cap === "number" ? cap : undefined);
+          return settle;
+        },
         options: retry ? { ...ctx.options, disableThinking: true } : ctx.options,
         async writeFrame(frame) {
+          if (frame.usageMetadata) measured = frame.usageMetadata;
           const safe = guard.apply(frame);
           // A withheld XML fragment or rejected call is not an empty assistant message.
           if (safe.candidates?.length && !safe.usageMetadata && safe.candidates.every(c =>
@@ -38,6 +50,7 @@ async function runGuarded(ctx: AdapterContext, dispatch: Execute): Promise<Adapt
           await write(safe);
         },
       });
+      settle?.(200, result.usage ?? measured);
       if (!ctx.isStream && result.response) {
         result.response = guard.apply(result.response as GenAIStreamFrame, true);
       } else if (ctx.isStream) {
@@ -46,6 +59,8 @@ async function runGuarded(ctx: AdapterContext, dispatch: Execute): Promise<Adapt
       }
       return result;
     } catch (error) {
+      const reason = ctx.signal.aborted ? ctx.signal.reason : error;
+      settle?.(reason instanceof UpstreamError ? reason.statusCode : ctx.signal.aborted ? 499 : 502, measured);
       if (!(error instanceof RetryIncompleteTool) || retry) throw error;
       ctx.signal.throwIfAborted();
       if (ctx.extra) ctx.extra.used = true;

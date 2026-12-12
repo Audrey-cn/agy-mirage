@@ -1,3 +1,4 @@
+import {ExternalLink} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, FolderOpen, RotateCw, Sparkles } from 'lucide-react';
 import { useI18n } from '../i18n';
@@ -17,7 +18,7 @@ export function UpdateNotes({ update }: { update: UpdateState }) {
         rel="noreferrer"
         href={'https://github.com/Audrey-cn/agy-mirage/releases/tag/v' + encodeURIComponent(update.latest)}
       >
-        {lang === 'zh' ? '查看 GitHub 发布说明' : 'View release notes on GitHub'} ↗
+        {lang === 'zh' ? '查看 GitHub 发布说明' : 'View release notes on GitHub'} <ExternalLink size={14} aria-hidden="true" />
       </a>
     );
   return (

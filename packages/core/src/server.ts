@@ -1,5 +1,6 @@
 import { DesktopTasks } from "./router/continuity.js";
 import { localAccessKey, matchesToken } from "./config/access.js";
+import { ClientKeyStore, clientModels, permittedModel, type ClientKey, type ClientVerification } from "./config/client-keys.js";
 import { restartDesktop } from "./config/restart.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
@@ -14,7 +15,7 @@ import {
   genAIFrameToAnthropicMessage, genAIFrameToOpenAIChat, genAIFrameToOpenAIResponses, openaiResponsesToGenAI, openaiToGenAI,
 } from "./adapters/inbound.js";
 import { CapabilitySidecarStore } from "./capabilities/sidecars-store.js";
-import { executeImageSidecar, isImageGenerationRequest } from "./capabilities/image-sidecar.js";
+import { executeImageSidecar, isImageGenerationRequest, resolveImageSidecarTarget } from "./capabilities/image-sidecar.js";
 import {
   detectFastTierTask, detectSubagentRole, injectImageSubagentFailFastHint,
   resolveFastTierTarget, resolveSubagentTarget,
@@ -32,24 +33,34 @@ import {
 } from "./capabilities/url-context.js";
 import { ConfigTakeoverManager } from "./config/takeover.js";
 import { object } from "./config/atomic.js";
+import { ConfigVersions } from "./config/versions.js";
+import { exchange } from "./config/exchange.js";
+import { SyncConflict, SyncUnverified } from "./config/secure-sync.js";
+import { Balances } from "./inspector/balances.js";
+import { RequestHistory } from "./inspector/request-history.js";
 import { InspectorRingBuffer, summarizeGenAIRequest } from "./inspector/ring-buffer.js";
 import { endsWithToolResult, StreamTiming } from "./inspector/stream-timing.js";
 import { UsageStatsStore, type StatsPeriod } from "./inspector/usage-stats.js";
+import { UsageBudgetStore } from "./inspector/usage-budget.js";
+import type { UsageCall, SettleUsage } from "./inspector/usage-budget-types.js";
 import { CapabilityStore } from "./inspector/capabilities.js";
 import { ErrorLogStore } from "./inspector/error-log.js";
 import { runGlobalDiagnostics } from "./inspector/diagnostics.js";
 import { fetchUpstreamModels } from "./router/models-discovery.js";
+import { readChoice } from "./router/account-import.js";
+import { planConfigImport } from "./router/import-plan.js";
+import { verifyProvider } from "./router/verify-import.js";
 import { applyCcSwitchImport, previewCcSwitchProviders } from "./router/cc-switch-import.js";
 import {
   applyLocalAppsImport, applyParsedImportCandidates, parseSmartImportText, previewLocalAppsImport,
 } from "./router/smart-import.js";
-import { BridgeStore, isUpstreamProtocol, validateCustomHeaders, validateUpstreamUrl } from "./router/store.js";
+import { BridgeStore, isPlaceholder, isUpstreamProtocol, maskedUrl, validateCustomHeaders, validateUpstreamUrl } from "./router/store.js";
 import {
   auxiliaryKeywords, DirectSlotPipeline, executeWithFailover, getAuxiliaryRoles, resolveRouteTarget, type FailoverOptions,
 } from "./router/topology.js";
 import { UpstreamCircuitBreaker, type CircuitBreakerOptions } from "./router/circuit-breaker.js";
 import { UpstreamKeyPool } from "./router/key-pool.js";
-import { discoverableModels, parseModelEffort } from "./sanitizer/effort.js";
+import { parseModelEffort } from "./sanitizer/effort.js";
 import {
   DEFAULT_SANITIZER_FLAGS, type AuxiliaryRole, type GenAIPart, type GenAIRequestBody, type GenAIStreamFrame,
   type InspectorRecord, type ResolvedExecutionPlan, type TopologyContext, type UpstreamProfile,
@@ -234,12 +245,17 @@ function statelessProfile(req: IncomingMessage): UpstreamProfile | undefined {
 export function createMirageServer(options: MirageServerOptions = {}) {
   const port = options.port ?? DEFAULT_PORT;
   const adminToken = options.adminToken || randomBytes(32).toString("hex");
-  const store = new BridgeStore({
+  const store: BridgeStore = new BridgeStore({
     dataDir: options.dataDir,
+    beforeChange: kind => { versions.capture(kind); },
+    afterChange: (before,after) => { keyPool.reconcile(before.upstreams,after.upstreams); balances.sync(after.upstreams); },
     syncRoutes: routes => { takeover.syncBridgedModels(routes, bridgeToken); },
   });
   const inspector = new InspectorRingBuffer();
+  const history = new RequestHistory(store.dataDir);
+  inspector.subscribe(record => history.record(record));
   const usageStats = new UsageStatsStore(store.dataDir);
+  const usageBudget = new UsageBudgetStore(store.dataDir);
   const capabilities = new CapabilityStore(store.dataDir);
   const errorLogs = new ErrorLogStore(store.dataDir);
   const tasks = new DesktopTasks(id => {
@@ -254,8 +270,37 @@ export function createMirageServer(options: MirageServerOptions = {}) {
   const bridgeToken = options.bridgeToken || localAccessKey(store.dataDir, "bridge", takeover.previousBridgeKey());
   const mcpToken = localAccessKey(store.dataDir, "mcp");
   const clientToken = localAccessKey(store.dataDir, "client");
+  const clientKeys = new ClientKeyStore(store.dataDir);
+
+  function clientAccess(token?: string): ClientKey | undefined {
+    if (matchesToken(token, clientToken)) return;
+    const grant = clientKeys.authenticate(token);
+    if (!grant) throw new UpstreamError(401, "Local model access key required");
+    return grant;
+  }
+
+  function verifyClientKey(token: unknown): ClientVerification {
+    // The desktop renderer has an opaque origin. Use the same local checks as
+    // /v1/models without relaxing its origin policy or manufacturing activity.
+    if (typeof token !== "string") return { kind: "invalid" };
+    try {
+      const grant = clientAccess(token);
+      return {
+        kind: grant ? "scoped" : "shared", clientKeyId: grant?.id,
+        models: clientModels(store.getRoutes().slots, grant).map(m => String(m.modelId)),
+      };
+    } catch (error) {
+      if (error instanceof UpstreamError && error.statusCode === 401) return { kind: "invalid" };
+      throw error;
+    }
+  }
   const pipeline = new DirectSlotPipeline();
   const circuitBreaker = new UpstreamCircuitBreaker(options.circuitBreaker);
+  const vaultKey=localAccessKey(store.dataDir,"vault");
+  const versions=new ConfigVersions(store,sidecars,vaultKey);
+  const balances = new Balances(store.dataDir,vaultKey);
+  balances.sync(store.getUpstreams().upstreams);
+  usageBudget.setBalanceReader((id,index)=>balances.read(id,index));
   const keyPool = new UpstreamKeyPool({ dataDir: store.dataDir });
   const active = new Set<AbortController>();
   // The desktop keeps a read-only inspector stream open for its entire lifetime.
@@ -286,8 +331,9 @@ export function createMirageServer(options: MirageServerOptions = {}) {
 
   async function runModel(
     req: IncomingMessage, res: ServerResponse, signal: AbortSignal, model: string, operation: string,
-    body: GenAIRequestBody, inboundFormat: InboundFormat = "genai",
+    body: GenAIRequestBody, inboundFormat: InboundFormat, grant?: ClientKey,
   ): Promise<void> {
+    const clientInfo = grant ? { clientKeyId: grant.id, clientName: grant.name } : {};
     const { slotId: rawSlot, effort } = parseModelEffort(model);
     const routes = store.getRoutes();
     const stateless = statelessProfile(req);
@@ -303,8 +349,10 @@ export function createMirageServer(options: MirageServerOptions = {}) {
     const slotId = stateless ? requestedSlotId : (slot?.slotId ?? requestedSlotId);
     const isStream = operation === "streamGenerateContent";
     const start = performance.now();
+    const billing: UsageCall[] = [];
     const ctx: TopologyContext = {
       requestId: randomUUID(), slotId, effort, isStream,
+      meter: stateless || operation === "countTokens" ? undefined : usageBudget.meter(slotId, slot?.maxOutputTokens ?? 8192, billing, clientInfo),
       countTokens: operation === "countTokens",
       body, slot, signal, audits: [],
     };
@@ -320,14 +368,31 @@ export function createMirageServer(options: MirageServerOptions = {}) {
     // ── Capability Sidecar 1: Image Generation Modality Interception & Soft Degradation ──
     if (!stateless && !ctx.countTokens && sidecarCfg.image.mode !== "off" && isImageGenerationRequest(model || slotId, body)) {
       const allUpstreams = store.getUpstreams().upstreams;
-      const imgResult = await executeImageSidecar({
-        requestedModel: model || slotId,
-        body,
-        config: sidecarCfg,
-        upstreams: allUpstreams,
-        signal,
-        audits: ctx.audits,
-      });
+      const target = resolveImageSidecarTarget(sidecarCfg, allUpstreams, model || slotId);
+      let settle: SettleUsage | undefined;
+      let imgResult;
+      try {
+        if (target) settle = ctx.meter?.({ ...target, billingRole: "image" }, body);
+        imgResult = await executeImageSidecar({
+          requestedModel: model || slotId, body, config: sidecarCfg, upstreams: allUpstreams, signal, audits: ctx.audits,
+        });
+        settle?.(200, imgResult.frame.usageMetadata);
+      } catch (error) {
+        const statusCode = signal.aborted ? 499 : error instanceof UpstreamError ? error.statusCode : 502;
+        settle?.(statusCode);
+        if (target) {
+          const record: InspectorRecord = {
+            ...clientInfo, id: ctx.requestId, timestamp: new Date().toISOString(), slotId, billing,
+            upstreamId: target.upstream.id, upstreamName: target.upstream.name,
+            protocol: target.upstream.protocol, targetModel: target.model, isStream, statusCode,
+            totalMs: performance.now() - start, hasImages: summary.imageCount > 0, imageCount: summary.imageCount,
+            toolCount: summary.toolCount, sanitizations: ctx.audits, failoverAttempts: [], inboundSummary: summary,
+          };
+          inspector.push(record);
+          errorLogs.recordIfNotable(record);
+        }
+        throw error;
+      }
       const outFrame = imgResult.frame;
       if (isStream) {
         sse(res);
@@ -342,6 +407,8 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         json(res, 200, formatInboundNonStream(outFrame, model || slotId, inboundFormat));
       }
       inspector.push({
+        ...clientInfo,
+        ...(billing.length ? { billing } : {}),
         id: ctx.requestId, timestamp: new Date().toISOString(), slotId,
         upstreamId: imgResult.upstream?.id ?? "mirage-image-sidecar",
         upstreamName: imgResult.upstream?.name ?? "Mirage Image Sidecar",
@@ -391,7 +458,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
     try {
       const incomingHeaders = new Headers();
       const authorization = header(req, "authorization");
-      if (authorization) incomingHeaders.set("authorization", authorization);
+      if (authorization && !grant) incomingHeaders.set("authorization", authorization);
       const sseTranslator = isStream ? makeInboundSseTranslator(model || slotId, inboundFormat) : undefined;
 
       // ── Capability Sidecar 2: 4-Tier Web Search Grounding Cascade ──
@@ -407,6 +474,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           try {
             selected = { upstream: geminiSearch, model: searchModel };
             const gRes = await executeGoogleNative({
+              meter: ctx.meter, billingRole: "search",
               upstream: geminiSearch,
               model: searchModel,
               body: plan.transformedBody,
@@ -499,7 +567,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         if (subagentMatch?.role === "browser" || subagentMatch?.role === "research") {
           const subTarget = resolveSubagentTarget(subagentMatch.role, sidecarCfg, allUpstreams);
           if (subTarget && (plan.targets[0]?.upstream.id !== subTarget.upstream.id || plan.targets[0]?.model !== subTarget.model)) {
-            plan.targets = [subTarget, ...plan.targets];
+            plan.targets = [{ ...subTarget, billingRole: subagentMatch.role }, ...plan.targets];
             ctx.audits.push({
               rule: "subagent_routed",
               detail: `${subagentMatch.detail} -> routed to ${subTarget.upstream.name} (${subTarget.model})`,
@@ -517,7 +585,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
             const isKnownSlot = Boolean(exactSlot);
             const match = detectFastTierTask(model || slotId, plan.transformedBody, isKnownSlot);
             if (match && (plan.targets[0]?.upstream.id !== fastTarget.upstream.id || plan.targets[0]?.model !== fastTarget.model)) {
-              plan.targets = [fastTarget, ...plan.targets];
+              plan.targets = [{ ...fastTarget, billingRole: "fast" }, ...plan.targets];
               ctx.audits.push({
                 rule: "fast_tier_routed",
                 detail: `${match.detail} -> routed to Fast Tier ${fastTarget.upstream.name} (${fastTarget.model})`,
@@ -587,6 +655,8 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       const target = selected;
       if (target) {
         const record: InspectorRecord = {
+          ...clientInfo,
+          ...(billing.length ? { billing } : {}),
           id: ctx.requestId, timestamp: new Date().toISOString(), slotId,
           upstreamId: target.upstream.id, upstreamName: target.upstream.name,
           protocol: target.upstream.protocol, targetModel: target.model, isStream, statusCode, ttfbMs,
@@ -625,6 +695,62 @@ export function createMirageServer(options: MirageServerOptions = {}) {
     const path = url.pathname;
     switch (req.method + " " + path) {
       case "GET /admin/client-key": return json(res, 200, { key: clientToken });
+      case "GET /admin/client-keys": return json(res, 200, { clients: clientKeys.list() });
+      case "POST /admin/client-keys": {
+        const input = await readBody(req);
+        return json(res, 201, clientKeys.create(input, store.getRoutes().slots));
+      }
+      case "POST /admin/client-keys/verify":
+        return json(res, 200, verifyClientKey(object(await readBody(req)).key));
+      case "DELETE /admin/client-keys": {
+        const { id } = object(await readBody(req));
+        if (typeof id !== "string") throw new UpstreamError(400, "Missing client ID");
+        if (!clientKeys.revoke(id)) throw new UpstreamError(404, "Unknown client ID");
+        return json(res, 200, { revoked: true });
+      }
+      case "POST /admin/sync": {
+        try {
+          return json(res, 200, await exchange(store, await readBody(req), !!options.sandbox));
+        } catch (e) {
+          if (e instanceof SyncConflict) throw new UpstreamError(409, "Sync conflict");
+          if (e instanceof SyncUnverified) throw new UpstreamError(502, "Remote write unverified");
+          throw e;
+        }
+      }
+      case "GET /admin/versions": return json(res,200,versions.list());
+      case "POST /admin/versions": versions.capture("manual"); return json(res,200,versions.list());
+      case "PUT /admin/versions": {
+        const {keep,interval}=object(await readBody(req));
+        if(typeof keep!=="number"||typeof interval!=="number")throw Error("Invalid retention");
+        versions.configure(keep,interval);
+        return json(res,200,versions.list());
+      }
+      case "POST /admin/versions/preview":
+      case "POST /admin/versions/restore": {
+        const {id,revision}=object(await readBody(req));
+        if(typeof id!=="string")throw Error("Invalid version");
+        if(path.endsWith("/preview"))return json(res,200,versions.preview(id));
+        if(typeof revision!=="string")throw Error("Missing revision");
+        try{versions.restore(id,revision)}
+        catch(e){if(e instanceof SyncConflict)throw new UpstreamError(409,"Stale preview");throw e}
+        return json(res,200,versions.list());
+      }
+      case "GET /admin/balances": return json(res,200,balances.list());
+      case "PUT /admin/balances": balances.configure(await readBody(req)); return json(res,200,balances.list());
+      case "POST /admin/balances/check": {
+        const {id,keyIndex}=object(await readBody(req));
+        if(typeof id!=="string"||typeof keyIndex!=="number")throw Error("Invalid provider key");
+        await balances.check(id,keyIndex);
+        return json(res,200,balances.list());
+      }
+      case "GET /admin/history": return json(res, 200, history.list());
+      case "PUT /admin/history": {
+        const { days } = object(await readBody(req));
+        if (typeof days !== "number") throw new Error("Invalid retention");
+        history.configure(days);
+        return json(res, 200, history.list());
+      }
+      case "DELETE /admin/history": history.clear(); return json(res, 200, history.list());
       case "GET /admin/status":
         return json(res, 200, {
           status: "ok", host: HOST, port: listeningPort(),
@@ -664,7 +790,6 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       case "GET /admin/upstreams": return json(res, 200, store.getMaskedUpstreams());
       case "PUT /admin/upstreams": {
         const saved = store.setUpstreams(await readBody(req));
-        keyPool.clearUpstream();
         return json(res, 200, saved);
       }
       case "GET /admin/import/cc-switch/preview":
@@ -677,7 +802,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           if (typeof item.sourceId !== "string" || typeof item.appType !== "string") {
             throw new Error("Invalid import item");
           }
-          return { sourceId: item.sourceId, appType: item.appType };
+          return { ...readChoice(item), appType: item.appType };
         });
         return json(res, 200, await applyCcSwitchImport(store, items, options.ccSwitchDbPath));
       }
@@ -686,7 +811,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       case "POST /admin/import/local-apps/apply": {
         const body = object(await readBody(req));
         if (!Array.isArray(body.sourceIds)) throw new Error("Invalid sourceIds");
-        const sourceIds = body.sourceIds.filter((s): s is string => typeof s === "string" && s.length > 0);
+        const sourceIds = body.sourceIds.map(choice => typeof choice === "string" ? choice : readChoice(choice));
         return json(res, 200, await applyLocalAppsImport(store, sourceIds, options.ccSwitchDbPath));
       }
       case "POST /admin/import/parse-text": {
@@ -703,6 +828,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
             throw new Error("Invalid parsed import item");
           }
           return {
+            ...(item.sourceId === undefined ? {} : readChoice(item)),
             name: item.name,
             protocol: item.protocol,
             baseUrl: item.baseUrl,
@@ -720,25 +846,16 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           upstreams: store.getMaskedUpstreams().upstreams,
           routes: store.getRoutes(),
         });
+      case "POST /admin/import/verify":
+        return json(res, 200, await verifyProvider(store, object(await readBody(req)), signal));
+      case "POST /admin/config/import/preview":
       case "POST /admin/config/import": {
         const bundle = object(await readBody(req));
-        if (bundle.version !== 1) throw new Error("Unsupported config bundle version");
-        let imported: unknown;
-        if (bundle.upstreams !== undefined) {
-          if (!Array.isArray(bundle.upstreams)) throw new Error("Invalid upstreams in bundle");
-          const existingById = new Map(store.getUpstreams().upstreams.map(u => [u.id, u]));
-          const sanitized = bundle.upstreams.map(entry => {
-            const raw = object(entry);
-            const id = typeof raw.id === "string" ? raw.id : "";
-            const prev = existingById.get(id);
-            const rawKey = typeof raw.apiKey === "string" && !raw.apiKey.includes("••••") ? raw.apiKey : undefined;
-            const { apiKeyMasked: _m, hasApiKey: _h, ...rest } = raw;
-            return { ...rest, ...(rawKey !== undefined ? { apiKey: rawKey } : prev ? {} : { apiKey: "" }) };
-          });
-          imported = { version: 1, upstreams: sanitized };
-        }
-        store.importBundle(imported, bundle.routes, routes => { takeover.syncBridgedModels(routes, bridgeToken); });
+        const { imported, preview } = planConfigImport(store, bundle);
+        if (url.pathname.endsWith("/preview")) return json(res, 200, preview);
+        store.importBundle(imported, bundle.routes, routes => { takeover.syncBridgedModels(routes, bridgeToken); }, true);
         return json(res, 200, {
+          pending: preview.pending,
           upstreams: store.getMaskedUpstreams().upstreams,
           routes: routesView(),
         });
@@ -755,18 +872,23 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           if (typeof upstreamId !== "string" || !upstreamId.trim()) throw new Error("Invalid upstream ID");
           const upstream = store.getUpstream(upstreamId);
           if (!upstream) throw new UpstreamError(404, "Unknown upstream");
+          if (upstream.repair?.length) throw new UpstreamError(409, "Missing credentials");
           if (protocol !== undefined && !isUpstreamProtocol(protocol)) throw new Error("Invalid upstream discovery input");
           let nextBaseUrl = upstream.baseUrl;
           if (baseUrl !== undefined) {
             if (typeof baseUrl !== "string") throw new Error("Invalid upstream discovery input");
             const trimmed = baseUrl.trim();
-            if (trimmed && !trimmed.includes("********")) {
+            if (trimmed && trimmed !== maskedUrl(upstream.baseUrl)) {
+              if (isPlaceholder(trimmed)) throw new Error("Incomplete upstream URL");
               validateUpstreamUrl(trimmed);
               nextBaseUrl = trimmed;
             }
           }
-          const nextApiKey = typeof apiKey === "string" && apiKey.trim() ? apiKey : upstream.apiKey;
-          const nextHeaders = customHeaders !== undefined ? validateCustomHeaders(customHeaders, upstream.customHeaders) : upstream.customHeaders;
+          const sameOrigin = new URL(nextBaseUrl).origin === new URL(upstream.baseUrl).origin;
+          const nextApiKey = typeof apiKey === "string" && apiKey.trim() ? apiKey : sameOrigin ? upstream.apiKey : "";
+          if (isPlaceholder(nextApiKey)) throw new Error("Incomplete upstream API key");
+          const existingHeaders = sameOrigin ? upstream.customHeaders : undefined;
+          const nextHeaders = customHeaders !== undefined ? validateCustomHeaders(customHeaders, existingHeaders) : existingHeaders;
           return json(res, 200, await fetchUpstreamModels({
             ...upstream,
             protocol: protocol ?? upstream.protocol,
@@ -780,6 +902,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         if (!isUpstreamProtocol(protocol) || typeof baseUrl !== "string" || typeof apiKey !== "string") {
           throw new Error("Invalid upstream discovery input");
         }
+        if (isPlaceholder(baseUrl) || isPlaceholder(apiKey)) throw new Error("Incomplete upstream configuration");
         validateUpstreamUrl(baseUrl);
         const headers = validateCustomHeaders(customHeaders);
         return json(res, 200, await fetchUpstreamModels({ protocol, baseUrl, apiKey, customHeaders: headers, anthropicVersion, networkMode }, signal));
@@ -809,6 +932,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         return json(res, 200, sidecars.getMasked(store.getUpstreams().upstreams));
       case "PUT /admin/capability-sidecars": {
         const body = await readBody(req);
+        versions.capture("extensions");
         return json(res, 200, sidecars.set(body, store.getUpstreams().upstreams));
       }
       case "POST /admin/capability-sidecars/test-search": {
@@ -862,6 +986,13 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           store, takeover, circuitBreaker, keyPool, capabilities, errorLogs, sidecars, signal, deepProbe,
         }));
       }
+      case "GET /admin/usage-budget":
+      case "PUT /admin/usage-budget": {
+        if (req.method === "PUT") usageBudget.update(await readBody(req));
+        const raw = url.searchParams.get("period");
+        const period = raw === "week" || raw === "month" || raw === "year" ? raw : "day";
+        return json(res, 200, usageBudget.report(period, store.getRoutes(), store.getUpstreams().upstreams));
+      }
       case "GET /admin/stats": {
         const raw = url.searchParams.get("period") ?? "day";
         const period: StatsPeriod = raw === "week" || raw === "month" || raw === "year" ? raw : "day";
@@ -869,7 +1000,10 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       }
       case "DELETE /admin/inspector":
         inspector.clear();
-        if (url.searchParams.get("resetStats") === "1") usageStats.clear();
+        if (url.searchParams.get("resetStats") === "1") {
+          usageBudget.clear();
+          usageStats.clear();
+        }
         res.writeHead(204).end();
         return;
       case "GET /admin/inspector/stream": {
@@ -884,13 +1018,18 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         }, { once: true });
         return;
       }
-      case "GET /admin/takeover/status": return json(res, 200, takeover.status());
+      case "GET /admin/takeover/status": {
+        const state=takeover.status();
+        return json(res,200,{...state,modelsOutOfSync:state.status==="bridged"&&!takeover.matchesModels(store.getRoutes())});
+      }
       case "GET /admin/takeover/preview":
       case "POST /admin/takeover/preview": {
         const source = url.searchParams.get("source") ?? undefined;
         return json(res, 200, takeover.previewTakeoverDiff(store.getRoutes(), "", source));
       }
       case "POST /admin/takeover/apply": {
+        const expected=url.searchParams.get("expected");
+        if (expected!==null && expected!==(takeover.status().currentSha256??"missing"))throw new UpstreamError(409,"External configuration changed");
         const report = takeover.takeover(store.getRoutes(), bridgeToken);
         const flagPath = join(store.dataDir, "mcp-image-auto.flag");
         if (existsSync(flagPath)) {
@@ -1048,6 +1187,8 @@ export function createMirageServer(options: MirageServerOptions = {}) {
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    let grant: ClientKey | undefined;
+    let inference = false;
     const controller = new AbortController();
     const { signal } = controller;
     const blocksRestart = req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS";
@@ -1111,13 +1252,17 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         const bridge = header(req, "x-agy-bridge-token");
         const client = header(req, "x-api-key") ?? header(req, "x-goog-api-key") ??
           /^Bearer +(.+)$/i.exec(header(req, "authorization") ?? "")?.[1] ?? parsedUrl.searchParams.get("key") ?? undefined;
-        if (req.headers.origin === "null" || !(bridge !== undefined
-          ? matchesToken(bridge, bridgeToken) : matchesToken(client, clientToken))) {
+        if (req.headers.origin === "null" || (bridge !== undefined && !matchesToken(bridge, bridgeToken))) {
           throw new UpstreamError(401, "Local model access key required");
+        }
+        if (bridge === undefined) grant = clientAccess(client);
+        if (grant && Object.keys(req.headers).some(name => name.startsWith("x-upstream-"))) {
+          throw new UpstreamError(403, "Client keys cannot override upstreams");
         }
       }
       if (req.method === "GET" && (path === "/v1beta/models" || path === "/v1/models")) {
-        const expanded = discoverableModels(store.getRoutes().slots);
+        const expanded = clientModels(store.getRoutes().slots, grant);
+        if (grant) clientKeys.note(grant.id);
         if (path === "/v1beta/models") {
           const models = expanded.map(entry => ({
             name: "models/" + entry.modelId, displayName: entry.displayName,
@@ -1134,9 +1279,13 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       const singleModelMatch = /^\/v1(?:beta)?\/models\/([^/:]+)$/.exec(path);
       if (singleModelMatch && req.method === "GET") {
         const requested = decodeURIComponent(singleModelMatch[1]!);
-        const expanded = discoverableModels(store.getRoutes().slots);
-        const found = expanded.find(e => e.modelId === requested) ?? expanded[0];
+        const slots = store.getRoutes().slots;
+        const expanded = clientModels(slots, grant);
+        const id = grant ? permittedModel(slots, grant, requested) : requested;
+        const found = expanded.find(e => e.modelId === id) ?? (grant ? undefined : expanded[0]);
+        if (grant && !found) throw new UpstreamError(404, "Model not available");
         if (!found) throw new UpstreamError(404, "No model configured");
+        if (grant) clientKeys.note(grant.id);
         if (path.startsWith("/v1beta/")) {
           return json(res, 200, {
             name: "models/" + found.modelId, displayName: found.displayName,
@@ -1146,29 +1295,46 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         }
         return json(res, 200, { id: found.modelId, object: "model", created: 0, owned_by: "mirage" });
       }
+      const checkModel = (model: string) => {
+        if (!grant) return model;
+        // Also recheck after reading the body in case the key was revoked mid-upload.
+        if (!clientKeys.active(grant.id)) throw new UpstreamError(401, "Client key revoked");
+        const allowed = permittedModel(store.getRoutes().slots, grant, model);
+        if (!allowed) throw new UpstreamError(403, "Model not available to this client key");
+        return allowed;
+      };
+      const dispatch = async (model: string, operation: string, body: GenAIRequestBody, format: InboundFormat) => {
+        inference = operation !== "countTokens";
+        const allowed = checkModel(model);
+        await runModel(req, res, signal, model, operation, body, format, grant);
+        if (grant && !signal.aborted) clientKeys.note(grant.id, inference ? res.statusCode : undefined, allowed);
+      };
       if (req.method === "POST" && path === "/v1/chat/completions") {
         const { model, isStream, body } = openaiToGenAI(await readBody(req));
-        return await runModel(req, res, signal, model, isStream ? "streamGenerateContent" : "generateContent", body, "openai");
+        return await dispatch(model, isStream ? "streamGenerateContent" : "generateContent", body, "openai");
       }
       if (req.method === "POST" && path === "/v1/responses") {
         const { model, isStream, body } = openaiResponsesToGenAI(await readBody(req));
-        return await runModel(req, res, signal, model, isStream ? "streamGenerateContent" : "generateContent", body, "openai-responses");
+        return await dispatch(model, isStream ? "streamGenerateContent" : "generateContent", body, "openai-responses");
       }
       if (req.method === "POST" && path === "/v1/messages/count_tokens") {
-        const { body } = anthropicToGenAI(await readBody(req));
+        const { model, body } = anthropicToGenAI(await readBody(req));
+        checkModel(model);
+        if (grant) clientKeys.note(grant.id);
         return json(res, 200, { input_tokens: estimateGenAITokens(body) });
       }
       if (req.method === "POST" && path === "/v1/messages") {
         const { model, isStream, body } = anthropicToGenAI(await readBody(req));
-        return await runModel(req, res, signal, model, isStream ? "streamGenerateContent" : "generateContent", body, "anthropic");
+        return await dispatch(model, isStream ? "streamGenerateContent" : "generateContent", body, "anthropic");
       }
       const match = /^\/v1(?:beta)?\/models\/(.+):(streamGenerateContent|generateContent|countTokens)$/.exec(path);
       if (match && req.method === "POST") {
         const body = genaiBody(await readBody(req));
-        return await runModel(req, res, signal, decodeURIComponent(match[1]!), match[2]!, body);
+        return await dispatch(decodeURIComponent(match[1]!), match[2]!, body, "genai");
       }
       throw new UpstreamError(404, "Unknown endpoint");
     } catch (error) {
+      if (grant && inference) clientKeys.note(grant.id, signal.aborted ? 499 : error instanceof UpstreamError ? error.statusCode : 400);
       if (signal.aborted || res.destroyed) return;
       const upstream = error instanceof UpstreamError;
       const status = upstream ? (error.statusCode >= 400 ? error.statusCode : 502) : 400;
@@ -1200,7 +1366,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
 
   const server = createServer((req, res) => { void handle(req, res); });
   return {
-    server, store, inspector, takeover, adminToken, bridgeToken, mcpToken, clientToken, host: HOST,
+    server, store, inspector, takeover, versions, usageBudget, adminToken, bridgeToken, mcpToken, clientToken, host: HOST,
     get activeRequests() { return pendingWork; },
     // Close admission atomically with the final idle check, before launching the installer.
     beginRestart() {
@@ -1224,8 +1390,12 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         } catch { console.warn("Mirage MCP credentials need to be updated. Reinstall the integration in Capabilities."); }
       }
       if (options.watch) store.watch();
+      versions.start();
+      if (!options.sandbox) balances.start();
     },
     async stop(): Promise<void> {
+      versions.stop();
+      balances.stop();
       tasks.clear();
       store.close();
       for (const controller of active) controller.abort();

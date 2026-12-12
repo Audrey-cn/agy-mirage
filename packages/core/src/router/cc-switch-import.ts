@@ -1,24 +1,27 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_SANITIZER_FLAGS, type UpstreamProfile, type UpstreamProtocol } from "../types.js";
+import { type UpstreamProfile, type UpstreamProtocol } from "../types.js";
 import { type BridgeStore, validateUpstreamUrl } from "./store.js";
+
+import { applyAccounts, previewAccounts, type AccountChoice, type AccountMatch } from "./account-import.js";
 
 export const DEFAULT_CC_SWITCH_DB_PATH = join(homedir(), ".cc-switch", "cc-switch.db");
 
-export interface CcSwitchCandidate {
+export interface CcSwitchCandidate extends AccountMatch {
   sourceId: string;
   appType: string;
   name: string;
   protocol: UpstreamProtocol;
   baseUrl: string;
   defaultModel?: string;
+  enabledModels?: string[];
   hasApiKey: boolean;
   apiKeyMasked: string;
   alreadyExists: boolean;
 }
 
-interface ParsedCandidate extends Omit<CcSwitchCandidate, "alreadyExists"> {
+interface ParsedCandidate extends Omit<CcSwitchCandidate, keyof AccountMatch> {
   apiKey: string;
 }
 
@@ -121,19 +124,19 @@ function parseRow(row: Record<string, unknown>): ParsedCandidate | undefined {
   if (isLoopbackHost(parsedUrl)) return undefined;
 
   return {
-    sourceId,
+    sourceId: `cc::${appType}::${sourceId}`,
     appType,
     name,
     protocol,
     baseUrl: baseUrl.replace(/\/+$/, ""),
-    ...(defaultModel ? { defaultModel } : {}),
+    ...(defaultModel ? { defaultModel, enabledModels: [defaultModel] } : {}),
     apiKey,
     hasApiKey: apiKey.length > 0,
     apiKeyMasked: maskSecret(apiKey),
   };
 }
 
-async function readRowsReadOnly(dbPath: string): Promise<ParsedCandidate[]> {
+export async function readRowsReadOnly(dbPath: string): Promise<ParsedCandidate[]> {
   if (!existsSync(dbPath)) return [];
   const sqliteModule = await import("node:sqlite") as unknown as {
     DatabaseSync: new (path: string, options?: { readOnly?: boolean }) => SqliteDatabase;
@@ -152,69 +155,22 @@ async function readRowsReadOnly(dbPath: string): Promise<ParsedCandidate[]> {
   }
 }
 
-function normalizeUrl(url: string): string {
-  return url.trim().replace(/\/+$/, "").toLowerCase();
-}
-
 export async function previewCcSwitchProviders(
   existingUpstreams: UpstreamProfile[],
   dbPath = DEFAULT_CC_SWITCH_DB_PATH,
 ): Promise<{ dbExists: boolean; dbPath: string; candidates: CcSwitchCandidate[] }> {
-  if (!existsSync(dbPath)) {
-    return { dbExists: false, dbPath, candidates: [] };
-  }
   const parsed = await readRowsReadOnly(dbPath);
-  const existingKeys = new Set(existingUpstreams.map(u => `${u.protocol}|${normalizeUrl(u.baseUrl)}`));
-  const existingIds = new Set(existingUpstreams.map(u => u.id));
-  const candidates: CcSwitchCandidate[] = parsed.map(({ apiKey: _secret, ...pub }) => ({
-    ...pub,
-    alreadyExists: existingKeys.has(`${pub.protocol}|${normalizeUrl(pub.baseUrl)}`) ||
-      existingIds.has(`cc-${pub.appType}-${pub.sourceId}`),
+  const candidates = previewAccounts(parsed, existingUpstreams).map(item => ({
+    ...item, sourceId: item.sourceId.slice(("cc::" + item.appType + "::").length),
   }));
-  return { dbExists: true, dbPath, candidates };
+  return { dbExists: existsSync(dbPath), dbPath, candidates };
 }
 
 export async function applyCcSwitchImport(
   store: BridgeStore,
-  items: Array<{ sourceId: string; appType: string }>,
+  items: Array<AccountChoice & { appType: string }>,
   dbPath = DEFAULT_CC_SWITCH_DB_PATH,
-): Promise<{ imported: number; skipped: number; upstreams: ReturnType<BridgeStore["getMaskedUpstreams"]>["upstreams"] }> {
-  const selected = new Set(items.map(i => `${i.appType}|${i.sourceId}`));
-  if (!selected.size || !existsSync(dbPath)) {
-    return { imported: 0, skipped: 0, upstreams: store.getMaskedUpstreams().upstreams };
-  }
-  const parsed = await readRowsReadOnly(dbPath);
-  const current = [...store.getUpstreams().upstreams];
-  const existingKeys = new Set(current.map(u => `${u.protocol}|${normalizeUrl(u.baseUrl)}`));
-  const existingIds = new Set(current.map(u => u.id));
-
-  let imported = 0;
-  let skipped = 0;
-  for (const item of parsed) {
-    if (!selected.has(`${item.appType}|${item.sourceId}`)) continue;
-    const dedupeKey = `${item.protocol}|${normalizeUrl(item.baseUrl)}`;
-    const id = `cc-${item.appType}-${item.sourceId.replace(/[^a-zA-Z0-9_-]+/g, "-")}`.slice(0, 64);
-    if (existingKeys.has(dedupeKey) || existingIds.has(id)) {
-      skipped++;
-      continue;
-    }
-    current.push({
-      id,
-      name: `${item.name} (CC Switch)`,
-      protocol: item.protocol,
-      baseUrl: item.baseUrl,
-      apiKey: item.apiKey,
-      ...(item.defaultModel ? { defaultModel: item.defaultModel } : {}),
-      enabled: true,
-      sanitizer: { ...DEFAULT_SANITIZER_FLAGS },
-    });
-    existingKeys.add(dedupeKey);
-    existingIds.add(id);
-    imported++;
-  }
-
-  if (imported > 0) {
-    store.setUpstreams({ version: 1, upstreams: current });
-  }
-  return { imported, skipped, upstreams: store.getMaskedUpstreams().upstreams };
+) {
+  const choices = items.map(item => ({ ...item, sourceId: `cc::${item.appType}::${item.sourceId}` }));
+  return applyAccounts(store, await readRowsReadOnly(dbPath), choices);
 }

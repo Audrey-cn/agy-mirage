@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.4.0",
+    "zh": [
+      "重新布局路由、供应商和请求记录。用快速跳转找到槽位，分别测试单条路由与协同编排。",
+      "同一服务地址可保留多个账号。为客户端单独授权槽位，核对首次成功请求，按需撤销密钥。",
+      "按账号、槽位和角色核对用量，设置每日预算和备援名单。费用按填写的单价估算，余额查询可选。",
+      "恢复前可比较配置差异。通过加密文件或 WebDAV 手动迁移供应商、槽位和编排，新设备需补齐密钥。请求历史默认关闭。"
+    ],
+    "en": [
+      "Jump directly to a slot in the redesigned console. Test a single route or check the roles in an orchestration separately.",
+      "Keep multiple accounts at the same endpoint. Give each client access to selected slots, verify its first successful request and revoke its key independently.",
+      "Track usage by account, slot and role. Set daily budgets and permitted fallback providers. Cost estimates use your prices. Balance checks are optional.",
+      "Compare versions before restoring. Transfer providers, slots and orchestration via an encrypted file or WebDAV. Add keys on the new device. Request history stays off by default."
+    ]
+  },
+  {
     "version": "0.3.14",
     "zh": [
       "在 Mac 上关闭主窗口后，Mirage 会隐藏 Dock 图标，菜单栏和本地网关继续运行。最小化窗口仍保留 Dock 图标。",

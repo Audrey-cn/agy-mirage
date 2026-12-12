@@ -48,7 +48,7 @@ export class UpstreamKeyPool {
   private readonly filePath?: string;
   private readonly now: () => number;
   private readonly cursors = new Map<string, number>();
-  private readonly cooldowns = new Map<string, { upstreamId: string; until: number }>();
+  private readonly cooldowns = new Map<string, { upstreamId: string; until: number; credential: string }>();
   private readonly sticky = new Map<string, StickyKeyAlert>();
 
   constructor(options: { dataDir?: string; now?: () => number } = {}) {
@@ -145,7 +145,7 @@ export class UpstreamKeyPool {
     for (const [id, entry] of this.cooldowns) if (entry.until <= now) this.cooldowns.delete(id);
     const id = this.quotaKey(upstream, model, key);
     const until = Math.max(now + ms, this.cooldowns.get(id)?.until ?? 0);
-    this.cooldowns.set(id, { upstreamId: upstream.id, until });
+    this.cooldowns.set(id, { upstreamId: upstream.id, until, credential: createHash('sha256').update(key).digest('hex') });
   }
 
   recordHardFailure(upstreamId: string, keyIndex: number, key: string, statusCode: number): void {
@@ -166,6 +166,35 @@ export class UpstreamKeyPool {
     if (this.sticky.delete(id)) {
       this.save();
     }
+  }
+
+  // Carry state by credential, never by its position in the editor.
+  reconcile(previous: UpstreamProfile[], next: UpstreamProfile[]): void {
+    let changed = false;
+    for (const before of previous) {
+      const after = next.find(u => u.id === before.id);
+      if (!after || before.baseUrl !== after.baseUrl || before.protocol !== after.protocol) {
+        this.clearUpstream(before.id);
+        this.cursors.delete(before.id);
+        continue;
+      }
+      const oldKeys = keysOfUpstream(before);
+      const keys = keysOfUpstream(after);
+      if (keys.length === oldKeys.length && keys.every((k,i)=>k===oldKeys[i])) continue;
+      const remaining = new Set(keys.map(k=>createHash("sha256").update(k).digest("hex")));
+      for (const [id,entry] of this.cooldowns) {
+        if (entry.upstreamId === before.id && !remaining.has(entry.credential)) this.cooldowns.delete(id);
+      }
+      const alerts = [...this.sticky.values()].filter(a=>a.upstreamId===before.id);
+      for (const a of alerts) this.sticky.delete(this.slotKey(before.id,a.keyIndex));
+      for (const a of alerts) {
+        const oldKey = oldKeys[a.keyIndex];
+        const index = oldKey ? keys.indexOf(oldKey) : -1;
+        if (index >= 0) this.sticky.set(this.slotKey(before.id,index),{...a,keyIndex:index});
+      }
+      changed ||= alerts.length>0;
+    }
+    if (changed) this.save();
   }
 
   clearUpstream(upstreamId?: string): void {

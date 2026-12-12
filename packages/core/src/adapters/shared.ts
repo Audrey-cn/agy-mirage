@@ -1,4 +1,5 @@
 import { mirageFetch } from "./transport.js";
+import type { MeterTarget, UsageMeter, SettleUsage } from "../inspector/usage-budget-types.js";
 import { ResilientSseParser, salvageToolArguments, ToolCallIdTracker } from "../sanitizer/index.js";
 import type {
   GenAIPart, GenAIRequestBody, GenAIStreamFrame, GenAIUsageMetadata,
@@ -14,10 +15,10 @@ export interface AdapterOptions {
   includeStreamOptions?: boolean;
 }
 
-export interface AdapterContext {
-  model: string;
+export interface AdapterContext extends MeterTarget {
+  meter?: UsageMeter;
+  beforePost?: (body: unknown) => SettleUsage | undefined;
   body: GenAIRequestBody;
-  upstream: UpstreamProfile;
   options: AdapterOptions;
   extra?: { used: boolean };
   isStream: boolean;
@@ -91,10 +92,14 @@ export function endpoint(base: string, suffix: string, version: string, appendVe
 
 export async function post(ctx: AdapterContext, url: URL, headers: Headers, body: unknown): Promise<Response> {
   headers.set("content-type", "application/json");
+  const settle = ctx.beforePost?.(body);
   try {
-    return await mirageFetch(url, {
+    const response = await mirageFetch(url, {
       method: "POST", headers, body: JSON.stringify(body), signal: ctx.signal, redirect: "manual",
     }, ctx.upstream.networkMode);
+    // Protocol compatibility retries may issue more than one POST per adapter invocation.
+    if (!response.ok) settle?.(response.status);
+    return response;
   } catch {
     ctx.signal.throwIfAborted();
     throw new UpstreamError(502, "Upstream connection failed");

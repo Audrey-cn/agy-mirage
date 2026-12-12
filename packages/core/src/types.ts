@@ -51,6 +51,12 @@ export const DEFAULT_SANITIZER_FLAGS: SanitizerFlags = {
 };
 
 export interface UpstreamProfile {
+  /** Missing credential fields. An empty list means ready to verify, still disabled. */
+  repair?: string[];
+  /** Explicit opt-in for unauthenticated loopback services. */
+  allowUnauthenticated?: boolean;
+  /** Stable source identities retained when merging accounts into a key pool. */
+  importSources?: string[];
   id: string;
   name: string;
   protocol: UpstreamProtocol;
@@ -374,6 +380,7 @@ export interface TaskContinuity {
 }
 
 export interface StreamMetrics {
+  billing?: import("./inspector/usage-budget-types.js").UsageCall[];
   /** Delay advised at the time a 429 was returned, not a live countdown. */
   retryAfterSeconds?: number;
   /** The current request ends with a tool result. History is not counted. */
@@ -385,6 +392,8 @@ export interface StreamMetrics {
 }
 
 export interface InspectorRecord extends StreamMetrics {
+  clientKeyId?: string;
+  clientName?: string;
   continuity?: TaskContinuity;
   id: string;
   timestamp: string;
@@ -419,6 +428,7 @@ export interface InspectorRecord extends StreamMetrics {
 // ---------------------------------------------------------------------------
 
 export interface TopologyContext {
+  meter?: import("./inspector/usage-budget-types.js").UsageMeter;
   requestId: string;
   slotId: string;
   /** Parsed virtual effort suffix from modelId (e.g. "deepseek-flash@effort-high" -> "high"). */
@@ -434,6 +444,8 @@ export interface TopologyContext {
 
 export interface ResolvedExecutionPlan {
   targets: Array<{
+    billingRole?: string;
+    backup?: boolean;
     upstream: UpstreamProfile;
     model: string;
     maxOutputTokensCap?: number;

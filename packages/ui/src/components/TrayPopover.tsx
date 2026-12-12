@@ -1,7 +1,8 @@
 import { gatewayLabel } from '../gateway-state';
-import { Activity, ExternalLink } from 'lucide-react';
+import { Activity, Box, Layers, ExternalLink } from 'lucide-react';
 import type { RecordEntry, Routes, Takeover, Upstream } from '../api/client';
 import { getDict, useLang, type Lang } from '../i18n';
+import { isGroup } from '../orchestration';
 import { MirageLogo } from './MirageLogo';
 
 export interface TrayPopoverProps {
@@ -59,13 +60,16 @@ export default function TrayPopover({
         <div className="tray-slots">
           {routes.slots.map((s) => (
             <div className="tray-slot" key={s.slotId}>
+              <span className={isGroup(s) ? 'tray-glyph team' : 'tray-glyph'}>
+                {isGroup(s) ? <Layers size={15} /> : <Box size={15} />}
+              </span>
               <div>
-                <strong>{s.displayName}</strong>
+                <strong title={s.displayName}>{s.displayName}</strong>
                 <small>{s.targets[0]?.model || s.slotId}</small>
               </div>
               <select
                 aria-label={`${s.displayName} ${t.tray.primaryUpstream}`}
-                disabled={switching}
+                disabled={switching || !port}
                 value={s.targets[0]?.upstreamId || ''}
                 onChange={(e) => void selectPrimary(s, e.target.value)}
               >

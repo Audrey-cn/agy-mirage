@@ -1,43 +1,49 @@
 :root {
-  --canvas: #fafbfc;
+  --canvas: #f5f7fb;
   --surface: #fff;
-  --sidebar: #f0f1f5;
+  --sidebar: #ebeff6;
   --modal: var(--surface);
-  --text: #181f2c;
-  --muted: #626c7c;
-  --accent: #205ecb;
-  --nav-active: #d9e7ff;
-  --line: #18243a1a;
-  --hero: #eef4ff;
+  --text: #182134;
+  --muted: #606c80;
+  --accent: #155dca;
+  --nav-active: #d7e6ff;
+  --line: #293e601c;
+  --hero: #eaf3ff;
   --ok: #086449;
   --danger: #ad2828;
   --warn-tint: color-mix(in srgb, var(--warn) 9%, transparent);
   --warn: #985300;
   --input: #192c4c09;
   --soft: var(--input);
-  --brand: #2868df;
-  --shadow: 0 2px 5px #20355806;
+  --brand: #1765dc;
+  --shadow: 0 2px 5px #273f6505, 0 1px 2px #273f6504;
+  --teal: #007980;
+  --segment: #fff;
+  --toolbar: #ffffffa6;
   color: var(--text);
   background: var(--canvas);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif;
 }
 :root[data-theme='dark'] {
-  --canvas: #191a1f;
-  --surface: #202126;
-  --sidebar: #222328;
+  --canvas: #12151b;
+  --surface: #1b1f27;
+  --sidebar: #171b22;
   --modal: var(--surface);
-  --text: #f5f6fa;
-  --muted: #a2a6b2;
-  --accent: #92baff;
-  --nav-active: #374662;
-  --line: #ffffff15;
-  --hero: #222833;
+  --text: #f1f5fc;
+  --muted: #a1acbe;
+  --accent: #86bcff;
+  --nav-active: #223856;
+  --line: #c6dafe1c;
+  --hero: #1b2b40;
   --ok: #68d6ae;
   --danger: #ff9892;
   --warn: #f8c281;
   --input: #ffffff09;
-  --brand: #376eda;
-  --shadow: inset 0 1px 0 #ffffff05;
+  --brand: #2465d5;
+  --shadow: inset 0 1px 0 #ffffff04;
+  --teal: #66d8d8;
+  --segment: #323b4a;
+  --toolbar: #191d25bc;
   color: var(--text);
   background: var(--canvas);
 }
@@ -53,7 +59,7 @@ body,
 }
 .workspace {
   display: grid;
-  grid-template-columns: 198px minmax(0, 1fr);
+  grid-template-columns: clamp(184px, 16.3vw, 226px) minmax(0, 1fr);
   height: 100dvh;
   overflow: hidden;
   font-size: 14px;
@@ -63,12 +69,12 @@ body,
 .workspace-dialog button {
   cursor: pointer;
   transition:
-    background 0.14s,
+    background-color 0.14s,
     color 0.14s,
     border-color 0.14s;
 }
 .workspace button:active:not(:disabled) {
-  transform: scale(0.985);
+  opacity: .76;
 }
 .workspace button:disabled {
   cursor: default;
@@ -147,7 +153,7 @@ body,
   flex-direction: column;
 }
 .rail {
-  background: linear-gradient(155deg, #7a90ce0b, transparent 49%), var(--sidebar);
+  background: linear-gradient(150deg, #589dff0d, transparent 45%), var(--sidebar);
   border-right: 1px solid var(--line);
   padding: 0 12px 15px;
   user-select: none;
@@ -159,7 +165,6 @@ body,
 .rail-status,
 .routing-heading,
 .gateway-panel,
-.gateway-state,
 .route-tabs,
 .route-tabs button,
 .work-row,
@@ -180,10 +185,10 @@ body,
   font-size: 19px;
   font-weight: 650;
   letter-spacing: -0.6px;
-  padding: 26px 8px 28px;
+  padding: 21px 10px 30px;
 }
 .mac .rail-brand {
-  padding-top: 53px;
+  padding-top: 52px;
 }
 .rail nav {
   flex: 1;
@@ -204,10 +209,10 @@ body,
   gap: 12px;
   justify-content: flex-start;
   text-align: left;
-  height: 41px;
+  height: 39px;
   flex: none;
   padding: 0 12px;
-  border-radius: 8px;
+  border-radius: 9px;
   color: var(--text);
   font-weight: 500;
 }
@@ -277,12 +282,13 @@ body,
 }
 .workspace-body {
   display: grid;
-  grid-template-rows: 55px auto minmax(0, 1fr);
+  grid-template-rows: 58px auto minmax(0, 1fr);
 }
 .deskbar {
+  background: var(--toolbar);
   border-bottom: 1px solid var(--line);
   gap: 10px;
-  padding: 0 24px;
+  padding: 0 21px 0 17px;
   font-size: 13px;
   user-select: none;
   min-width: 0;
@@ -328,9 +334,9 @@ body,
   background: var(--canvas);
 }
 .desk-content {
-  max-width: 1310px;
+  max-width: 1330px;
   margin: auto;
-  padding: 25px 30px 40px;
+  padding: 22px 26px 36px;
 }
 .routing-heading,
 .work-label {
@@ -338,29 +344,16 @@ body,
   gap: 10px;
 }
 .gateway-panel {
-  gap: 16px;
-  padding: 20px 22px;
-  margin: 20px 0 25px;
-  position: relative;
-  isolation: isolate;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: linear-gradient(108deg, var(--hero), var(--surface));
-  overflow: hidden;
+  gap:12px;
+  padding:12px 15px;
+  margin:0 0 17px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:var(--surface);
 }
-.gateway-wave {
-  position: absolute;
-  inset: 0 0 0 auto;
-  width: 64%;
-  height: 100%;
-  z-index: -1;
-  mask-image: linear-gradient(90deg, transparent, #000 55%, transparent 94%);
-}
-.gateway-state {
-  gap: 9px;
-  font-size: 12px;
-  color: var(--ok);
-  margin-bottom: 4px;
+.gateway-panel[data-bridge=attention]{
+  background:var(--warn-tint);
+  border-color:color-mix(in srgb,var(--warn) 19%, transparent);
 }
 .gateway-info {
   flex: 1;
@@ -385,64 +378,82 @@ body,
 .workspace .gateway-panel button {
   background: var(--surface);
 }
+.route-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin: 19px 0 16px;
+}
 .route-tabs {
-  gap: 22px;
-  border-bottom: 1px solid var(--line);
-  margin: 0 0 18px;
+  gap: 2px;
+  padding: 3px;
+  background: color-mix(in srgb, var(--muted) 12%, transparent);
+  border-radius: 10px;
 }
 .route-tabs button {
-  padding: 0 1px 11px;
-  border-bottom: 2px solid transparent;
+  min-height: 30px;
+  padding: 5px 13px;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--muted);
-  border-radius: 0;
-  gap: 6px;
+  border-radius: 7px;
+  gap: 7px;
 }
 .route-tabs button[aria-pressed='true'] {
-  color: var(--accent);
-  border-color: var(--accent);
+  color: var(--text);
+  background: var(--segment);
+  box-shadow: 0 1px 4px #101d3721;
   font-weight: 600;
 }
 .route-tabs span {
   font-size: 11px;
-  background: var(--soft);
-  padding: 0 5px;
-  border-radius: 5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
+.route-tabs [aria-pressed=true] span {color: var(--accent)}
 .work-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(270px, 1fr);
-  gap: 20px;
+  grid-template-columns: minmax(0, 1.24fr) minmax(322px, 1fr);
+  gap: 16px;
   align-items: start;
 }
 .work-label {
   font-size: 12px;
 }
 .ordered-list > .work-label {
-  height: 22px;
-  margin: 0 0 10px 3px;
+  min-height: 35px;
+  margin: 0 4px 6px 12px;
+  font-weight: 550;
 }
 .work-label > div {
   display: flex;
 }
-.work-row {
+.ordered-list {
+  padding: 8px;
   border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.work-row {
+  position: relative;
   width: 100%;
   text-align: left;
-  padding: 13px 14px 13px 9px;
-  gap: 10px;
-  border-radius: 12px;
-  min-height: 76px;
-  background: var(--surface);
-  margin: 0 0 8px;
+  padding: 12px 11px 12px 6px;
+  gap: 9px;
+  border-radius: 10px;
+  min-height: 70px;
   color: var(--text);
 }
-.work-row:hover {
-  border-color: var(--muted);
-}
+.work-row + .work-row {margin-top: 3px}
+.work-row:hover {background: var(--soft)}
 .work-row[aria-pressed='true'] {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  background: var(--hero);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
 }
+.work-row:hover .slot-open, .work-row[aria-pressed=true] .slot-open {opacity: 1}
+.work-row[aria-pressed=true] .slot-title strong {color: var(--accent)}
 .work-row.over {
   box-shadow: 0 -3px 0 var(--accent);
 }
@@ -490,7 +501,7 @@ body,
   gap: 7px;
 }
 .work-note {
-  padding: 7px 2px;
+  padding: 10px 12px 5px;
 }
 .route-tile {
   width: 35px;
@@ -505,7 +516,7 @@ body,
   color: var(--ok);
 }
 .tint2 {
-  color: #9476ee;
+  color: var(--teal);
 }
 .tint3 {
   color: #d98d3e;
@@ -524,7 +535,8 @@ body,
   padding: 18px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 13px;
+  box-shadow: var(--shadow);
   overflow-wrap: anywhere;
 }
 .route-detail .work-label button {
@@ -706,10 +718,6 @@ select option {
   .work-grid {
     gap: 14px;
   }
-  .gateway-panel {
-    margin: 14px 0 18px;
-    padding: 16px 18px;
-  }
   .work-row {
     min-height: 68px;
     gap: 7px;
@@ -754,9 +762,6 @@ select option {
   }
   .rail-status {
     font-size: 11px;
-  }
-  .gateway-panel {
-    padding: 13px 16px;
   }
   .route-detail {
     gap: 10px;
@@ -1019,10 +1024,10 @@ body:has(.guide-pill, .guide.compact) .toast:not(.failure-toast) {
 }
 
 /* Workspace hierarchy: one page title, then status and view-specific actions. */
-.workspace .deskbar h1 {flex:1;font-size:18px;letter-spacing:-.3px}
+.workspace .deskbar h1 {flex:none;white-space:nowrap;font-size:17px;font-weight:610;letter-spacing:.01em}
 .deskbar .diag-trigger {color:var(--muted)}
-.desk-content {padding-block:20px 25px}
-.gateway-panel {margin:0;min-height:88px;padding:14px 20px}
+.desk-content {padding-block:23px 25px}
+
 /* Keep status titles on the gateway surface. Only the icon carries the warning hue. */
 .gateway-info[data-attention] .gateway-title {
   display: flex;
@@ -1047,12 +1052,6 @@ body:has(.guide-pill, .guide.compact) .toast:not(.failure-toast) {
   overflow-wrap: anywhere;
 }
 .provider-notice svg {margin-top: 2px}
-.gateway-wave {width:58%;right:4%}
-.route-toolbar {display:flex;justify-content:space-between;gap:10px;align-items:center;border-bottom:1px solid var(--line);height:64px;margin:5px 0 17px}
-.route-tabs {height:100%;border:0;margin:0}
-.route-tabs button {height:100%;padding:0 1px}
-.work-row {min-height:70px;padding-block:11px}
-.work-row[aria-pressed=true] {box-shadow:inset 3px 0 var(--accent);background:var(--hero)}
 .work-row .gripper {display:flex;align-items:center;justify-content:center;width:18px;min-height:32px;flex:none;color:var(--muted)}
 .work-row .gripper svg {pointer-events:none}
 .work-name {grid-template-columns:minmax(0,1fr)}
@@ -1188,8 +1187,6 @@ body:has(.guide-pill, .guide.compact) .toast:not(.failure-toast) {
 @media(max-height:655px){
  .workspace-body {grid-template-rows:48px auto minmax(0,1fr)}
  .desk-content {padding-block:12px}
- .gateway-panel {min-height:70px;padding-block:10px}
- .route-toolbar {height:50px;margin:2px 0 12px}
  .work-row {min-height:63px;padding-block:9px}
  .route-detail {gap:8px;padding:12px 14px}
  .route-detail h2 {font-size:15px}
@@ -1248,3 +1245,7 @@ body:has(.guide-pill, .guide.compact) .toast:not(.failure-toast) {
 .release-history details { padding: 12px 16px; font-size: 13px; }
 .release-history details + details { border-top: 1px solid var(--line); }
 .release-history summary { cursor: pointer; font-weight: 600; }
+
+.workspace-dialog footer.vl-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:12px}
+.workspace-dialog .vl-diff{font-size:13px;line-height:1.7;overflow-wrap:anywhere;max-height:42vh;overflow:auto}
+.workspace-dialog .vl-diff>div{border-top:1px solid var(--line);padding:10px 0}

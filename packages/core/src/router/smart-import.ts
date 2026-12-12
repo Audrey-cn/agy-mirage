@@ -1,13 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_SANITIZER_FLAGS, type UpstreamProfile, type UpstreamProtocol } from "../types.js";
-import { previewCcSwitchProviders, applyCcSwitchImport, DEFAULT_CC_SWITCH_DB_PATH } from "./cc-switch-import.js";
-import { type BridgeStore, validateUpstreamUrl } from "./store.js";
+import { type UpstreamProfile, type UpstreamProtocol } from "../types.js";
+import { readRowsReadOnly, DEFAULT_CC_SWITCH_DB_PATH } from "./cc-switch-import.js";
+import { applyAccounts, previewAccounts, type Account, type AccountChoice, type AccountMatch } from "./account-import.js";
+import { type BridgeStore, isUpstreamProtocol, validateUpstreamUrl } from "./store.js";
 
 export type LocalImportSource = "cc-switch" | "claude-code" | "codex" | "gemini-cli" | "opencode" | "smart-paste";
 
-export interface LocalImportCandidate {
+export interface LocalImportCandidate extends AccountMatch {
   sourceId: string;
   source: LocalImportSource;
   sourceLabel: string;
@@ -29,7 +30,7 @@ export interface ParsedPasteCandidate extends LocalImportCandidate {
   confidence: "high" | "medium";
 }
 
-interface InternalLocalCandidate extends Omit<LocalImportCandidate, "alreadyExists"> {
+interface InternalLocalCandidate extends Omit<LocalImportCandidate, keyof AccountMatch> {
   apiKey: string;
 }
 
@@ -40,7 +41,7 @@ function maskSecret(key: string): string {
 }
 
 function normalizeUrl(url: string): string {
-  return url.trim().replace(/\/+$/, "").toLowerCase();
+  return url.trim().replace(/\/+$/, "");
 }
 
 function isLoopbackHost(url: URL): boolean {
@@ -266,39 +267,20 @@ function scanLocalDirectTools(): InternalLocalCandidate[] {
   return out;
 }
 
+async function scanImportAccounts(ccSwitchDbPath: string): Promise<InternalLocalCandidate[]> {
+  const rows = await readRowsReadOnly(ccSwitchDbPath);
+  const cc = rows.map(item => ({
+    ...item, source: "cc-switch" as const, sourceLabel: "CC Switch · " + item.appType,
+    planHint: inferProtocolAndHint(item.baseUrl, item.appType).planHint,
+  }));
+  return [...cc, ...scanLocalDirectTools()];
+}
+
 export async function previewLocalAppsImport(
   existingUpstreams: UpstreamProfile[],
   ccSwitchDbPath = DEFAULT_CC_SWITCH_DB_PATH,
-): Promise<{ sources: Array<{ id: LocalImportSource; label: string; count: number }>; candidates: LocalImportCandidate[] }> {
-  const existingKeys = new Set(existingUpstreams.map(u => `${u.protocol}|${normalizeUrl(u.baseUrl)}`));
-  const existingIds = new Set(existingUpstreams.map(u => u.id));
-
-  const ccPreview = await previewCcSwitchProviders(existingUpstreams, ccSwitchDbPath);
-  const ccCandidates: LocalImportCandidate[] = ccPreview.candidates.map(c => {
-    const inferred = inferProtocolAndHint(c.baseUrl, c.appType);
-    return {
-      sourceId: `cc::${c.appType}::${c.sourceId}`,
-      source: "cc-switch",
-      sourceLabel: `CC Switch · ${c.appType}`,
-      appType: c.appType,
-      name: c.name,
-      protocol: c.protocol,
-      baseUrl: c.baseUrl,
-      ...(c.defaultModel ? { defaultModel: c.defaultModel, enabledModels: [c.defaultModel] } : {}),
-      hasApiKey: c.hasApiKey,
-      apiKeyMasked: c.apiKeyMasked,
-      alreadyExists: c.alreadyExists,
-      planHint: inferred.planHint,
-    };
-  });
-
-  const directRaw = scanLocalDirectTools();
-  const directCandidates: LocalImportCandidate[] = directRaw.map(({ apiKey: _secret, ...pub }) => ({
-    ...pub,
-    alreadyExists: existingKeys.has(`${pub.protocol}|${normalizeUrl(pub.baseUrl)}`) || existingIds.has(pub.sourceId),
-  }));
-
-  const all = [...ccCandidates, ...directCandidates];
+) {
+  const all = previewAccounts(await scanImportAccounts(ccSwitchDbPath), existingUpstreams);
   const countBy = (src: LocalImportSource) => all.filter(c => c.source === src).length;
   const allSources: Array<{ id: LocalImportSource; label: string; count: number }> = [
     { id: "cc-switch", label: "CC Switch", count: countBy("cc-switch") },
@@ -314,62 +296,11 @@ export async function previewLocalAppsImport(
 
 export async function applyLocalAppsImport(
   store: BridgeStore,
-  sourceIds: string[],
+  sourceIds: Array<string | AccountChoice>,
   ccSwitchDbPath = DEFAULT_CC_SWITCH_DB_PATH,
-): Promise<{ imported: number; skipped: number; upstreams: ReturnType<BridgeStore["getMaskedUpstreams"]>["upstreams"] }> {
-  const ccItems: Array<{ sourceId: string; appType: string }> = [];
-  const directSet = new Set<string>();
-  for (const id of sourceIds) {
-    if (id.startsWith("cc::")) {
-      const parts = id.split("::");
-      if (parts.length >= 3) ccItems.push({ appType: parts[1]!, sourceId: parts.slice(2).join("::") });
-    } else {
-      directSet.add(id);
-    }
-  }
-
-  let imported = 0;
-  let skipped = 0;
-  if (ccItems.length) {
-    const res = await applyCcSwitchImport(store, ccItems, ccSwitchDbPath);
-    imported += res.imported;
-    skipped += res.skipped;
-  }
-
-  if (directSet.size) {
-    const directRaw = scanLocalDirectTools();
-    const current = [...store.getUpstreams().upstreams];
-    const existingKeys = new Set(current.map(u => `${u.protocol}|${normalizeUrl(u.baseUrl)}`));
-    const existingIds = new Set(current.map(u => u.id));
-
-    for (const item of directRaw) {
-      if (!directSet.has(item.sourceId)) continue;
-      const dedupeKey = `${item.protocol}|${normalizeUrl(item.baseUrl)}`;
-      if (existingKeys.has(dedupeKey) || existingIds.has(item.sourceId)) {
-        skipped++;
-        continue;
-      }
-      current.push({
-        id: item.sourceId.replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 64),
-        name: item.name,
-        protocol: item.protocol,
-        baseUrl: item.baseUrl,
-        apiKey: item.apiKey,
-        ...(item.defaultModel ? { defaultModel: item.defaultModel } : {}),
-        ...(item.enabledModels?.length ? { enabledModels: item.enabledModels } : {}),
-        enabled: true,
-        sanitizer: { ...DEFAULT_SANITIZER_FLAGS },
-      });
-      existingKeys.add(dedupeKey);
-      existingIds.add(item.sourceId);
-      imported++;
-    }
-    if (imported > 0) {
-      store.setUpstreams({ version: 1, upstreams: current });
-    }
-  }
-
-  return { imported, skipped, upstreams: store.getMaskedUpstreams().upstreams };
+) {
+  const selections = sourceIds.map(choice => typeof choice === "string" ? { sourceId: choice } : choice);
+  return applyAccounts(store, await scanImportAccounts(ccSwitchDbPath), selections);
 }
 
 // ── Smart Paste / Notes / .env / JSON / curl Parser (100% Local) ──
@@ -442,8 +373,9 @@ function tryParseJsonBlocks(text: string): Array<{ name?: string; baseUrl: strin
       const rawModels = Array.isArray(obj.enabledModels) ? obj.enabledModels : Array.isArray(obj.models) ? obj.models : [];
       const models = rawModels.map(m => typeof m === "string" ? m : str((m as Record<string, unknown>)?.id)).filter(Boolean);
       const defModel = str(obj.defaultModel) || str(obj.model) || str(env.ANTHROPIC_MODEL);
-      if (defModel && !models.includes(defModel)) models.unshift(defModel);
-      results.push({ name: str(obj.name) || undefined, baseUrl, apiKey, models });
+      if (defModel) models.unshift(defModel);
+      const protocol = isUpstreamProtocol(obj.protocol) ? obj.protocol : undefined;
+      results.push({ name: str(obj.name) || undefined, baseUrl, apiKey, models: [...new Set(models)], protocol });
     }
     return results;
   } catch {
@@ -455,8 +387,12 @@ export function parseSmartImportText(
   rawText: string,
   existingUpstreams: UpstreamProfile[],
 ): ParsedPasteCandidate[] {
-  const existingKeys = new Set(existingUpstreams.map(u => `${u.protocol}|${normalizeUrl(u.baseUrl)}`));
-  const results: ParsedPasteCandidate[] = [];
+  const results: Array<InternalLocalCandidate & { confidence: "high" | "medium" }> = [];
+  function preview() {
+    return previewAccounts(results, existingUpstreams).map((candidate, i) => ({
+      ...candidate, baseUrl: results[i]!.baseUrl, apiKey: results[i]!.apiKey,
+    }));
+  }
   const seen = new Set<string>();
 
   const pushCandidate = (
@@ -465,6 +401,7 @@ export function parseSmartImportText(
     apiKey: string,
     models: string[],
     contextText: string,
+    explicitProtocol?: UpstreamProtocol,
   ) => {
     const baseUrl = cleanEndpointUrl(rawUrl);
     if (!baseUrl) return;
@@ -477,7 +414,8 @@ export function parseSmartImportText(
     if (isLoopbackHost(parsedUrl) && !isOllamaLocal(parsedUrl)) return;
 
     const inferred = inferProtocolAndHint(baseUrl, contextText);
-    const dedupe = `${inferred.protocol}|${normalizeUrl(baseUrl)}|${apiKey.slice(-6)}`;
+    const protocol = explicitProtocol ?? inferred.protocol;
+    const dedupe = JSON.stringify([protocol, normalizeUrl(baseUrl), apiKey, models[0]]);
     if (seen.has(dedupe)) return;
     seen.add(dedupe);
 
@@ -493,13 +431,12 @@ export function parseSmartImportText(
       sourceLabel: "智能识别",
       appType: "smart-paste",
       name,
-      protocol: inferred.protocol,
+      protocol,
       baseUrl,
       ...(models[0] ? { defaultModel: models[0], enabledModels: models } : {}),
       apiKey,
       hasApiKey: apiKey.length > 0,
       apiKeyMasked: maskSecret(apiKey),
-      alreadyExists: existingKeys.has(`${inferred.protocol}|${normalizeUrl(baseUrl)}`),
       planHint: inferred.planHint,
       confidence: apiKey ? "high" : "medium",
     });
@@ -509,9 +446,9 @@ export function parseSmartImportText(
   const jsonBlocks = tryParseJsonBlocks(rawText);
   if (jsonBlocks.length > 0) {
     for (const block of jsonBlocks) {
-      pushCandidate(block.name, block.baseUrl, block.apiKey, block.models ?? [], rawText);
+      pushCandidate(block.name, block.baseUrl, block.apiKey, block.models ?? [], block.name ?? "", block.protocol);
     }
-    return results;
+    return preview();
   }
 
   // Strategy 2: Split freeform notes / .env / curl into logical paragraphs
@@ -526,7 +463,22 @@ export function parseSmartImportText(
     const key = extractKeyFromChunk(chunk);
     const models = extractModelsFromChunk(chunk);
     const firstLine = chunk.split("\n")[0]?.trim() ?? "";
-    const nameHint = !URL_RE.test(firstLine) && !API_KEY_PATTERNS.some(re => re.test(firstLine)) ? firstLine : undefined;
+    const nameHint = !/https?:\/\//i.test(firstLine) && !API_KEY_PATTERNS.some(re => re.test(firstLine)) ? firstLine : undefined;
+
+    // Adjacent notes can describe several accounts on exactly one service.
+    // Never associate keys across different URLs in an ambiguous paragraph.
+    if (new Set(urls.map(cleanEndpointUrl)).size === 1) {
+      const keys = [...new Set(chunk.split("\n").map(extractKeyFromChunk).filter(Boolean))];
+      if (keys.length > 1) {
+        const entries = chunk.split(/(?=https?:\/\/)/i).filter(part => /https?:\/\//i.test(part));
+        const byAccount = entries.length === keys.length && entries.every((part, i) => extractKeyFromChunk(part) === keys[i]);
+        keys.forEach((credential, i) => {
+          const part = byAccount ? entries[i]! : chunk;
+          pushCandidate(nameHint, urls[0]!, credential, extractModelsFromChunk(part), part);
+        });
+        continue;
+      }
+    }
 
     if (urls.length === 1) {
       pushCandidate(nameHint, urls[0]!, key, models, chunk);
@@ -550,72 +502,26 @@ export function parseSmartImportText(
     }
   }
 
-  return results;
+  return preview();
 }
 
 export function applyParsedImportCandidates(
   store: BridgeStore,
-  items: Array<{
-    name: string;
-    protocol: UpstreamProtocol;
-    baseUrl: string;
-    apiKey: string;
-    defaultModel?: string;
-    enabledModels?: string[];
-  }>,
-): { imported: number; skipped: number; upstreams: ReturnType<BridgeStore["getMaskedUpstreams"]>["upstreams"] } {
-  const current = [...store.getUpstreams().upstreams];
-  const existingKeys = new Set(current.map(u => `${u.protocol}|${normalizeUrl(u.baseUrl)}`));
-  const existingIds = new Set(current.map(u => u.id));
-
-  let imported = 0;
-  let skipped = 0;
-
-  for (const item of items) {
+  items: Array<Omit<Account, "sourceId"> & Partial<AccountChoice>>,
+) {
+  const accounts: Account[] = [];
+  const choices: AccountChoice[] = [];
+  for (const [index, item] of items.entries()) {
+    const sourceId = item.sourceId || "paste-" + (index + 1);
+    if (!sourceId.startsWith("paste-")) throw new Error("Invalid paste identity");
+    choices.push({ ...item, sourceId });
     const baseUrl = cleanEndpointUrl(item.baseUrl);
-    if (!baseUrl) { skipped++; continue; }
-    let parsedUrl: URL;
-    try {
-      parsedUrl = validateUpstreamUrl(baseUrl);
-    } catch {
-      skipped++; continue;
-    }
-    if (isLoopbackHost(parsedUrl) && !isOllamaLocal(parsedUrl)) {
-      skipped++; continue;
-    }
-    const dedupeKey = `${item.protocol}|${normalizeUrl(baseUrl)}`;
-    if (existingKeys.has(dedupeKey)) {
-      skipped++; continue;
-    }
-    const baseSlug = (item.name || parsedUrl.hostname)
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "imported";
-    let id = baseSlug.slice(0, 48);
-    let seq = 2;
-    while (existingIds.has(id)) {
-      id = `${baseSlug.slice(0, 42)}-${seq++}`;
-    }
-    const models = Array.isArray(item.enabledModels) ? item.enabledModels.filter(Boolean) : [];
-    const defaultModel = item.defaultModel?.trim() || models[0];
-    current.push({
-      id,
-      name: item.name.trim() || parsedUrl.hostname,
-      protocol: item.protocol,
-      baseUrl,
-      apiKey: item.apiKey?.trim() || (isOllamaLocal(parsedUrl) ? "ollama" : ""),
-      ...(defaultModel ? { defaultModel } : {}),
-      ...(models.length ? { enabledModels: models } : {}),
-      enabled: true,
-      sanitizer: { ...DEFAULT_SANITIZER_FLAGS },
-    });
-    existingKeys.add(dedupeKey);
-    existingIds.add(id);
-    imported++;
+    let url: URL;
+    try { url = validateUpstreamUrl(baseUrl); }
+    catch { continue; }
+    if (isLoopbackHost(url) && !isOllamaLocal(url)) continue;
+    accounts.push({ ...item, sourceId, baseUrl, apiKey: item.apiKey.trim(),
+      name: item.name.trim() || url.hostname, defaultModel: item.defaultModel?.trim() || item.enabledModels?.[0] });
   }
-
-  if (imported > 0) {
-    store.setUpstreams({ version: 1, upstreams: current });
-  }
-  return { imported, skipped, upstreams: store.getMaskedUpstreams().upstreams };
+  return applyAccounts(store, accounts, choices);
 }

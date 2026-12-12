@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type {DesktopPrefs,UpdateState} from './update-types.js';
 export interface MirageDesktopBridge {
   platform: NodeJS.Platform;
+  openCcSwitch(app:string, model?:string):Promise<boolean>;
   version():Promise<string>;
   getUpdateState(): Promise<UpdateState | null>;
   checkUpdate():Promise<UpdateState|{error:string}>;
@@ -36,6 +37,7 @@ ipcRenderer.on("mirage:navigate", (_event,page:string)=>{if(navigate)navigate(pa
 ipcRenderer.on("mirage:open-diagnostics",()=>{if(diagnostics)diagnostics();else pendingDiagnostics=true});
 const api: MirageDesktopBridge = {
   platform: process.platform,
+  openCcSwitch: (app, model) => ipcRenderer.invoke("mirage:open-cc-switch", app, model),
   version: () => ipcRenderer.invoke("mirage:version"),
   getUpdateState: () => ipcRenderer.invoke("mirage:get-update-state"),
   checkUpdate: () => ipcRenderer.invoke("mirage:check-update"),

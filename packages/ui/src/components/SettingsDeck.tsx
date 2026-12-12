@@ -1,6 +1,16 @@
 import { installLabel, ReleaseHistory, UpdateNotes } from './UpdateDialogs';
 import { useEffect, useState, useRef } from 'react';
-import { ArrowLeft, BookOpen, ChevronRight, Download, Eye, ShieldCheck, Upload } from 'lucide-react';
+import {
+  Archive,
+  BookOpen,
+  Download,
+  Eye,
+  Info,
+  Network,
+  Settings2,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react';
 import type { useSoftwareUpdate } from '../useSoftwareUpdate';
 import type { DesktopPrefs, Takeover } from '../api/client';
 import { useI18n } from '../i18n.js';
@@ -20,6 +30,7 @@ export interface SettingsDeckProps {
   onExportBundle: () => Promise<void>;
   onImportBundle: (file: File) => Promise<void>;
   onOpenWelcome?: () => void;
+  library?: React.ReactNode;
   appearance?: React.ReactNode;
   connectionBar: React.ReactNode;
 }
@@ -41,6 +52,7 @@ export default function SettingsDeck({
   onExportBundle,
   onImportBundle,
   onOpenWelcome,
+  library,
   appearance,
   connectionBar,
 }: SettingsDeckProps) {
@@ -98,9 +110,9 @@ export default function SettingsDeck({
     const main = pane.current?.closest('main');
     if (!main) return;
     if (previous.current === 'home' && tab !== 'home') scroll.current = main.scrollTop;
-    if (tab === 'home' && previous.current !== 'home')
+    if (previous.current !== tab)
       pane.current
-        ?.querySelector<HTMLButtonElement>('[data-section="' + previous.current + '"]')
+        ?.querySelector<HTMLButtonElement>('[data-section="' + tab + '"]')
         ?.focus({ preventScroll: true });
     main.scrollTop = tab === 'home' ? scroll.current : 0;
     previous.current = tab;
@@ -175,20 +187,24 @@ export default function SettingsDeck({
   };
 
   const names = {
-    home: L('设置', 'Settings'),
+    home: L('通用', 'General'),
     backups: L('配置与备份', 'Configuration & backups'),
     connection: L('网关连接', 'Gateway connection'),
     about: L('关于与更新', 'About & updates'),
   };
-  const link = (id: Exclude<SettingsTab, 'home'>, hint: string) => (
-    <button className="setting-link" data-section={id} onClick={() => setTab(id)}>
-      {names[id]}
-      <span className={id === 'about' && hasUpdate ? 'update-hint' : ''}>
-        {hint}
-        <ChevronRight size={15} />
-      </span>
-    </button>
-  );
+  const sections = { home: Settings2, backups: Archive, connection: Network, about: Info };
+  const hints = {
+    home: L('外观、启动与通知', 'Appearance, startup and notifications'),
+    backups: L('快照、恢复与迁移', 'Snapshots, restore and migration'),
+    connection: status ? status.host + ':' + status.port : t.shell.gatewayOffline,
+    about: hasUpdate
+      ? phase === 'ready'
+        ? L('待安装', 'Ready to install')
+        : L('有新版本', 'Update available')
+      : version
+        ? 'v' + version
+        : 'Mirage',
+  };
   const pref = (key: Exclude<keyof DesktopPrefs, 'skippedUpdateVersion'>, label: string, sub: string) => (
     <label className="setting-row">
       <span>
@@ -211,15 +227,24 @@ export default function SettingsDeck({
   );
   return (
     <div ref={pane} className="settings-page">
-      {tab !== 'home' && (
-        <div className="work-label settings-heading">
-          <h2>{names[tab]}</h2>
-          <button className="text-button" onClick={() => setTab('home')}>
-            <ArrowLeft size={14} />
-            {L('返回设置', 'Back to settings')}
-          </button>
-        </div>
-      )}
+      <nav className="settings-nav route-tabs" aria-label={L('设置分区', 'Settings sections')}>
+        {(Object.keys(sections) as SettingsTab[]).map((id) => {
+          const Icon = sections[id];
+          return (
+            <button
+              key={id}
+              data-section={id}
+              onClick={() => setTab(id)}
+              aria-pressed={tab === id}
+              title={hints[id]}
+            >
+              <Icon size={15} />
+              {names[id]}
+              {id === 'about' && hasUpdate && <i className="signal" aria-label={hints.about} />}
+            </button>
+          );
+        })}
+      </nav>
       {prefsError && (
         <p role="alert" className="error">
           {L(
@@ -259,22 +284,8 @@ export default function SettingsDeck({
               ),
             )}
           </div>
-          <h3>{L('配置与维护', 'Configuration & maintenance')}</h3>
-          <div className="setting-block">
-            {link('backups', L('快照、恢复与迁移', 'Snapshots, restore & migration'))}
-            {link('connection', status ? status.host + ':' + status.port : t.shell.gatewayOffline)}
-            {link(
-              'about',
-              hasUpdate
-                ? phase === 'ready'
-                  ? L('待安装', 'Ready to install')
-                  : L('有新版本', 'Update available')
-                : version
-                  ? 'v' + version
-                  : 'Mirage',
-            )}
-          </div>
           <div className="settings-links">
+            <small className="settings-version">Mirage {version && 'v' + version}</small>
             {onOpenWelcome && (
               <button className="text-button" onClick={onOpenWelcome}>
                 <BookOpen size={14} />
@@ -288,7 +299,16 @@ export default function SettingsDeck({
           </div>
         </>
       )}
-      {tab === 'connection' && connectionBar}
+      {tab === 'connection' && (
+        <>
+          <div className="settings-address">
+            <Network size={17} />
+            {names.connection}
+            <code>{hints.connection}</code>
+          </div>
+          {connectionBar}
+        </>
+      )}
       {tab === 'about' && desktop?.checkUpdate && (
         <>
           <div className="panel update-panel">
@@ -410,6 +430,7 @@ export default function SettingsDeck({
 
       {tab === 'backups' && (
         <div style={{ display: 'grid', gap: 12 }}>
+          {library}
           <div className="panel" style={{ display: 'grid', gap: 10 }}>
             <div
               style={{

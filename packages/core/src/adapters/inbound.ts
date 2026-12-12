@@ -781,22 +781,39 @@ export function genAIFrameToOpenAIResponses(frame: GenAIStreamFrame, model: stri
 
 export function createOpenAIResponsesSseTranslator(model: string) {
   const respId = `resp_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
-  const msgId = `msg_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+  const created = Math.floor(Date.now() / 1000);
   const parser = createGenAISseFrameParser();
-  let started = false;
+  const output: Array<Record<string, unknown>> = [];
+  let message: { id: string; text: string } | undefined;
+  let sequence = 0;
+  let finished = false;
   let fullText = "";
-  const toolItems: Array<Record<string, unknown>> = [];
   let lastUsage: GenAIStreamFrame["usageMetadata"];
   let finishReason: string | undefined;
 
-  const emit = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const emit = (type: string, data: Record<string, unknown>) =>
+    `event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: sequence++, ...data })}\n\n`;
   const ensureStart = (out: string[]) => {
-    if (started) return;
-    started = true;
-    out.push(emit("response.created", {
-      type: "response.created",
-      response: { id: respId, object: "response", status: "in_progress", model, output: [] },
-    }));
+    if (sequence) return;
+    const response = { id: respId, object: "response", created_at: created, status: "in_progress", model, output: [] };
+    out.push(emit("response.created", { response }), emit("response.in_progress", { response }));
+  };
+
+  // Codex tracks one active item. Close its text part before any subsequent
+  // tool call, and keep the final output array in the same order as the stream.
+  const textPart = (text: string) => ({ type: "output_text", text, annotations: [], logprobs: [] });
+  const textRef = (id: string) => ({ item_id: id, output_index: output.length, content_index: 0 });
+  const endMessage = (out: string[], incomplete = false) => {
+    if (!message) return;
+    const { id, text } = message;
+    const ref = textRef(id);
+    const part = textPart(text);
+    const item = { id, type: "message", role: "assistant", status: incomplete ? "incomplete" : "completed", content: [part] };
+    out.push(emit("response.output_text.done", { ...ref, text, logprobs: [] }));
+    out.push(emit("response.content_part.done", { ...ref, part }));
+    out.push(emit("response.output_item.done", { output_index: output.length, item }));
+    output.push(item);
+    message = undefined;
   };
 
   const translateFrames = (frames: GenAIStreamFrame[]): string[] => {
@@ -808,23 +825,29 @@ export function createOpenAIResponsesSseTranslator(model: string) {
       for (const p of cand?.content?.parts ?? []) {
         ensureStart(out);
         if (!p.thought && p.text) {
+          if (!message) {
+            const id = `msg_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+            message = { id, text: "" };
+            out.push(emit("response.output_item.added", {
+              output_index: output.length, item: { id, type: "message", status: "in_progress", role: "assistant", content: [] },
+            }));
+            out.push(emit("response.content_part.added", { ...textRef(id), part: textPart("") }));
+          }
           fullText += p.text;
-          out.push(emit("response.output_text.delta", {
-            type: "response.output_text.delta",
-            item_id: msgId,
-            output_index: 0,
-            content_index: 0,
-            delta: p.text,
-          }));
+          message.text += p.text;
+          out.push(emit("response.output_text.delta", { ...textRef(message.id), delta: p.text, logprobs: [] }));
         } else if (p.functionCall) {
-          const itemId = `fc_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
+          endMessage(out);
+          const id = `fc_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
           const callId = p.functionCall.id || `call_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
-          const argsStr = JSON.stringify(p.functionCall.args ?? {});
-          const fcItem = { id: itemId, type: "function_call", status: "completed", call_id: callId, name: p.functionCall.name, arguments: argsStr };
-          toolItems.push(fcItem);
-          out.push(emit("response.output_item.added", { type: "response.output_item.added", item: { ...fcItem, status: "in_progress", arguments: "" } }));
-          out.push(emit("response.function_call_arguments.delta", { type: "response.function_call_arguments.delta", item_id: itemId, delta: argsStr }));
-          out.push(emit("response.output_item.done", { type: "response.output_item.done", item: fcItem }));
+          const args = JSON.stringify(p.functionCall.args ?? {});
+          const item = { id, type: "function_call", status: "completed", call_id: callId, name: p.functionCall.name, arguments: args };
+          const ref = { item_id: id, output_index: output.length };
+          out.push(emit("response.output_item.added", { output_index: output.length, item: { ...item, status: "in_progress", arguments: "" } }));
+          out.push(emit("response.function_call_arguments.delta", { ...ref, delta: args }));
+          out.push(emit("response.function_call_arguments.done", { ...ref, arguments: args }));
+          out.push(emit("response.output_item.done", { output_index: output.length, item }));
+          output.push(item);
         }
       }
     }
@@ -833,28 +856,22 @@ export function createOpenAIResponsesSseTranslator(model: string) {
 
   return {
     transform(chunk: string | Uint8Array): string[] {
-      return translateFrames(parser.push(chunk));
+      return finished ? [] : translateFrames(parser.push(chunk));
     },
     finish(): string[] {
+      if (finished) return [];
+      finished = true;
       const out = translateFrames(parser.flush());
       ensureStart(out);
-      const output: Array<Record<string, unknown>> = [];
-      if (fullText) {
-        output.push({
-          id: msgId,
-          type: "message",
-          status: "completed",
-          role: "assistant",
-          content: [{ type: "output_text", text: fullText, annotations: [] }],
-        });
-      }
-      output.push(...toolItems);
-      out.push(emit("response.completed", {
-        type: "response.completed",
+      const incomplete = finishReason === "MAX_TOKENS";
+      endMessage(out, incomplete);
+      out.push(emit(incomplete ? "response.incomplete" : "response.completed", {
         response: {
           id: respId,
           object: "response",
-          status: finishReason === "MAX_TOKENS" ? "incomplete" : "completed",
+          created_at: created,
+          status: incomplete ? "incomplete" : "completed",
+          ...(incomplete ? { incomplete_details: { reason: "max_output_tokens" } } : {}),
           model,
           output,
           output_text: fullText,
@@ -862,6 +879,8 @@ export function createOpenAIResponsesSseTranslator(model: string) {
             input_tokens: lastUsage.promptTokenCount,
             output_tokens: lastUsage.candidatesTokenCount,
             total_tokens: lastUsage.totalTokenCount,
+            input_tokens_details: { cached_tokens: lastUsage.cachedContentTokenCount ?? 0 },
+            output_tokens_details: { reasoning_tokens: lastUsage.thoughtsTokenCount ?? 0 },
           } : undefined,
         },
       }));

@@ -1,5 +1,7 @@
+import type { ClientKey, ClientVerification } from '../../../core/src/config/client-keys';
 import type { StreamMetrics } from '../../../core/src/types';
 import type { UsageOutcomes } from '../../../core/src/inspector/usage-stats';
+import type { BudgetPolicy, UsageBudgetReport } from '../../../core/src/inspector/usage-budget-types';
 import {adminFailure} from '../feedback';
 export type Protocol = 'openai' | 'openai-responses' | 'anthropic' | 'google-native';
 export type NetworkMode = 'auto' | 'direct' | 'system-proxy';
@@ -36,6 +38,26 @@ export interface LocalImportCandidate {sourceId:string; source:'cc-switch'|'clau
 export interface LocalAppsPreview {sources:{id:string;label:string;count:number}[]; candidates:LocalImportCandidate[]}
 export interface ParsedPasteCandidate extends LocalImportCandidate {apiKey:string; confidence:'high'|'medium'}
 export interface ConfigBundle {version:1; exportedAt:string; upstreams:Upstream[]; routes:Routes}
+export interface Upstream { repair?: string[]; allowUnauthenticated?: boolean; importSources?: string[] }
+export interface ImportMatch { fingerprint: string; duplicateOf?: string; poolTargets: Array<{id: string; name: string}> }
+export interface LocalImportCandidate extends ImportMatch {}
+export interface CcSwitchCandidate extends ImportMatch {}
+export interface ImportChoice { sourceId: string; action?: 'separate'|'skip'|'pool'; poolId?: string; fingerprint?: string }
+export interface ParsedImport extends Partial<ImportChoice> {
+ name: string; protocol: Protocol; baseUrl: string; apiKey: string; defaultModel?: string; enabledModels?: string[];
+}
+export interface ImportResult {
+ imported: number; skipped: number; upstreams: Upstream[];
+ outcomes: Array<{sourceId: string; action: 'added'|'pooled'|'skipped'; providerId?: string; reason?: 'duplicate'|'excluded'|'missing'|'incompatible'|'invalid'}>;
+}
+export interface ProviderCheck { ok: boolean; error?: string; unsupportedListing?: boolean; latencyMs: number; upstreams?: Upstream[] }
+export interface ImportChanges { added: ImportRow[]; replaced: ImportRow[]; deleted: ImportRow[] }
+export interface ImportRow { id: string; name: string }
+export interface ImportPreview {
+ revision: string; upstreams: ImportChanges; slots: ImportChanges;
+ defaultSlotId: string; previousDefaultSlotId: string;
+ pending: Array<ImportRow & {missing: string[]}>;
+}
 export interface OpenCircuit {upstreamId:string; state:'open'|'half-open'; remainingCooldownMs:number; consecutiveFailures:number}
 export interface StickyKeyAlert {upstreamId:string; keyIndex:number; keyMasked:string; status:'invalid'|'exhausted'; statusCode:number; markedAt:string}
 export interface TaskContinuity {
@@ -50,35 +72,73 @@ export interface TaskContinuity {
   usageComplete: boolean;
 }
 
-export interface RecordEntry extends StreamMetrics {continuity?:TaskContinuity; id:string; timestamp:string; slotId:string; upstreamId:string; upstreamName:string; protocol:Protocol; targetModel:string; isStream:boolean; statusCode:number; ttfbMs?:number; totalMs:number; hasImages:boolean; imageCount:number; toolCount:number; usage?:{promptTokenCount:number;candidatesTokenCount:number;totalTokenCount:number;cachedContentTokenCount?:number;thoughtsTokenCount?:number}; sanitizations:SanitizerAuditEvent[]; failoverAttempts:{upstreamId:string;model:string;statusCode?:number;error:string}[]; errorMessage?:string; inboundSummary?:Record<string,unknown>; outboundSummary?:Record<string,unknown>}
+export interface RecordEntry extends StreamMetrics {clientKeyId?:string; clientName?:string; continuity?:TaskContinuity; id:string; timestamp:string; slotId:string; upstreamId:string; upstreamName:string; protocol:Protocol; targetModel:string; isStream:boolean; statusCode:number; ttfbMs?:number; totalMs:number; hasImages:boolean; imageCount:number; toolCount:number; usage?:{promptTokenCount:number;candidatesTokenCount:number;totalTokenCount:number;cachedContentTokenCount?:number;thoughtsTokenCount?:number}; sanitizations:SanitizerAuditEvent[]; failoverAttempts:{upstreamId:string;model:string;statusCode?:number;error:string}[]; errorMessage?:string; inboundSummary?:Record<string,unknown>; outboundSummary?:Record<string,unknown>}
 export type StatsPeriod = 'day' | 'week' | 'month' | 'year';
 export interface UsageStats {firstOutputSamples?:number; avgFirstOutputMs?:number; outcomes?:UsageOutcomes; period:StatsPeriod; requests:number; success:number; errors:number; failovers:number; promptTokens:number; cachedTokens:number; cacheHitRate:number; completionTokens:number; totalTokens:number; partialUsageRequests?:number; avgLatencyMs:number; totalFixes:number; fixes:Record<string,number>; models:{model:string; outcomes?:UsageOutcomes; firstOutputSamples?:number; avgFirstOutputMs?:number; requests:number; tokens:number; errors:number; avgLatencyMs:number}[]; daily:{date:string; requests:number; tokens:number; fixes:number}[]}
-export interface Takeover {gatewayEnabled?:boolean;configInvalid?:boolean;status:'unmanaged'|'bridged'|'external_drift'|'missing';configPath:string;configExists:boolean;currentGatewayUrl?:string;currentWireProtocol?:string;bridgeUrl:string;ccSwitchDetected:boolean;ccSwitchAgyMode?:string;backups:{filename:string;path:string;createdAt:string;sha256:string;isBaseline:boolean;summary?:{mode:'official'|'bridged'|'external';modelCount:number;gatewayUrl?:string}}[]}
+export interface Takeover {currentSha256?:string; modelsOutOfSync?:boolean;gatewayEnabled?:boolean;configInvalid?:boolean;status:'unmanaged'|'bridged'|'external_drift'|'missing';configPath:string;configExists:boolean;currentGatewayUrl?:string;currentWireProtocol?:string;bridgeUrl:string;ccSwitchDetected:boolean;ccSwitchAgyMode?:string;backups:{filename:string;path:string;createdAt:string;sha256:string;isBaseline:boolean;summary?:{mode:'official'|'bridged'|'external';modelCount:number;gatewayUrl?:string}}[]}
 export interface Connection {baseUrl:string;adminToken:string;port?:number;mode?:'deck'|'tray'}
 import type {DesktopPrefs, UpdateState} from '../../../../apps/desktop/src/update-types';
 export type {DesktopPrefs,UpdateState};
 declare global { interface Window { mirageDesktop?: {version?():Promise<string>;getUpdateState?():Promise<UpdateState|null>;checkUpdate?():Promise<UpdateState|{error:string}>;downloadUpdate?(v:string):Promise<UpdateState|undefined>;
+  openCcSwitch?(app:string, model?:string):Promise<boolean>;
   remindLater?(version:string):Promise<void>;
   installUpdate?(version:string):Promise<UpdateState|undefined>;cancelUpdate?():Promise<void>;highlights?(legacy:boolean,ack:boolean):Promise<string|null>;manageBridge?():Promise<void>;showTray?():Promise<void>;routesChanged?(restart?:boolean):Promise<void>;setLanguage?(lang:'zh'|'en'):Promise<void>;platform?:string;getConnection():Promise<Connection>;openDeck():Promise<void>;getPrefs?():Promise<DesktopPrefs>;setPrefs?(patch:Partial<DesktopPrefs>):Promise<DesktopPrefs>;onNavigate?(cb:(page:string)=>void):()=>void;onOpenDiagnostics?(cb:()=>void):()=>void;onRefreshState?(cb:()=>void):()=>void;onUpdateAvailable?(cb:(info:UpdateState)=>void):()=>void} } }
+export interface LocalHistory {
+ days:number; entries:{ id:string; timestamp:string; slotId:string; upstreamId:string; targetModel:string; statusCode:number;totalMs:number;tokens?:number;failovers:number }[];
+}
+export interface BalanceRule {id:string; keyIndex:number; path:string; field:string; resetField:string; unit:string; threshold:number; auto:boolean; value?:number; resetAt?:string}
+export interface BalanceRow {id:string; name:string; keyIndex:number; rule?:BalanceRule; remaining?:number; unit?:string; resetAt?:string; checkedAt?:string; low?:boolean; error?:boolean; stale?:boolean}
+export interface Versions {keep:number;interval:number;items:{id:string;createdAt:string;kind:string}[]}
+interface Diff {added:string[];replaced:string[];deleted:string[]}
+export interface RestorePlan {revision:string;upstreams:Diff; slots:Diff;extensions:boolean;preferences:string[];defaultChanged:boolean}
 export class MirageAdminClient {
+ versions(){return this.request<Versions>('/admin/versions')}
+ snapshot(){return this.request<Versions>('/admin/versions','POST',{})}
+ retention(keep:number,interval:number){return this.request<Versions>('/admin/versions','PUT',{keep,interval})}
+ undoPlan(id:string){return this.request<RestorePlan>('/admin/versions/preview','POST',{id})}
+ undo(id:string,revision:string){return this.request<Versions>('/admin/versions/restore','POST',{id,revision})}
+ sync(data:Record<string,unknown>){return this.request<{etag?:string;revision?:string;bundle?:unknown;content?:string;changed?:boolean}>('/admin/sync','POST',data)}
+ balances(){return this.request<BalanceRow[]>('/admin/balances')}
+ saveBalance(rule:BalanceRule){return this.request<BalanceRow[]>('/admin/balances','PUT',rule)}
+ checkBalance(id:string,keyIndex:number){return this.request<BalanceRow[]>('/admin/balances/check','POST',{id,keyIndex})}
+ history(){return this.request<LocalHistory>('/admin/history')}
+ setHistoryDays(days:number){return this.request<LocalHistory>('/admin/history','PUT',{days})}
+ clearHistory(){return this.request<LocalHistory>('/admin/history','DELETE')}
  constructor(public connection:Connection) {}
- private async request<T>(path:string, method='GET', body?:unknown):Promise<T> {const res=await fetch(this.connection.baseUrl.replace(/\/$/,'')+path,{method,headers:{Authorization:`Bearer ${this.connection.adminToken}`,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)}); if(res.status===409)throw new Error("409"); if(!res.ok){throw new Error(adminFailure(res.status,document.documentElement.lang.startsWith("zh")?"zh":"en"))} return res.status===204?undefined as T:res.json() as Promise<T>}
+ private async request<T>(path:string, method='GET', body?:unknown):Promise<T> {const res=await fetch(this.connection.baseUrl.replace(/\/$/,'')+path,{method,headers:{Authorization:`Bearer ${this.connection.adminToken}`,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)}); if(res.status===409 || (path==="/admin/sync" && res.status===502))throw new Error(String(res.status)); if(!res.ok){throw new Error(adminFailure(res.status,document.documentElement.lang.startsWith("zh")?"zh":"en"))} return res.status===204?undefined as T:res.json() as Promise<T>}
  status(){return this.request<{status:string;host:string;port:number;defaultSlotId:string;openCircuits?:OpenCircuit[];keyAlerts?:StickyKeyAlert[]}>('/admin/status')}
  resetCircuit(upstreamId?:string){return this.request<{openCircuits:OpenCircuit[];keyAlerts?:StickyKeyAlert[]}>('/admin/circuits/reset','POST',upstreamId?{upstreamId}:{})}
+ clientKeys(){return this.request<{clients:ClientKey[]}>('/admin/client-keys')}
+ createClientKey(name:string, slotIds:string[]){return this.request<{client:ClientKey;key:string}>('/admin/client-keys','POST',{name,slotIds})}
+ verifyClientKey(key:string){return this.request<ClientVerification>('/admin/client-keys/verify','POST',{key})}
+ revokeClientKey(id:string){return this.request<{revoked:true}>('/admin/client-keys','DELETE',{id})}
  clientKey(){return this.request<{key:string}>('/admin/client-key')}
  switchPrimary(slotId:string,upstreamId:string,previous:Target[]){return this.request<Routes>('/admin/routes/primary','POST',{slotId,upstreamId,previous})}
  routes(){return this.request<Routes>('/admin/routes?versioned=1')} saveRoutes(v:Routes){return this.request<Routes>('/admin/routes','PUT',v)}
  upstreams(){return this.request<{version:1;upstreams:Upstream[]}>('/admin/upstreams')} saveUpstreams(upstreams:Upstream[]){return this.request<{version:1;upstreams:Upstream[]}>('/admin/upstreams','PUT',{version:1,upstreams:upstreams.map(({apiKeyMasked,hasApiKey,apiKeyCount,apiKey,apiKeys,...rest})=>({...rest,...(apiKeys?.length?{apiKeys,apiKey:apiKeys[0]}:apiKey!==undefined?{apiKey}:hasApiKey?{}:{apiKey:''})}))})}
  fetchModels(payload:{upstreamId?:string; protocol?:Protocol; baseUrl?:string; apiKey?:string; customHeaders?:Record<string,string>; anthropicVersion?:string; networkMode?:NetworkMode}){return this.request<FetchModelsResult>('/admin/upstreams/fetch-models','POST',payload)}
  previewCcSwitch(){return this.request<CcSwitchPreview>('/admin/import/cc-switch/preview')}
- applyCcSwitch(items:{sourceId:string;appType:string}[]){return this.request<{imported:number;skipped:number;upstreams:Upstream[]}>('/admin/import/cc-switch/apply','POST',{items})}
+ applyCcSwitch(items:Array<ImportChoice & {appType:string}>){return this.request<ImportResult>('/admin/import/cc-switch/apply','POST',{items})}
  previewLocalApps(){return this.request<LocalAppsPreview>('/admin/import/local-apps/preview')}
- applyLocalApps(sourceIds:string[]){return this.request<{imported:number;skipped:number;upstreams:Upstream[]}>('/admin/import/local-apps/apply','POST',{sourceIds})}
+ applyLocalApps(sourceIds:Array<string | ImportChoice>){return this.request<ImportResult>('/admin/import/local-apps/apply','POST',{sourceIds})}
  parseImportText(text:string){return this.request<{candidates:ParsedPasteCandidate[]}>('/admin/import/parse-text','POST',{text})}
- applyParsedImport(items:{name:string;protocol:Protocol;baseUrl:string;apiKey:string;defaultModel?:string;enabledModels?:string[]}[]){return this.request<{imported:number;skipped:number;upstreams:Upstream[]}>('/admin/import/apply-parsed','POST',{items})}
+ applyParsedImport(items:ParsedImport[]){return this.request<ImportResult>('/admin/import/apply-parsed','POST',{items})}
+ verifyProvider(u:Upstream, live:boolean, activate:boolean){
+  return this.request<ProviderCheck>('/admin/import/verify','POST',{
+   id:u.id,live,activate,expectedModel:u.defaultModel||u.enabledModels?.[0],
+   expectedCalls:Math.max(1,u.apiKeyCount??1),expectedBaseUrl:u.baseUrl,
+  });
+ }
+ previewConfigImport(bundle:unknown){return this.request<ImportPreview>('/admin/config/import/preview','POST',bundle)}
  exportConfig(){return this.request<ConfigBundle>('/admin/config/export')}
  importConfig(bundle:unknown){return this.request<{upstreams:Upstream[];routes:Routes}>('/admin/config/import','POST',bundle)}
  stats(period:StatsPeriod='day'){return this.request<UsageStats>(`/admin/stats?period=${period}`)}
+ usageBudget(period: StatsPeriod) {
+   return this.request<UsageBudgetReport>('/admin/usage-budget?period=' + period);
+ }
+ saveUsageBudget(period: StatsPeriod, revision: string, policy: BudgetPolicy) {
+   return this.request<UsageBudgetReport>('/admin/usage-budget?period=' + period, 'PUT', { revision, policy });
+ }
  inspector(){return this.request<RecordEntry[]>('/admin/inspector')} clearInspector(resetStats=false){return this.request<void>(resetStats?'/admin/inspector?resetStats=1':'/admin/inspector','DELETE')}
  capabilities(){return this.request<{records:ModelCapabilityRecord[]}>('/admin/capabilities')}
  setCapabilityOverride(payload:{upstreamId:string;model:string;supportsImages?:boolean;supportsTools?:boolean;supportsThinking?:boolean}){return this.request<ModelCapabilityRecord>('/admin/capabilities','PUT',payload)}
@@ -92,7 +152,7 @@ export class MirageAdminClient {
  installMcp(){return this.request<{installed:boolean;mcpConfigPath:string;serverUrl:string}>('/admin/mcp/install','POST')}
  restartAntigravity(){return this.request<{restarted:boolean;simulated?:boolean;message:string}>('/admin/antigravity/restart','POST')}
  stream(onRecord:(r:RecordEntry)=>void,onError?:()=>void){const u=new URL('/admin/inspector/stream',this.connection.baseUrl);u.searchParams.set('token',this.connection.adminToken);const s=new EventSource(u);s.onmessage=e=>{try{onRecord(JSON.parse(e.data) as RecordEntry)}catch{}};if(onError)s.onerror=onError;return s}
- takeover(){return this.request<Takeover>('/admin/takeover/status')} preview(source?:string){return this.request<{before:unknown;after:unknown}>(source?`/admin/takeover/preview?source=${encodeURIComponent(source)}`:'/admin/takeover/preview')} apply(){return this.request<Takeover>('/admin/takeover/apply','POST')} restore(source:string){return this.request<Takeover>('/admin/takeover/restore','POST',{source})}
+ takeover(){return this.request<Takeover>('/admin/takeover/status')} preview(source?:string){return this.request<{before:unknown;after:unknown}>(source?`/admin/takeover/preview?source=${encodeURIComponent(source)}`:'/admin/takeover/preview')} apply(expected?:string){return this.request<Takeover>('/admin/takeover/apply'+(expected?'?expected='+encodeURIComponent(expected):''),'POST')} restore(source:string){return this.request<Takeover>('/admin/takeover/restore','POST',{source})}
  probe(slotId:string){return this.request<ProbeResult>('/admin/probe','POST',{slotId,multimodal:true})}
  probeSynergy(slotId:string,live=true){return this.request<SynergyProbeResult>('/admin/synergy/probe','POST',{slotId,live})}
 }

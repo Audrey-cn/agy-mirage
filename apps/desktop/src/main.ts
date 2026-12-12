@@ -11,6 +11,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  ccSwitchImportUrl,
   createMirageServer,
   getMirageMcpStatus,
   installMirageMcpConfig,
@@ -114,6 +115,7 @@ function updateDesktopPrefs(patch: Partial<DesktopPrefs>): DesktopPrefs {
   };
   try {
     mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+    mirage?.versions.capture("preferences");
     writeFileSync(PREFS_PATH, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
   } catch (err) {
     throw new Error(L("无法保存桌面偏好，请检查数据目录权限","Cannot save preferences. Check data directory permissions."));
@@ -683,6 +685,16 @@ function setupIpc(): void {
     )
       throw Error("Invalid sender");
   };
+  ipcMain.handle("mirage:open-cc-switch", async (event, target: unknown, model?: unknown) => {
+    requireDeck(event);
+    if (!mirage) return false;
+    try {
+      const url = ccSwitchImportUrl(target, model, mirage.port, mirage.store.getRoutes().slots);
+      if (!app.getApplicationNameForProtocol(url)) return false;
+      await shell.openExternal(url);
+      return true;
+    } catch { return false; }
+  });
   ipcMain.handle("mirage:version", () => app.getVersion());
   ipcMain.handle("mirage:get-update-state", () => cachedUpdate ?? null);
   ipcMain.handle("mirage:check-update", async (event) => {

@@ -4,6 +4,8 @@ import { atomicWrite, isMissing } from "../config/atomic.js";
 import type { InspectorRecord, SanitizerAuditEvent, StreamMetrics } from "../types.js";
 
 export interface RedactedErrorLogEntry extends StreamMetrics {
+  clientKeyId?: string;
+  clientName?: string;
   continuity?: InspectorRecord["continuity"];
   id: string;
   timestamp: string;
@@ -31,6 +33,8 @@ export function toRedactedErrorEntry(record: InspectorRecord): RedactedErrorLogE
     id: record.id,
     timestamp: record.timestamp,
     slotId: record.slotId,
+    clientKeyId: record.clientKeyId,
+    clientName: record.clientName,
     upstreamId: record.upstreamId,
     upstreamName: record.upstreamName,
     protocol: record.protocol,
@@ -46,6 +50,7 @@ export function toRedactedErrorEntry(record: InspectorRecord): RedactedErrorLogE
     maxIdleMs: record.maxIdleMs,
     continuity: record.continuity,
     totalMs: Math.round(record.totalMs),
+    ...(record.billing ? { billing: record.billing } : {}),
     hasImages: record.hasImages,
     imageCount: record.imageCount,
     toolCount: record.toolCount,

@@ -10,7 +10,7 @@ export function matchesToken(value: string | undefined, expected: string): boole
 }
 
 // Shared by the desktop host and CLI. Never accept client-selected secrets on first use.
-export function localAccessKey(dir: string, scope: "bridge" | "mcp" | "client", previous?: string): string {
+export function localAccessKey(dir: string, scope: "bridge" | "mcp" | "client" | "vault", previous?: string): string {
   const path = join(dir, scope + ".token");
   const read = () => {
     const key = readFileSync(path, "utf8").trim();

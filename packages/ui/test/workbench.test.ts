@@ -69,8 +69,8 @@ it.each(['en', 'zh'] as const)('keeps routing, health and recovery visible in %s
   expect(html.indexOf('route-tabs')).toBeLessThan(html.indexOf('new-route'));
   expect(html).toContain('bridge-action" disabled');
   for (const name of lang === 'zh'
-    ? ['体检', '配置文件损坏', '模型槽位', '协同编排']
-    : ['Health', 'Invalid configuration', 'Model slots', 'Orchestration'])
+    ? ['体检', '配置文件损坏', '全部槽位', '协同编排']
+    : ['Health', 'Invalid configuration', 'All slots', 'Orchestration'])
     expect(html).toContain(name);
 });
 
@@ -85,4 +85,51 @@ it('renders only the leading notice, with access to other pending items', () => 
   expect(html).not.toContain('Restart now');
   expect(html).toContain('data-count="2"');
   expect(html).toContain('notice-next');
+});
+
+it.each(['zh', 'en'] as const)('shows a compact bridge only when Antigravity is managed (%s)', (lang) => {
+  const state: Takeover = {
+    status: 'bridged',
+    configPath: 'demo',
+    configExists: true,
+    gatewayEnabled: true,
+    currentGatewayUrl: 'http://127.0.0.1:18765',
+    bridgeUrl: 'http://127.0.0.1:18765',
+    ccSwitchDetected: false,
+    backups: [],
+  };
+  const routes = { version: 1 as const, defaultSlotId: '', slots: [] };
+  const bridge = { state, routes, busy: false, toggle: noop };
+  const render = (status: Takeover['status']) => {
+    const data = { ...bridge, state: { ...state, status } };
+    return renderToStaticMarkup(
+      h(
+        I18nContext.Provider,
+        { value: lang },
+        h(Workspace, {
+          page: 'routing',
+          setPage: noop,
+          port: 18765,
+          issue: false,
+          lang,
+          diagnose: noop,
+          mac: true,
+          bridge: data,
+          notice: null,
+          children: h(RouteHeader, { ...data, groups: false, change: noop, create: noop }),
+        }),
+      ),
+    );
+  };
+  const ready = render('bridged');
+  expect(ready).toContain('class="connection-chip" aria-expanded="false"');
+  expect(ready).not.toContain('gateway-panel');
+  expect(ready).toContain(lang === 'zh' ? '已接管 Antigravity' : 'Antigravity connected');
+  for (const status of ['missing', 'unmanaged', 'external_drift'] as const) {
+    const html = render(status);
+    expect(html).not.toContain('connection-chip');
+    expect(html).toContain('bridge-action');
+    expect(html).toContain('rail-status');
+    if (status === 'external_drift') expect(html).toContain('role="alert"');
+  }
 });

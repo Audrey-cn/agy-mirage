@@ -106,6 +106,13 @@ export class ConfigTakeoverManager {
     return gateway.url === this.bridgeUrl && typeof token === "string" ? token : undefined;
   }
 
+  matchesModels(routes: RoutesConfig) {
+    try {
+      const current = this.parseConfig(this.readConfig());
+      return JSON.stringify(current.models)===JSON.stringify(this.bridgedConfig(current,routes,"").models);
+    } catch { return false; }
+  }
+
   getStatus(): TakeoverStateReport { return this.status(); }
 
   previewTakeoverDiff(routes: RoutesConfig, bridgeToken = "", source?: string) {

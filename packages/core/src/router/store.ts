@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { automaticContext } from "./group-context.js";
 import { parseModelEffort } from "../sanitizer/effort.js";
 import { rmSync, mkdirSync, readFileSync, watch, type FSWatcher } from "node:fs";
@@ -5,10 +6,13 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { atomicWrite, isMissing, jsonText, object } from "../config/atomic.js";
 import {
-  DEFAULT_SANITIZER_FLAGS, type ModelSlot, type MaskedUpstreamProfile, type RoutesConfig, type UpstreamProtocol, type UpstreamsConfig,
+  DEFAULT_SANITIZER_FLAGS, type ModelSlot, type MaskedUpstreamProfile, type RoutesConfig, type UpstreamProtocol, type UpstreamsConfig, type UpstreamProfile,
 } from "../types.js";
 
-export interface BridgeStoreOptions { dataDir?: string; watch?: boolean; syncRoutes?: (routes: RoutesConfig) => void }
+export interface BridgeStoreOptions {
+  beforeChange?: (kind:"routes"|"upstreams"|"import")=>void;
+  afterChange?: (before:UpstreamsConfig,after:UpstreamsConfig)=>void;
+  dataDir?: string; watch?: boolean; syncRoutes?: (routes: RoutesConfig) => void }
 export const DEFAULT_DATA_DIR = join(homedir(), ".agy-mirage");
 const MASK = "********";
 
@@ -113,12 +117,21 @@ export function validateUpstreamUrl(value: unknown): URL {
   return url;
 }
 
-function maskedUrl(baseUrl: string): string {
+export function maskedUrl(baseUrl: string): string {
   const url = new URL(baseUrl);
   return url.search ? baseUrl.split("?")[0] + "?" + MASK : baseUrl;
 }
 
-function validateUpstreams(value: unknown, previous?: UpstreamsConfig): UpstreamsConfig {
+export function isPlaceholder(value: string): boolean {
+  return /\*{4,}|•{4,}|(?:%2a){4,}|(?:%e2%80%a2){4,}/i.test(value) ||
+    /^(?:replace-with-local-key|<local_key>|mirage-local|your[_-]api[_-]key|\{(?:env|file):[^}]+\}|\$\{[^}]+\})$/i.test(value.trim());
+}
+
+export function isLoopbackService(url: URL): boolean {
+  return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+}
+
+export function validateUpstreams(value: unknown, previous?: UpstreamsConfig, importing = false): UpstreamsConfig {
   const config = object(value);
   if (config.version !== 1 || !Array.isArray(config.upstreams)) throw new Error("Invalid upstreams configuration");
   const ids = new Set<string>();
@@ -129,27 +142,59 @@ function validateUpstreams(value: unknown, previous?: UpstreamsConfig): Upstream
         typeof profile.enabled !== "boolean") throw new Error("Invalid upstream profile");
     ids.add(profile.id);
     const old = previous?.upstreams.find(upstream => upstream.id === profile.id);
-    const baseUrl = old && profile.baseUrl === maskedUrl(old.baseUrl) ? old.baseUrl : profile.baseUrl;
+    let baseUrl = old && profile.baseUrl === maskedUrl(old.baseUrl) ? old.baseUrl : profile.baseUrl;
     const parsedNewUrl = validateUpstreamUrl(baseUrl);
+    const missing = new Set<string>();
+    const required = new Set(old?.repair ?? []);
+    if (profile.repair !== undefined) {
+      if (!Array.isArray(profile.repair)) throw new Error("Invalid credential repair list");
+      for (const field of profile.repair) {
+        if (typeof field !== "string" || !/^(apiKey|query|header:.+)$/.test(field)) throw new Error("Invalid credential field");
+        if (field.startsWith("header:")) new Headers([[field.slice(7), ""]]);
+        required.add(field);
+      }
+    }
+    if (isPlaceholder(parsedNewUrl.search)) {
+      missing.add("query");
+      parsedNewUrl.search = "";
+      baseUrl = parsedNewUrl.href;
+    }
+    if (isPlaceholder(parsedNewUrl.pathname)) throw new Error("Invalid redacted upstream path");
+    if (required.has("query") && !parsedNewUrl.search) missing.add("query");
+    const allowUnauthenticated = profile.allowUnauthenticated === true && isLoopbackService(parsedNewUrl);
     let sameOrigin = false;
     if (old) {
       try { sameOrigin = new URL(old.baseUrl).origin === parsedNewUrl.origin; } catch { sameOrigin = false; }
     }
+    const maskedKey = typeof profile.apiKey === "string" && isPlaceholder(profile.apiKey);
+    const suppliedKey = maskedKey ? undefined : profile.apiKey;
     let apiKeys: string[] | undefined;
     if (profile.apiKeys !== undefined) {
       if (!Array.isArray(profile.apiKeys) || !profile.apiKeys.every(k => typeof k === "string")) {
         throw new Error("Invalid upstream API keys");
       }
-      const cleaned = [...new Set(profile.apiKeys.map(k => k.trim()).filter(Boolean))];
+      const cleaned = [...new Set(profile.apiKeys.map(k => k.trim()).filter(k => k && !isPlaceholder(k)))];
       apiKeys = cleaned.length ? cleaned : undefined;
-    } else if (profile.apiKey === undefined && sameOrigin && old?.apiKeys?.length) {
+    }
+    if (!apiKeys && suppliedKey === undefined && sameOrigin && old?.apiKeys?.length) {
       apiKeys = old.apiKeys;
     }
-    const apiKey = profile.apiKey === undefined
+    const apiKey = suppliedKey === undefined
       ? (apiKeys?.[0] ?? (sameOrigin ? old?.apiKey : ""))
-      : (typeof profile.apiKey === "string" ? profile.apiKey : undefined);
+      : (typeof suppliedKey === "string" ? suppliedKey.trim() : undefined);
     if (typeof apiKey !== "string") throw new Error("Invalid upstream API key");
-    const customHeaders = validateCustomHeaders(profile.customHeaders, sameOrigin ? old?.customHeaders : undefined);
+    const needsKey = !isLoopbackService(parsedNewUrl) || importing || maskedKey || profile.apiKeys !== undefined || profile.repair !== undefined ||
+      old?.repair !== undefined || (!sameOrigin && !!old?.apiKey);
+    if (!apiKey && needsKey && !allowUnauthenticated) missing.add("apiKey");
+    const customHeaders = validateCustomHeaders(profile.customHeaders, sameOrigin ? old?.customHeaders : undefined, missing);
+    for (const field of required) {
+      if (field.startsWith("header:") && !customHeaders?.[field.slice(7)]?.trim()) missing.add(field);
+    }
+    const pending = missing.size > 0 || old?.repair !== undefined || profile.repair !== undefined;
+    const sources = profile.importSources ?? old?.importSources;
+    if (sources !== undefined && (!Array.isArray(sources) || !sources.every(s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s)))) {
+      throw new Error("Invalid import sources");
+    }
     if (profile.ttfbTimeoutMs !== undefined && (!positiveNumber(profile.ttfbTimeoutMs) || profile.ttfbTimeoutMs > 2_147_483_647)) {
       throw new Error("Invalid upstream timeout");
     }
@@ -205,7 +250,10 @@ function validateUpstreams(value: unknown, previous?: UpstreamsConfig): Upstream
     return {
       id: profile.id, name: profile.name, protocol: profile.protocol, baseUrl, apiKey,
       ...(apiKeys && apiKeys.length > 1 ? { apiKeys } : {}),
-      enabled: profile.enabled, defaultModel: profile.defaultModel,
+      enabled: !pending && profile.enabled, defaultModel: profile.defaultModel,
+      ...(pending ? { repair: [...missing] } : {}),
+      ...(allowUnauthenticated ? { allowUnauthenticated: true } : {}),
+      ...(sources ? { importSources: [...new Set(sources)] } : {}),
       ...(enabledModels ? { enabledModels } : {}),
       customHeaders,
       anthropicVersion: profile.anthropicVersion, ttfbTimeoutMs: profile.ttfbTimeoutMs,
@@ -220,14 +268,35 @@ function validateUpstreams(value: unknown, previous?: UpstreamsConfig): Upstream
   return { version: 1, upstreams } as UpstreamsConfig;
 }
 
-export function validateCustomHeaders(value: unknown, previous?: Record<string, string>): Record<string, string> | undefined {
+export function validateCustomHeaders(value: unknown, previous?: Record<string, string>, missing?: Set<string>): Record<string, string> | undefined {
   if (value === undefined) return undefined;
-  return Object.fromEntries(Object.entries(object(value)).map(([name, value]) => {
+  const headers = Object.entries(object(value)).flatMap(([name, value]) => {
     if (typeof value !== "string") throw new Error("Invalid upstream header");
-    const resolved = value === MASK && previous?.[name] !== undefined ? previous[name] : value;
+    const resolved = isPlaceholder(value) && previous && Object.hasOwn(previous, name) ? previous[name]! : value;
+    if (isPlaceholder(resolved)) {
+      if (!missing) throw new Error("Missing upstream header");
+      new Headers([[name, ""]]);
+      missing.add("header:" + name);
+      return [];
+    }
     new Headers([[name, resolved]]);
-    return [name, resolved];
-  }));
+    return [[name, resolved] as const];
+  });
+  return headers.length ? Object.fromEntries(headers) : undefined;
+}
+
+function deriveContexts(routing: RoutesConfig, next: UpstreamsConfig) {
+  let changed = false;
+  for (const slot of routing.slots) {
+    if (!slot.autoContext || !(slot.kind === "orchestrator" || slot.synergy?.enabled)) continue;
+    const context = automaticContext(slot, next.upstreams);
+    if (context < slot.maxOutputTokens * 2) throw new Error("Automatic window too small for output limit");
+    if (slot.maxTokens !== context) {
+      slot.maxTokens = context;
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 export class BridgeStore {
@@ -269,7 +338,8 @@ export class BridgeStore {
     let previous: Record<string, unknown>;
     try { previous = object(JSON.parse(readFileSync(path, "utf8"))); }
     catch (error) { if (isMissing(error)) return; throw error; }
-    for (const name of ["routes.json", "upstreams.json"]) {
+    for (const name of ["routes.json", "upstreams.json","capability-sidecars.json","desktop-prefs.json"]) {
+      if (!Object.hasOwn(previous,name) && (name==="capability-sidecars.json" || name==="desktop-prefs.json")) continue;
       const content = previous[name];
       const file = join(this.dataDir, name);
       if (content === null) rmSync(file, { force: true });
@@ -279,9 +349,10 @@ export class BridgeStore {
     rmSync(path);
   }
 
-  importBundle(upstreams: unknown, routes: unknown, sync: (routes: RoutesConfig) => void): void {
-    const next = upstreams === undefined ? this.upstreams : validateUpstreams(upstreams, this.upstreams);
-    const routing = routes === undefined ? this.routes : structuredClone(validateRoutes(routes));
+  prepareBundle(upstreams: unknown, routes: unknown, importing = false) {
+    // A full local snapshot must restore its own credentials and previous repair status exactly.
+    const next = upstreams === undefined ? this.upstreams : validateUpstreams(upstreams, importing ? this.upstreams : undefined, importing);
+    const routing = routes === undefined ? this.getRoutes() : structuredClone(validateRoutes(routes));
     const ids = new Set(next.upstreams.map(u => u.id));
     for (const slot of routing.slots) {
       const extra = slot.synergy;
@@ -290,30 +361,46 @@ export class BridgeStore {
         if (target && !ids.has(target.upstreamId)) throw new Error("Unknown upstream in import");
       }
     }
+    const changed = deriveContexts(routing, next);
+    return { next, routing: routes === undefined && !changed ? this.routes : routing };
+  }
+
+  importBundle(upstreams: unknown, routes: unknown, sync: (routes: RoutesConfig) => void, importing = true): void {
+    const { next, routing } = this.prepareBundle(upstreams, routes, importing);
     this.commit(next, routing, sync);
   }
 
+  enableVerified(expected: UpstreamProfile) {
+    const next = this.getUpstreams();
+    const entry = next.upstreams.find(u => u.id === expected.id);
+    if (!entry || entry.repair?.length !== 0 || !isDeepStrictEqual(entry, expected)) throw new Error("Provider changed during verification");
+    delete entry.repair;
+    entry.enabled = true;
+    this.commit(next, this.routes);
+    return this.getMaskedUpstreams();
+  }
+
   // Derive before writing so the UI, tray and import paths share the same validation.
-  private commit(next: UpstreamsConfig, routing: RoutesConfig, sync = this.options.syncRoutes): void {
+  // Local undo never writes to the external client. Include the two companion files in crash recovery.
+  restoreLocal(next: UpstreamsConfig, routing: RoutesConfig, extensions:unknown, prefs:unknown) {
+    this.commit(next,routing,()=>{},{"capability-sidecars.json":jsonText(extensions),"desktop-prefs.json":jsonText(prefs)});
+  }
+
+  private commit(next: UpstreamsConfig, routing: RoutesConfig, sync = this.options.syncRoutes, companions:Record<string,string>={}): void {
     let writeRoutes = routing !== this.routes;
     if (!writeRoutes) routing = structuredClone(routing);
-    for (const slot of routing.slots) {
-      if (!slot.autoContext || !(slot.kind === "orchestrator" || slot.synergy?.enabled)) continue;
-      const context = automaticContext(slot, next.upstreams);
-      if (context < slot.maxOutputTokens * 2) throw new Error("Automatic window too small for output limit");
-      if (slot.maxTokens !== context) {
-        slot.maxTokens = context;
-        writeRoutes = true;
-      }
-    }
+    if (deriveContexts(routing, next)) writeRoutes = true;
+    if (!writeRoutes && next === this.upstreams) return;
+    const previous = this.upstreams;
+    this.options.beforeChange?.(next === this.upstreams ? "routes" : writeRoutes ? "import" : "upstreams");
     if (!writeRoutes) {
-      if (next === this.upstreams) return;
       atomicWrite(join(this.dataDir, "upstreams.json"), jsonText(next));
       this.upstreams = next;
+      this.options.afterChange?.(previous,next);
       return;
     }
     const snapshot: Record<string, string | null> = {};
-    for (const name of ["upstreams.json", "routes.json"]) {
+    for (const name of ["upstreams.json", "routes.json", ...Object.keys(companions)]) {
       try { snapshot[name] = readFileSync(join(this.dataDir, name), "utf8"); }
       catch (error) { if (!isMissing(error)) throw error; snapshot[name] = null; }
     }
@@ -322,6 +409,7 @@ export class BridgeStore {
     try {
       if (next !== this.upstreams) atomicWrite(join(this.dataDir, "upstreams.json"), jsonText(next));
       atomicWrite(join(this.dataDir, "routes.json"), jsonText(routing));
+      for (const [name,contents] of Object.entries(companions)) atomicWrite(join(this.dataDir,name),contents);
       sync?.(routing);
       rmSync(journal);
       this.upstreams = next;
@@ -330,6 +418,7 @@ export class BridgeStore {
       this.recoverImport();
       throw error;
     }
+    if (previous !== next) this.options.afterChange?.(previous,next);
   }
 
   setRoutes(value: unknown): RoutesConfig {
@@ -373,7 +462,9 @@ export class BridgeStore {
     }
     if (!file || file === "upstreams.json") {
       try {
+        const old=this.upstreams;
         this.upstreams = validateUpstreams(JSON.parse(readFileSync(join(this.dataDir, "upstreams.json"), "utf8")));
+        if (file && JSON.stringify(old)!==JSON.stringify(this.upstreams)) this.options.afterChange?.(old,this.upstreams);
       } catch (error) {
         if (!isMissing(error)) throw error;
       }

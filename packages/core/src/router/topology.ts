@@ -1,4 +1,5 @@
 import { continueOnce } from "./continuation.js";
+import { BudgetDeclined } from "../inspector/usage-budget.js";
 import { createHash } from "node:crypto";
 import { executeAdapter, UpstreamError, type AdapterContext, type AdapterResult } from "../adapters/index.js";
 import {
@@ -293,6 +294,7 @@ async function runVisionRelay(
   try {
     const result = await executeAdapter({
       ...auxiliary,
+      meter: ctx.meter,
       body: relayBody,
       options: { maxOutputTokensCap: auxiliary.maxOutputTokensCap },
       signal,
@@ -354,7 +356,12 @@ export class DirectSlotPipeline implements TopologyPipeline {
 
   async resolve(ctx: TopologyContext, getUpstream: (id: string) => UpstreamProfile | undefined): Promise<ResolvedExecutionPlan> {
     const resolveTarget = (target: RouteTarget) => resolveRouteTarget(target, ctx.slotId, getUpstream);
-    const targets = (ctx.slot?.targets ?? []).flatMap(target => resolveTarget(target) ?? []);
+    const targets = (ctx.slot?.targets ?? []).flatMap((target, index) => {
+      const resolved = resolveTarget(target);
+      if (!resolved) return [];
+      // A disabled primary must not promote a backup past the spending policy.
+      return [{ ...resolved, backup: index > 0, billingRole: index > 0 ? "backup" : "primary" }];
+    });
     const synergy = ctx.slot?.synergy;
     if (!synergy?.enabled) return { targets, transformedBody: ctx.body };
 
@@ -384,6 +391,7 @@ export class DirectSlotPipeline implements TopologyPipeline {
       if (!matches(role)) continue;
       const auxiliary = resolveTarget(role.target);
       if (!auxiliary) continue;
+      auxiliary.billingRole = role.kind + ":" + role.id;
       if (role.kind === "vision" && role.visionMode === "relay" && targets.length > 0) {
         if (ctx.countTokens) {
           return { targets, transformedBody: ctx.body };
@@ -484,6 +492,7 @@ export async function executeWithFailover(
   const wait = options.sleep ?? sleepWithSignal;
 
   let lastError: UpstreamError | undefined;
+  let afterExhaustion = false;
   for (const [index, target] of candidates.entries()) {
     const hasNextTarget = index + 1 < candidates.length;
     // A local estimate neither consumes quota nor proves upstream recovery.
@@ -524,6 +533,10 @@ export async function executeWithFailover(
       const activeTarget: Target = keyEntry.key === target.upstream.apiKey
         ? target
         : { ...target, upstream: { ...target.upstream, apiKey: keyEntry.key } };
+      const billing = {
+        meter: ctx.meter, keyIndex: keyEntry.index, afterExhaustion,
+        backup: !!target.backup || plan.targets.indexOf(target) > 0,
+      };
       const retriesAllowed = (hasNextTarget || hasNextKey) ? 0 : maxRetries;
       const noteLimit = (error: UpstreamError, retrying = false) => {
         // Respect explicit delays across concurrent requests, even during a short inline wait.
@@ -579,7 +592,7 @@ export async function executeWithFailover(
         let runawayAborted = false;
         const resume = (reason: NonNullable<ThinkingRunawayGuard["runawayReason"]>, text: string, usage?: AdapterResult["usage"]) =>
           continueOnce({
-            ...activeTarget, body: activeBody, extra, options: { ...thinking, maxOutputTokensCap },
+            ...activeTarget, ...billing, body: activeBody, extra, options: { ...thinking, maxOutputTokensCap },
             signal: ctx.signal, isStream: ctx.isStream, incomingHeaders: options.incomingHeaders, audits: ctx.audits,
             onFirstChunk() { if (!committed) { committed = true; options.onFirstChunk(); } },
             writeSse: options.writeSse,
@@ -593,6 +606,7 @@ export async function executeWithFailover(
         try {
           let result = await executeAdapter({
             ...activeTarget,
+            ...billing,
             body: activeBody, extra,
             options: {
               ...thinking,
@@ -644,6 +658,15 @@ export async function executeWithFailover(
           if (idleTimer) clearTimeout(idleTimer);
           ctx.signal.throwIfAborted();
 
+          // A local policy rejection did not reach the provider or invalidate a key.
+          if (error instanceof BudgetDeclined) {
+            if (committed || extra.used) throw error;
+            lastError = error;
+            if (error.reason === "exhausted" && !hasNextKey) afterExhaustion = true;
+            keyRotatedOut = hasNextKey;
+            break;
+          }
+
           // Mid-stream runaway thinking intercepted -> Thought-to-Answer Continuation rescue!
           if (runawayAborted && thoughtGuard) {
             const reason = thoughtGuard.runawayReason ?? "thought_limit";
@@ -674,6 +697,15 @@ export async function executeWithFailover(
                 detail: `Key #${keyEntry.index + 1} failed with HTTP ${lastError.statusCode}; rotated to Key #${keyEntries[kIdx + 1]!.index + 1}`,
               });
               keyRotatedOut = true;
+              break;
+            }
+            // A paid fallback after an exhausted plan must pass explicit pool authorization.
+            if (lastError.statusCode === 402 && hasNextTarget && ctx.meter) {
+              afterExhaustion = true;
+              options.attempts.push({
+                upstreamId: target.upstream.id, model: target.model, statusCode: 402, error: lastError.message,
+              });
+              keyRotatedOut = false;
               break;
             }
             throw lastError;

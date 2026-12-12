@@ -1,5 +1,6 @@
+import {CircleCheck as Positive, CircleX as Negative} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Brain, Layers, Plus, Trash2, X } from 'lucide-react';
+import { Brain, Layers, Plus, Shield, Trash2, X } from 'lucide-react';
 import type {
   AuxiliaryRole,
   AuxiliaryRoleKind,
@@ -240,7 +241,7 @@ export default function OrchestratorDeck({
             />
           </label>
           <label>
-            {t.routing.slotId}
+            {L('客户端使用的槽位 ID', 'Slot ID for API clients')}
             <input
               value={draft.slotId}
               aria-invalid={reserved || duplicate || !id}
@@ -260,13 +261,13 @@ export default function OrchestratorDeck({
         <section>
           <h4>
             <Brain size={15} />
-            {L('主脑模型', 'Primary model')}
+            {L('主模型', 'Primary model')}
           </h4>
           {targetFields(primary)}
         </section>
         {draft.targets.length > 1 && <section className="group-roles">
           <h4>
-            <Brain size={15} />
+            <Shield size={15} />
             {L('备援模型', 'Backup models')}{' '}
             <span className="count">{draft.targets.length - 1}</span>
           </h4>
@@ -299,8 +300,12 @@ export default function OrchestratorDeck({
         </section>}
         <section className="group-roles">
           <h4>
-            {L('协同辅助位', 'Auxiliary roles')} <span className="count">{roles.length}</span>
+            {L('模型分工', 'Model roles')} <span className="count">{roles.length}</span>
           </h4>
+          <p className="role-help">{L(
+            '按顺序匹配，命中第一个角色后停止。未匹配的请求交给主模型。',
+            'The first matching role handles the turn. Other requests go to the primary model.',
+          )}</p>
           {roles.map((r) => (
             <div key={r.id} className="group-role" data-role-id={r.id} data-kind={r.kind}>
               <div className="role-line">
@@ -314,6 +319,9 @@ export default function OrchestratorDeck({
                   <Trash2 size={15} />
                 </button>
               </div>
+              {r.kind === 'executor' && <small className="executor-help">
+                {L('收到工具执行结果后，接手下一轮。', 'Takes the next turn when a tool returns a result.')}
+              </small>}
               {r.kind === 'vision' && (
                 <div className="group-fields role-options">
                   <label>
@@ -334,7 +342,7 @@ export default function OrchestratorDeck({
                     >
                       <option value="route">{L('直接分流', 'Direct route')}</option>
                       <option value="relay">
-                        {L('视觉接力（图转文回灌主脑）', 'Vision relay (to primary)')}
+                        {L('视觉接力（将图片转为文字交给主模型）', 'Vision relay (to primary)')}
                       </option>
                     </select>
                   </label>
@@ -464,7 +472,7 @@ export default function OrchestratorDeck({
             )}
             <small className="muted">
               {L(
-                `自动采用主脑、辅助位和备援中最小的预设上下文。未识别的模型按 ${fallback} 计算。`,
+                `取主模型、辅助模型和备援模型中最小的预设上下文。未识别的模型按 ${fallback} 计算。`,
                 `Uses the smallest preset across primary, helpers and backups. Unknown models use ${fallback}.`,
               )}
             </small>
@@ -510,7 +518,7 @@ export function GroupResults({
   error?: string;
   close: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   return (
     <Prompt title={t.v23.test.title + ' · ' + slot.displayName} close={close}>
       {error ? (
@@ -532,7 +540,7 @@ export function GroupResults({
               {r.error && <p className="error">{r.error}</p>}
             </div>
             <span className={'mini-tag ' + (r.ok ? 'green' : 'error')}>
-              {r.ok ? '✓' : '✗'} {Math.round(r.latencyMs ?? 0)}ms
+              {r.ok ? <Positive size={14} aria-label={lang === 'zh' ? '通过' : 'Passed'} /> : <Negative size={14} aria-label={lang === 'zh' ? '失败' : 'Failed'} />} {Math.round(r.latencyMs ?? 0)}ms
             </span>
           </div>
         ))

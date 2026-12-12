@@ -1,9 +1,10 @@
 import { Check, ChevronUp, Minus, Power, Server, Sparkles, Waypoints, X } from 'lucide-react';
+import { MirageLogo } from './MirageLogo';
 import type { Page } from './Workspace';
 import { useI18n } from '../i18n';
 export type OnboardingMode = 'hidden' | 'modal' | 'floating' | 'minimized';
 interface Props {
-  setLang: (lang:'zh'|'en')=>void;
+  setLang: (lang: 'zh' | 'en') => void;
   mode: OnboardingMode;
   onModeChange: (m: OnboardingMode) => void;
   onDismissForever: () => void;
@@ -31,23 +32,23 @@ export default function WelcomeModal({
     {
       icon: Server,
       title: L('连接供应商', 'Connect a provider'),
-      sub: L('手动填写或导入。密钥保存在本机。', 'Enter or import credentials. Keys stay on this device.'),
+      sub: L(
+        '填写 API 地址和密钥，也可以导入已有配置。',
+        'Enter the API endpoint and key, or import a configuration.',
+      ),
       action: () => go('upstreams'),
       done: p.hasUpstreams,
     },
     {
       icon: Waypoints,
-      title: L('创建默认路由', 'Create a default route'),
-      sub: L(
-        '选择模型与备援，测试前确认用量。',
-        'Select a model and optional fallback. Review costs before testing.',
-      ),
+      title: L('为槽位命名', 'Name your first slot'),
+      sub: L('选择一个模型，或把多个模型编排到一起。', 'Use a single model or combine several in one slot.'),
       action: () => go('routing'),
       done: p.hasSlots,
     },
     {
       icon: Power,
-      title: L('预览并接管', 'Review and enable'),
+      title: L('连接 Antigravity（可选）', 'Connect Antigravity (optional)'),
       sub: L(
         '备份当前配置，写入后重启 Antigravity。',
         'Back up your configuration, apply changes and restart Antigravity.',
@@ -73,11 +74,11 @@ export default function WelcomeModal({
       aria-label={L('新手引导', 'Setup')}
     >
       <div className="work-label">
-        <span className="route-tile">
-          <Sparkles size={19} />
-        </span>
+        <MirageLogo size={mode === 'modal' ? 44 : 28} />
         <div>
-          <button className="text-button" onClick={()=>setLang(lang==='zh'?'en':'zh')}>{lang==='zh'?'English':'简体中文'}</button>
+          <button className="text-button" onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}>
+            {lang === 'zh' ? 'English' : '简体中文'}
+          </button>
           <button
             className="icon-button"
             aria-label={L('收起', 'Minimize')}
@@ -90,16 +91,21 @@ export default function WelcomeModal({
           </button>
         </div>
       </div>
-      <h1>{count === 3 ? L('配置完成', 'All set') : L('接通第一个模型', 'Connect your first model')}</h1>
+      <h1>{count === 3 ? L('配置完成', 'All set') : L('配置你的 Mirage', 'Set up Mirage')}</h1>
       <p>
         {L(
-          '确认接管前，Antigravity 保留当前配置。',
-          'Antigravity keeps its current settings until you approve the change.',
+          '前两步完成后即可使用本机 API。接管前会先展示变更并备份。',
+          'The first two steps enable the local API. Review changes before connecting Antigravity.',
         )}
       </p>
       <div className="steps">
         {steps.map(({ icon: Icon, title, sub, action, done }, i) => (
-          <div className="guide-step" key={i}>
+          <div
+            className="guide-step"
+            key={i}
+            data-done={done}
+            aria-current={!done && (i === 0 || steps[i - 1]!.done) ? 'step' : undefined}
+          >
             <span className={'route-tile ' + (done ? 'tint1' : '')}>
               {done ? <Check size={18} /> : <Icon size={18} />}
             </span>
@@ -109,7 +115,9 @@ export default function WelcomeModal({
             </div>
             <button
               disabled={i > 0 && !steps[i - 1]!.done && !done}
-              className={done ? 'text-button' : 'primary-button'}
+              className={
+                done ? 'text-button' : i > 0 && !steps[i - 1]!.done ? 'secondary-button' : 'primary-button'
+              }
               onClick={done && i === 2 ? onDismissForever : action}
             >
               {done
@@ -120,7 +128,7 @@ export default function WelcomeModal({
         ))}
       </div>
       <div className="guide-links">
-        <button onClick={() => go('ecosystem')}>{L('只接入其他客户端', 'Connect other clients')}</button>
+        <button onClick={() => go('ecosystem')}>{L('接入其他客户端', 'Connect other clients')}</button>
         <button onClick={() => go('capabilities')}>{L('扩展能力', 'Capabilities')}</button>
         <button onClick={() => go('orchestrator')}>{L('协同编排', 'Orchestration')}</button>
         <button onClick={onDismissForever}>

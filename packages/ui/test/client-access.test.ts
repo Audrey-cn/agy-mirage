@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import { expandSlotToAntigravityModels } from '../../core/src/sanitizer/effort';
 import { I18nContext } from '../src/i18n';
-import type { Slot } from '../src/api/client';
+import { MirageAdminClient, type Slot } from '../src/api/client';
+import { observedRequest, type ClientSetup } from '../src/components/ClientAccess';
 import EcosystemDeck, {
   clientModelIds,
   CC_SWITCH_TARGETS,
@@ -32,6 +33,9 @@ function view(slots: Slot[], lang: 'zh' | 'en' = 'zh') {
       I18nContext.Provider,
       { value: lang },
       h(EcosystemDeck, {
+        client: new MirageAdminClient({ baseUrl: 'http://127.0.0.1:23765', adminToken: 'fixture', port: 23765, mode: 'deck' }),
+        importing: false,
+        setImporting: () => {},
         status: { host: '127.0.0.1', port: 23765 },
         routes: { version: 1, defaultSlotId: slots[0]?.slotId || '', slots },
         getKey: async () => {
@@ -56,6 +60,9 @@ it.each(['zh', 'en'] as const)(
       expect(markup).not.toContain('<select');
       expect(markup).not.toContain('private-upstream-id');
       expect(markup).not.toContain('deepseek-flash');
+      expect(markup).not.toContain('fixture');
+      expect(markup).toContain(lang === 'zh' ? '验证接入' : 'Verify access');
+      expect(markup).toContain(lang === 'zh' ? '新建密钥' : 'New key');
       expect(markup.match(/eco-deeplink-btn/g)).toHaveLength(8);
       const expected = slots.flatMap(expandSlotToAntigravityModels).map((model) => model.modelId);
       expect(slots.flatMap(clientModelIds)).toEqual(expected);
@@ -88,6 +95,7 @@ it('keeps CC Switch endpoint formats and restricts the model parameter to Pi', (
     expect(params.get('resource')).toBe('provider');
     expect(params.get('name')).toBe('Mirage Local');
     expect(params.get('apiKey')).toBe('replace-with-local-key');
+    expect(params.get('enabled')).toBe('false');
     expect(params.get('endpoint')).toBe(
       ['claude', 'claude-desktop', 'gemini'].includes(target.app) ? base : base + '/v1',
     );
@@ -95,6 +103,21 @@ it('keeps CC Switch endpoint formats and restricts the model parameter to Pi', (
     expect(params.get('model')).toBe(target.app === 'pi' ? id : null);
     if (target.app === 'pi') expect(() => ccSwitchLink(target, base)).toThrow();
   }
+});
+
+it('waits for a fresh successful inference, including the selected Pi model, after opening an import', () => {
+  const setup: ClientSetup = { started: Date.now(), mode: 'create', model: 'team@effort-max' };
+  const key = {
+    id: 'fixture', name: 'Pi', createdAt: new Date().toISOString(), slotIds: ['team'],
+    lastUsedAt: new Date().toISOString(), lastModel: setup.model,
+  };
+  expect(observedRequest(undefined, setup)).toBe(false);
+  expect(observedRequest(key, setup)).toBe(false);
+  const old = { ...key, lastSuccessAt: new Date(setup.started - 1000).toISOString() };
+  const recent = { ...key, lastSuccessAt: new Date(setup.started + 1000).toISOString() };
+  expect(observedRequest(old, setup)).toBe(false);
+  expect(observedRequest({ ...recent, lastModel: 'team@effort-low' }, setup)).toBe(false);
+  expect(observedRequest(recent, setup)).toBe(true);
 });
 
 it('labels both counts and hides colliding IDs in legacy configurations', () => {
