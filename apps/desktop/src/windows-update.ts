@@ -33,7 +33,15 @@ if (!(Test-Path -LiteralPath $setup -PathType Leaf)) { exit 2 }
 [Console]::WriteLine('READY')
 if (!$parent.WaitForExit(60000)) { exit 3 }
 try {
-  if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne $env:MIRAGE_DIGEST) { throw 'Installer changed' }
+  # Use the framework directly. The caller may have a module path from PowerShell 7.
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $stream = [System.IO.File]::OpenRead($setup)
+    try {
+      $digest = [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+    } finally { $stream.Dispose() }
+  } finally { $sha.Dispose() }
+  if ($digest -ne $env:MIRAGE_DIGEST) { throw 'Installer changed' }
   $proc = Start-Process -FilePath $setup -ArgumentList '/S','--updated','--force-run' -PassThru
   $proc.WaitForExit()
   if ($proc.ExitCode -ne 0) { throw 'Install failed' }

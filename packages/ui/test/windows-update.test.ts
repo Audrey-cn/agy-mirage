@@ -54,6 +54,8 @@ it.runIf(process.platform === 'win32').each(['ok', 'modified', 'failed'])(
           cwd: root,
           env: {
             ...process.env,
+            // A parent shell may not expose the Windows PowerShell utility module.
+            PSModulePath: root,
             MIRAGE_PARENT: String(parent.pid),
             MIRAGE_INSTALLER: installer,
             MIRAGE_DIGEST: createHash('sha256').update(body).digest('hex'),
