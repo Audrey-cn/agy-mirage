@@ -157,20 +157,18 @@ macOS 构建未经 Apple 公证。请核对发布来源及 `SHA256SUMS.txt`，�
 3. **接管 Antigravity。** 保存正在进行的工作，点击「开启接管 → 备份并写入」。重启 Antigravity，在新对话的模型菜单里选择刚创建的槽位。
 4. **验证。** 发送一条短消息，回到 Mirage 查看「请求记录」，按时间核对槽位、供应商和响应状态。
 
-<details>
-<summary><strong>🥚 彩蛋 · 想先白嫖一个模型，试试你的第一条路由？</strong></summary>
-
-[Agnes AI 国际站](https://platform.agnes-ai.com/)有个适合练手的入口。2026-12-12 核对[官方 API 价目表](https://agnes-ai.com/en/docs/pricing)时，默认用户（`default`）试用 `agnes-3.0-flash` 的输入、缓存输入和输出都标为 **$0**。Agent Plan 另计，试用价和限流可能变化。先确认手里的 Key 适用。
-
-按[官方示例](https://agnes-ai.com/en/docs/quickstart)，在「供应商」选 OpenAI Chat Completions，服务地址填 `https://apihub.agnes-ai.com/v1`。给它单独开个槽位，取名「白嫖一号」。先不加备援，点「测试路由」，再对照「请求记录」和上游账单。测试会发送真实请求，整条编排中其他模型仍各自计费。
-
-</details>
-
 **还原时**，在「模型路由 → 恢复配置」选择「接管前配置」，再重启 Antigravity。如果接管前使用第三方网关，这一选项会恢复该网关。要移除网关和自定义模型，请明确选择「官方直连」。历史快照在「设置 → 配置与备份」中。
 
 > 接管期间请保持 Mirage 在后台运行。切换现有槽位的主供应商通常在下一次请求生效。接管、还原或变更客户端模型列表后，请按界面提示重启。
 
 **在 Mac 上**，关闭主窗口会隐藏 Dock 图标，网关仍在后台运行。点击菜单栏的 V 图标可打开快捷面板，从面板打开控制台时 Dock 图标会恢复。最小化保留 Dock 图标。
+
+### 还没有 API Key？先试一条免费路线
+
+可以从 [Agnes AI 控制台](https://platform.agnes-ai.com/) 开始。2026-12-12 核对[国际站 API 价目表](https://agnes-ai.com/en/docs/pricing)时，默认用户（`default`）试用 `agnes-3.0-flash` 的输入、缓存输入和输出都标为 **$0**。Agent Plan 另计。试用价和限流可能变化，请先核对自己的 Key 适用哪一档。
+
+1. 在「供应商」选择 **OpenAI Chat Completions**，按[官方示例](https://agnes-ai.com/en/docs/quickstart)填写服务地址 `https://apihub.agnes-ai.com/v1` 和自己的 API Key，选择 `agnes-3.0-flash`。
+2. 单独新建一个槽位，先不加备援。点击「测试路由」，对照「请求记录」和上游账单。测试会发送真实请求，编排中的其他模型各自计费。
 
 ## 工作台
 
