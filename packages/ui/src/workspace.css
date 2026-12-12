@@ -9,7 +9,9 @@
   --nav-active: #d9e7ff;
   --line: #18243a1a;
   --hero: #eef4ff;
-  --ok: #117658;
+  --ok: #086449;
+  --danger: #ad2828;
+  --warn-tint: color-mix(in srgb, var(--warn) 9%, transparent);
   --warn: #985300;
   --input: #192c4c09;
   --soft: var(--input);
@@ -31,6 +33,7 @@
   --line: #ffffff15;
   --hero: #222833;
   --ok: #68d6ae;
+  --danger: #ff9892;
   --warn: #f8c281;
   --input: #ffffff09;
   --brand: #376eda;
@@ -269,8 +272,7 @@ body,
 .signal.inactive {
   background: var(--muted);
 }
-.signal.caution,
-.warning .signal {
+.signal.caution {
   background: var(--warn);
 }
 .workspace-body {
@@ -307,8 +309,7 @@ body,
 .deskbar button.diag-trigger:hover {
   background: var(--line);
 }
-.deskbar .pending,
-.gateway-state.warning {
+.deskbar .pending {
   color: var(--warn);
 }
 .bar-line {
@@ -856,9 +857,13 @@ select option {
   gap: 10px;
   min-width: 0;
 }
+.notice-bar[data-kind="update"], .notice-bar[data-kind="restart"] {
+  --notice-color: var(--accent);
+}
 .notice-bar {
-  background: color-mix(in srgb, var(--warn) 7%, var(--surface));
-  border-bottom: 1px solid color-mix(in srgb, var(--warn) 20%, var(--line));
+  --notice-color: var(--warn);
+  background: color-mix(in srgb, var(--notice-color) 7%, var(--surface));
+  border-bottom: 1px solid color-mix(in srgb, var(--notice-color) 20%, var(--line));
   padding: 10px 26px;
   color: var(--text);
   font-size: 13px;
@@ -869,7 +874,7 @@ select option {
 .notice-bar > svg,
 .notice-next {
   flex: none;
-  color: var(--warn);
+  color: var(--notice-color);
 }
 .notice-content {
   flex: 1;
@@ -997,9 +1002,10 @@ body:has(.guide-pill, .guide.compact) .toast:not(.failure-toast) {
 }
 
 .workspace .update-buttons {
-  display: inline-grid;
-  grid-auto-flow: column;
-  grid-auto-columns: 1fr;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
   gap: 10px;
 }
 .workspace .update-buttons button {
@@ -1017,7 +1023,30 @@ body:has(.guide-pill, .guide.compact) .toast:not(.failure-toast) {
 .deskbar .diag-trigger {color:var(--muted)}
 .desk-content {padding-block:20px 25px}
 .gateway-panel {margin:0;min-height:88px;padding:14px 20px}
-.gateway-info .gateway-title.warning {color:var(--warn)}
+/* Keep status titles on the gateway surface. Only the icon carries the warning hue. */
+.gateway-info[data-attention] .gateway-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gateway-title svg, .provider-notice svg {
+  flex: none;
+  color: var(--warn);
+}
+.gateway-info[data-attention] small { display: block; margin-inline-start: 26px; }
+.provider-notice {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  background: var(--warn-tint);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 10px 12px;
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+}
+.provider-notice svg {margin-top: 2px}
 .gateway-wave {width:58%;right:4%}
 .route-toolbar {display:flex;justify-content:space-between;gap:10px;align-items:center;border-bottom:1px solid var(--line);height:64px;margin:5px 0 17px}
 .route-tabs {height:100%;border:0;margin:0}
@@ -1035,7 +1064,7 @@ body:has(.guide-pill, .guide.compact) .toast:not(.failure-toast) {
 .detail-tools,.route-actions,.role-map .work-label,.delete-action,.settings-links,.group-editor h4,.add-roles,.add-roles button {display:flex;align-items:center;gap:8px}
 .detail-tools {flex:none;gap:4px}
 .more-actions {position:relative}
-.delete-action {white-space:nowrap;position:absolute;top:100%;right:0;z-index:3;border:1px solid var(--line);padding:10px 14px;box-shadow:0 6px 20px #0913281a;color:#d94848;background:var(--surface);border-radius:8px}
+.delete-action {white-space:nowrap;position:absolute;top:100%;right:0;z-index:3;border:1px solid var(--line);padding:10px 14px;box-shadow:0 6px 20px #0913281a;color:var(--danger);background:var(--surface);border-radius:8px}
 .route-actions {flex-wrap:wrap}
 .route-actions button {flex:auto;justify-content:center;white-space:normal}
 .route-detail .work-label small {flex:none}
@@ -1184,3 +1213,38 @@ body:has(.guide-pill, .guide.compact) .toast:not(.failure-toast) {
  .route-toolbar {height:auto;min-height:52px;flex-wrap:wrap}
  .route-tabs button {min-height:44px}
 }
+
+/* Update review shares the workspace palette and keyboard-accessible native dialog. */
+.workspace-dialog:has(.update-ready-dialog, .release-welcome) {
+  width: min(510px, 92vw);
+  max-height: 88vh;
+  overflow: auto;
+}
+.update-lead, .release-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.update-lead { color: var(--ok); font-weight: 600; font-size: 13px; }
+.release-welcome .update-lead { color: var(--accent); }
+.update-lead span { color: var(--muted); margin-left: auto; font-variant-numeric: tabular-nums; }
+.release-notes { margin: 13px 0; padding-left: 19px; display: grid; gap: 8px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.release-notes li { display: list-item; list-style: disc; }
+.release-notes li::marker { color: var(--accent); }
+.release-link { display: block; color: var(--accent); font-size: 13px; margin: 10px 0; }
+.workspace-dialog .update-ready-dialog p { margin: 12px 0 0; font-size: 12px; color: var(--muted); }
+.release-actions { justify-content: flex-end; }
+.release-actions .text-button { margin-right: auto; }
+.workspace-dialog .release-skip { justify-self: end; padding: 0; font-size: 12px; color: var(--muted); }
+.workspace .update-panel { display: grid; gap: 12px; margin-bottom: 12px; font-size: 13px; }
+.update-panel .release-preview { background: var(--hero); padding: 14px; border-radius: 12px; }
+.release-preview .release-notes { margin-bottom: 0; }
+.release-preview progress { width: 100%; height: 6px; margin-top: 12px; accent-color: var(--brand); }
+.update-panel .update-status { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.update-panel .update-status[role=alert] { color: var(--warn); }
+.update-panel .update-buttons .text-button { margin-inline-end: auto; min-width: auto; padding-inline: 0; }
+.release-history { margin: 18px 0; }
+.release-history details { padding: 12px 16px; font-size: 13px; }
+.release-history details + details { border-top: 1px solid var(--line); }
+.release-history summary { cursor: pointer; font-weight: 600; }

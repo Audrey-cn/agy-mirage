@@ -108,6 +108,7 @@ export interface MirageServerOptions {
   retryBaseMs?: number;
   maxTransientRetries?: number;
   circuitBreaker?: CircuitBreakerOptions;
+  onWorkChange?: (active: number) => void;
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -260,6 +261,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
   // The desktop keeps a read-only inspector stream open for its entire lifetime.
   // Only model calls, probes and mutations should block an update.
   let pendingWork = 0;
+  let restarting = false;
 
   function listeningPort(): number {
     const address = server.address();
@@ -1048,13 +1050,23 @@ export function createMirageServer(options: MirageServerOptions = {}) {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const controller = new AbortController();
     const { signal } = controller;
-    active.add(controller);
     const blocksRestart = req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS";
-    if (blocksRestart) pendingWork++;
+    if (blocksRestart && restarting) {
+      res.setHeader("Retry-After", "5");
+      return json(res, 503, { error: { message: "Mirage is restarting" } });
+    }
+    active.add(controller);
+    if (blocksRestart) {
+      pendingWork++;
+      options.onWorkChange?.(pendingWork);
+    }
     req.once("close", () => { if (!req.complete) controller.abort(); });
     res.once("close", () => {
       active.delete(controller);
-      if (blocksRestart) pendingWork--;
+      if (blocksRestart) {
+        pendingWork--;
+        options.onWorkChange?.(pendingWork);
+      }
       if (!res.writableFinished) controller.abort();
     });
     try {
@@ -1190,6 +1202,13 @@ export function createMirageServer(options: MirageServerOptions = {}) {
   return {
     server, store, inspector, takeover, adminToken, bridgeToken, mcpToken, clientToken, host: HOST,
     get activeRequests() { return pendingWork; },
+    // Close admission atomically with the final idle check, before launching the installer.
+    beginRestart() {
+      if (restarting || pendingWork) return false;
+      restarting = true;
+      return true;
+    },
+    cancelRestart() { restarting = false; },
     get port() { return listeningPort(); },
     async start(): Promise<void> {
       if (server.listening) return;

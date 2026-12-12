@@ -1,3 +1,4 @@
+import { installLabel, ReleaseHistory, UpdateNotes } from './UpdateDialogs';
 import { useEffect, useState, useRef } from 'react';
 import { ArrowLeft, BookOpen, ChevronRight, Download, Eye, ShieldCheck, Upload } from 'lucide-react';
 import type { useSoftwareUpdate } from '../useSoftwareUpdate';
@@ -47,7 +48,7 @@ export default function SettingsDeck({
   const L = (zh: string, en: string) => (lang === 'zh' ? zh : en);
   const desktop = typeof window === 'undefined' ? undefined : window.mirageDesktop;
   const [version, setVersion] = useState('');
-  const { update, phase, failure, busyUpdate, canInstall, checkUpdate, getUpdate } = software;
+  const { update, phase, failure, busyUpdate, checkUpdate, getUpdate } = software;
   useEffect(() => {
     void desktop
       ?.version?.()
@@ -133,6 +134,8 @@ export default function SettingsDeck({
     autoTakeoverOnLaunch: false,
     systemNotifications: true,
     autoCheckUpdates: true,
+    autoDownload: true,
+    updateReminders: true,
   });
   const [prefsError, setPrefsError] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -186,11 +189,7 @@ export default function SettingsDeck({
       </span>
     </button>
   );
-  const pref = (
-    key: 'autoLaunch' | 'autoTakeoverOnLaunch' | 'systemNotifications',
-    label: string,
-    sub: string,
-  ) => (
+  const pref = (key: Exclude<keyof DesktopPrefs, 'skippedUpdateVersion'>, label: string, sub: string) => (
     <label className="setting-row">
       <span>
         {label}
@@ -199,8 +198,13 @@ export default function SettingsDeck({
       <input
         type="checkbox"
         role="switch"
+        data-pref={key}
         checked={key === 'systemNotifications' ? desktopPrefs[key] !== false : !!desktopPrefs[key]}
-        disabled={!hasDesktopBridge || updating}
+        disabled={
+          !hasDesktopBridge ||
+          updating ||
+          ((key === 'autoDownload' || key === 'updateReminders') && !desktopPrefs.autoCheckUpdates)
+        }
         onChange={() => void toggleDesktopPref(key)}
       />
     </label>
@@ -286,120 +290,122 @@ export default function SettingsDeck({
       )}
       {tab === 'connection' && connectionBar}
       {tab === 'about' && desktop?.checkUpdate && (
-        <div
-          className="panel"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            flexWrap: 'wrap',
-            marginBottom: 12,
-            ...(update?.available
-              ? {
-                  borderColor: 'var(--accent)',
-                  boxShadow: '0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent)',
-                }
-              : {}),
-          }}
-        >
-          <div style={{ display: 'grid', gap: 3, minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <strong style={{ fontSize: 13.5 }}>{L('软件更新', 'Software Updates')}</strong>
-
-              {update?.available && phase !== 'saved' && (
-                <span className="mini-tag green tabular-nums">
-                  {L(`发现新版本 v${update.latest}`, `v${update.latest} available`)}
-                </span>
-              )}
+        <>
+          <div className="panel update-panel">
+            <div className="routing-heading">
+              <strong>{L('软件更新', 'Software updates')}</strong>
+              <span className="muted">{version && 'Mirage v' + version}</span>
             </div>
-            <span
-              className="update-status"
-              style={{ fontSize: 12, color: 'var(--muted)' }}
-              role={phase === 'failed' || phase === 'installFailed' ? 'alert' : 'status'}
-            >
-              {phase === 'failed'
-                ? (failureMessages[failure] ?? failureMessages.check)
-                : phase === 'ready'
-                  ? L('已校验', 'Verified') + ' v' + update?.latest
-                  : phase === 'busy'
-                    ? L(
-                        '网关仍有请求，请在完成后重试安装。',
-                        'Gateway requests are active. Retry after they finish.',
-                      )
-                    : phase === 'installing'
-                      ? L('准备安装', 'Preparing') + ' v' + update?.latest + '…'
-                      : phase === 'installFailed'
-                        ? L(
-                            '无法安装，原版本仍在运行。请重新下载或检查安装权限。',
-                            'Installation failed. Mirage is still running. Download again or check permissions.',
-                          )
-                        : phase === 'saved'
-                          ? L(
-                              '已校验安装包。请在下载目录中打开并完成安装。',
-                              'Verified. Open the installer in Downloads to finish.',
-                            )
-                          : phase === 'downloading' && update
-                            ? L('下载并校验', 'Downloading and verifying') + ' v' + update.latest + '…'
-                            : update
-                              ? L('GitHub 正式版', 'GitHub release') +
-                                ' v' +
-                                update.latest +
-                                (update.available ? '' : L(' · 已是最新版本', ' · Up to date'))
-                              : desktopPrefs.autoCheckUpdates !== false
-                                ? L(
-                                    '已开启后台静默巡检，发现新版本时主动提醒。',
-                                    'Checks GitHub silently in the background and notifies on new releases.',
-                                  )
-                                : L(
-                                    '仅在手动点击后连接 GitHub 检查更新。',
-                                    'Connects to GitHub only when requested.',
-                                  )}
-            </span>
-          </div>
-          <div className="actions" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
-            <label
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                fontSize: 12,
-                color: 'var(--muted)',
-                cursor: hasDesktopBridge ? 'pointer' : 'not-allowed',
-              }}
-            >
-              <input
-                type="checkbox"
-                disabled={!hasDesktopBridge || updating}
-                checked={desktopPrefs.autoCheckUpdates !== false}
-                onChange={() => void toggleDesktopPref('autoCheckUpdates')}
-                style={{ width: 14, height: 14, accentColor: 'var(--accent)' }}
-              />
-              {L('自动检查更新', 'Auto-check')}
-            </label>
-            {hasUpdate && (
-              <button className="text-button" disabled={busyUpdate} onClick={onSkip}>
-                {L('忽略此版本', 'Skip this version')}
-              </button>
+            {update?.available && (
+              <div className="release-preview">
+                <strong>
+                  {update.skipped ? L('已忽略', 'Skipped') : L('新版本', 'New version')} v{update.latest}
+                </strong>
+                <UpdateNotes update={update} />
+                {update.transfer === 'downloading' && (
+                  <progress
+                    aria-label={L('下载进度', 'Download progress')}
+                    value={update.size ? (update.bytes ?? 0) : undefined}
+                    max={update.size}
+                  />
+                )}
+              </div>
             )}
+            <div className="update-status" role={failure || update?.installFailed ? 'alert' : 'status'}>
+              {failure
+                ? (failureMessages[failure] ?? failureMessages.check)
+                : phase === 'installFailed'
+                  ? L(
+                      '未能安装。请重试或从发布页手动下载。',
+                      'Installation failed. Retry or download from the release page.',
+                    )
+                  : phase === 'queued'
+                    ? L('已预约在请求结束后安装并重启。', 'Installation queued until requests finish.')
+                    : phase === 'installing'
+                      ? L('正在准备安装…', 'Preparing installation…')
+                      : phase === 'ready'
+                        ? update?.manual
+                          ? L('已校验，请手动完成安装。', 'Verified. Finish installation manually.')
+                          : L(
+                              '已校验。安装时网关将短暂离线。',
+                              'Verified. The gateway will briefly go offline.',
+                            )
+                        : phase === 'downloading'
+                          ? L('下载并校验中', 'Downloading and verifying') +
+                            ' · ' +
+                            ((update?.bytes ?? 0) / 1048576).toFixed(1) +
+                            ' MB' +
+                            (update?.size ? ' / ' + (update.size / 1048576).toFixed(1) + ' MB' : '')
+                          : phase === 'paused'
+                            ? L('已暂停，将在网关空闲后续传。', 'Paused. Will resume when idle.')
+                            : phase === 'waiting'
+                              ? L('等待网关空闲三分钟后下载。', 'Waiting for three idle minutes.')
+                              : update?.available
+                                ? L('可手动下载并校验。', 'Available for manual download.')
+                                : update
+                                  ? L('已是最新版本', 'Up to date')
+                                  : L('从 GitHub 检查正式版本。', 'Check stable releases on GitHub.')}
+            </div>
             <div className="update-buttons">
-              <button className="secondary-button check-update" disabled={busyUpdate} onClick={checkUpdate}>
-                {phase === 'checking' ? L('正在检查…', 'Checking…') : L('检查更新', 'Check for updates')}
+              {update?.available && !update.skipped && !update.queued && (
+                <button className="text-button" disabled={!!update.installing} onClick={onSkip}>
+                  {L('忽略此版本', 'Skip this version')}
+                </button>
+              )}
+              <button
+                className="secondary-button check-update"
+                disabled={busyUpdate || update?.queued}
+                onClick={checkUpdate}
+              >
+                {software.busy ? L('处理中…', 'Working…') : L('检查更新', 'Check for updates')}
               </button>
-              {update?.available && phase !== 'saved' && (
-                <button className="primary-button download-update" disabled={busyUpdate} onClick={getUpdate}>
-                  {phase === 'installing'
-                    ? L('准备安装…', 'Preparing…')
-                    : canInstall
-                      ? L('安装并重启', 'Install and restart')
-                      : phase === 'downloading'
-                        ? L('下载中…', 'Downloading…')
-                        : L('下载并安装', 'Download update')}
+              {update?.available && (
+                <button
+                  className="primary-button download-update"
+                  disabled={busyUpdate}
+                  onClick={update.queued ? software.cancelUpdate : getUpdate}
+                >
+                  {update.queued
+                    ? L('取消等待', 'Cancel queued update')
+                    : update.installing
+                      ? L('准备安装…', 'Preparing…')
+                      : update.ready
+                        ? installLabel(update, lang === 'zh')
+                        : phase === 'downloading'
+                          ? L('下载中…', 'Downloading…')
+                          : L('立即下载', 'Download now')}
                 </button>
               )}
             </div>
           </div>
-        </div>
+          <div className="setting-block update-preferences">
+            {pref(
+              'autoCheckUpdates',
+              L('自动检查更新', 'Check for updates automatically'),
+              L('启动时和运行期间定期检查正式版。', 'Check on launch and periodically while Mirage runs.'),
+            )}
+            {pref(
+              'autoDownload',
+              L('闲时自动下载', 'Download when idle'),
+              L(
+                '连续空闲三分钟后下载。新请求到来时暂停，安装前由你确认。',
+                'Download after three idle minutes. Requests pause transfers. You decide when to install.',
+              ),
+            )}
+            {pref(
+              'updateReminders',
+              L('新版本安装提醒', 'Update reminders'),
+              L(
+                '下载完成后提示安装。关闭自动下载时，在发现新版时提醒。',
+                'Notify when ready to install, or when an update is found if automatic downloads are off.',
+              ),
+            )}
+          </div>
+          {prefsError && (
+            <p role="alert">{L('无法保存更新偏好，请重试。', 'Could not save preferences. Try again.')}</p>
+          )}
+          <ReleaseHistory />
+        </>
       )}
 
       {tab === 'backups' && (
@@ -599,7 +605,7 @@ export default function SettingsDeck({
       {tab === 'about' && (
         <div className="panel" style={{ display: 'grid', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <ShieldCheck size={20} style={{ color: '#12a77a' }} />
+            <ShieldCheck size={20} style={{ color: 'var(--ok)' }} />
             <div>
               <strong style={{ fontSize: 14 }}>Mirage (agy-mirage){version && ' · v' + version}</strong>
               <small className="muted">

@@ -1,5 +1,5 @@
 import { Children, isValidElement, useState, type ReactElement, type ReactNode } from 'react';
-import { ChevronRight, CircleAlert, RefreshCw } from 'lucide-react';
+import { ChevronRight, CircleAlert, ArrowDownCircle, RefreshCw } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 // The caller orders active notices by urgency. A new leading issue takes
@@ -15,11 +15,11 @@ function ActiveNotice({ items }: { items: ReactElement[] }) {
   const { lang } = useI18n();
   const [index, setIndex] = useState(0);
   const current = items[index]!;
-  const restart = (current.props as { 'data-kind'?: string })['data-kind'] === 'restart';
-  const Icon = restart ? RefreshCw : CircleAlert;
+  const kind = (current.props as { 'data-kind'?: string })['data-kind'];
+  const Icon = kind === 'restart' ? RefreshCw : kind === 'update' ? ArrowDownCircle : CircleAlert;
   const next = lang === 'zh' ? '下一条提醒' : 'Next notice';
   return (
-    <div className="notice-bar" data-count={items.length}>
+    <div className="notice-bar" data-kind={kind} data-count={items.length}>
       <Icon size={16} aria-hidden="true" />
       {current}
       {items.length > 1 && (

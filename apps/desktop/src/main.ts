@@ -1,7 +1,10 @@
 import {launchSwap, markReady, stageUpdate, updateArg, writableBundle} from './mac-update.js';
 import { clearUpdateRetry, scheduleUpdateRetry } from './update-retry.js';
-import { inspectRelease, downloadRelease, UpdateCheckError, type CheckTrace, type VerifiedDownload } from './updates.js';
-import { app, screen, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
+import { shouldShowHighlights, UpdateCheckError, type CheckTrace, type VerifiedDownload } from './updates.js';
+import { UpdateController } from './update-controller.js';
+import { installedWindowsApp, launchWindowsUpdate } from './windows-update.js';
+import type { DesktopPrefs, UpdateState } from './update-types.js';
+import { net, app, screen, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -17,13 +20,9 @@ import {
 
 type MirageServer = ReturnType<typeof createMirageServer>;
 
-export interface DesktopPrefs {
-  autoLaunch: boolean;
-  autoTakeoverOnLaunch: boolean;
-  systemNotifications: boolean;
-  autoCheckUpdates: boolean;
-  skippedUpdateVersion?: string;
-}
+let updates: UpdateController;
+// Do not query login items or read the prefs file on every download progress event.
+let updatePrefs: DesktopPrefs;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const UI_DEV_URL = process.env.MIRAGE_UI_DEV_URL;
@@ -55,11 +54,11 @@ function getUiDistIndex(): string {
     : join(__dirname, "../../../packages/ui/dist/index.html");
 }
 
-let cachedUpdate: { latest: string; available: boolean; ready?: boolean } | undefined;
+let cachedUpdate: UpdateState | undefined;
 let notifiedUpdateVersion: string | undefined;
 
 function readDesktopPrefs(): DesktopPrefs {
-  const defaults: DesktopPrefs = { autoLaunch: false, autoTakeoverOnLaunch: false, systemNotifications: true, autoCheckUpdates: true };
+  const defaults: DesktopPrefs = { autoLaunch: false, autoTakeoverOnLaunch: false, systemNotifications: true, autoCheckUpdates: true, autoDownload:true, updateReminders:true };
   try {
     if (existsSync(PREFS_PATH)) {
       const parsed = JSON.parse(readFileSync(PREFS_PATH, "utf8")) as Partial<DesktopPrefs>;
@@ -71,6 +70,8 @@ function readDesktopPrefs(): DesktopPrefs {
       if (typeof parsed.autoCheckUpdates === "boolean") {
         defaults.autoCheckUpdates = parsed.autoCheckUpdates;
       }
+      defaults.autoDownload=parsed.autoDownload!==false;
+      defaults.updateReminders=parsed.updateReminders!==false;
       if (typeof parsed.skippedUpdateVersion === "string" && parsed.skippedUpdateVersion.trim()) {
         defaults.skippedUpdateVersion = parsed.skippedUpdateVersion.trim();
       }
@@ -103,6 +104,8 @@ function updateDesktopPrefs(patch: Partial<DesktopPrefs>): DesktopPrefs {
     autoCheckUpdates: typeof patch.autoCheckUpdates === "boolean"
       ? patch.autoCheckUpdates
       : current.autoCheckUpdates,
+    autoDownload:typeof patch.autoDownload==='boolean'?patch.autoDownload:current.autoDownload,
+    updateReminders:typeof patch.updateReminders==='boolean'?patch.updateReminders:current.updateReminders,
     ...(patch.skippedUpdateVersion !== undefined
       ? (patch.skippedUpdateVersion ? { skippedUpdateVersion: patch.skippedUpdateVersion } : {})
       : (current.skippedUpdateVersion ? { skippedUpdateVersion: current.skippedUpdateVersion } : {})),
@@ -141,7 +144,9 @@ function updateDesktopPrefs(patch: Partial<DesktopPrefs>): DesktopPrefs {
     }
   }
   const actual=readDesktopPrefs();
+  updatePrefs=actual;
   if (typeof patch.autoLaunch === "boolean" && actual.autoLaunch!==next.autoLaunch) throw new Error(L("系统未允许自动启动，请检查登录项","Check login item permissions."));
+  updates?.preferencesChanged();
   return actual;
 }
 
@@ -580,107 +585,165 @@ function recordUpdateIssue(trace: CheckTrace): void {
 function recordUpdateSuccess(): void {
   clearUpdateRetry();
   try {
-    writeFileSync(join(DATA_DIR, "last-update-success.json"), JSON.stringify({
-      time: new Date().toISOString(), version: app.getVersion(),
-    }) + "\n", { mode: 0o600 });
-  } catch { /* Diagnostics must not affect the update check. */ }
+    writeFileSync(
+      join(DATA_DIR, "last-update-success.json"),
+      JSON.stringify({
+        time: new Date().toISOString(),
+        version: app.getVersion(),
+      }) + "\n",
+      { mode: 0o600 },
+    );
+  } catch {
+    /* Diagnostics must not affect the update check. */
+  }
+}
+
+function canUpdateInstallation() {
+  return (
+    app.isPackaged &&
+    !UI_DEV_URL &&
+    !process.env.MIRAGE_DATA_DIR &&
+    !process.env.MIRAGE_CONFIG_PATH &&
+    !process.env.MIRAGE_PORT
+  );
+}
+
+async function installTarget() {
+  if (!canUpdateInstallation()) return;
+  if (process.platform === "darwin")
+    return writableBundle(process.execPath, homedir()).catch(() => undefined);
+  if (await installedWindowsApp()) return process.execPath;
+}
+
+async function applyVerifiedUpdate(data: VerifiedDownload): Promise<"installing" | "waiting" | "saved"> {
+  if (installing || isQuitting || quitPromptOpen || !mirage) throw Error("Busy");
+  installing = true;
+  let stage: string | undefined;
+  let locked = false;
+  try {
+    const target = await installTarget();
+    if (!target) {
+      shell.showItemInFolder(data.file);
+      return "saved";
+    }
+    if (process.platform === "darwin") stage = await stageUpdate(data, app.getVersion(), target);
+    if (!mirage.beginRestart()) return "waiting";
+    locked = true;
+    if (stage) await launchSwap(target, stage);
+    else await launchWindowsUpdate(data, app.getVersion());
+    isQuitting = quitConfirmed = true;
+    await mirage.stop().catch(() => {});
+    app.quit();
+    return "installing";
+  } finally {
+    if (!isQuitting) {
+      if (locked) mirage.cancelRestart();
+      if (stage) rmSync(stage, { recursive: true, force: true });
+      installing = false;
+    }
+  }
+}
+
+function publishUpdate(state: UpdateState) {
+  cachedUpdate = state;
+  if (!state.remind) notifiedUpdateVersion = undefined;
+  if (deckWindow && !deckWindow.isDestroyed()) deckWindow.webContents.send("mirage:update-available", state);
+  if (!state.available || !state.remind || state.queued || state.installing || state.transfer) return;
+  const key = state.latest + (state.ready ? "-ready" : "-available");
+  if (notifiedUpdateVersion === key) return;
+  notifiedUpdateVersion = key;
+  if (deckWindow?.isFocused()) return;
+  sendSystemNotification(
+    "app-update-" + key,
+    state.ready
+      ? L(`Mirage v${state.latest} 已准备就绪`, `Mirage v${state.latest} is ready`)
+      : L(`发现 Mirage 新版本 v${state.latest}`, `Mirage v${state.latest} is available`),
+    state.ready
+      ? L("安装包已校验，点击查看更新。", "Download verified. Click to review the update.")
+      : L("点击查看版本说明和下载选项。", "Click to see release notes and download options."),
+    () => openDeckAt("updates"),
+  );
 }
 
 function setupIpc(): void {
-  let downloading = false;
-  let pending: VerifiedDownload | undefined;
-  const installTarget = async () => {
-    if (!app.isPackaged || process.platform !== "darwin" || UI_DEV_URL ||
-        process.env.MIRAGE_DATA_DIR || process.env.MIRAGE_CONFIG_PATH || process.env.MIRAGE_PORT) return;
-    return writableBundle(process.execPath, homedir()).catch(() => undefined);
+  const requireDeck = (event: Electron.IpcMainInvokeEvent) => {
+    if (
+      !deckWindow ||
+      event.sender !== deckWindow.webContents ||
+      event.senderFrame !== event.sender.mainFrame
+    )
+      throw Error("Invalid sender");
   };
   ipcMain.handle("mirage:version", () => app.getVersion());
   ipcMain.handle("mirage:get-update-state", () => cachedUpdate ?? null);
-  ipcMain.handle("mirage:check-update", async event => {
-    if (event.sender !== deckWindow?.webContents) throw Error("Invalid sender");
+  ipcMain.handle("mirage:check-update", async (event) => {
+    requireDeck(event);
     try {
-      const {latest,available} = await inspectRelease(app.getVersion(),process.platform,process.arch,!process.env.APPIMAGE,recordUpdateIssue);
-      const state = {latest,available,ready:available && pending?.version===latest};
+      const state = await updates.check();
       recordUpdateSuccess();
-      cachedUpdate = state;
-      if (deckWindow && !deckWindow.isDestroyed()) {
-        deckWindow.webContents.send("mirage:update-available", state);
-      }
       return state;
-    } catch (error) {
-      if (error instanceof UpdateCheckError) return {error:error.kind};
-      throw error;
+    } catch (e) {
+      return { error: e instanceof UpdateCheckError ? e.kind : "check" };
     }
   });
-  ipcMain.handle("mirage:download-update", async (event, version:string) => {
-    if (event.sender !== deckWindow?.webContents || downloading || installing) throw Error("Update unavailable");
-    downloading = true;
-    try {
-      pending = undefined;
-      const verified = await downloadRelease(app.getVersion(),version,app.getPath("downloads"),recordUpdateIssue);
-      if (await installTarget()) {
-        pending = verified;
-        return "ready";
-      }
-      shell.showItemInFolder(verified.file);
-      return "saved";
-    } catch (error) {
-      if (error instanceof UpdateCheckError) return {error:error.kind};
-      throw error;
-    } finally { downloading = false; }
+  ipcMain.handle("mirage:download-update", async (event, version: string) => {
+    requireDeck(event);
+    await updates.download(version);
+    return updates.state;
   });
-  ipcMain.handle("mirage:install-update", async (event, version:string) => {
-    const download = pending;
-    if (!deckWindow || event.sender !== deckWindow.webContents || event.senderFrame !== event.sender.mainFrame ||
-        !download || download.version !== version || installing || downloading || isQuitting || quitPromptOpen) {
-      throw Error("No verified update");
+  ipcMain.handle("mirage:install-update", async (event, version: string) => {
+    requireDeck(event);
+    await updates.confirm(version);
+    return updates.state;
+  });
+  ipcMain.handle("mirage:update-later", (event, version: string) => {
+    requireDeck(event);
+    updates.later(version);
+  });
+  ipcMain.handle("mirage:cancel-update", (event) => {
+    requireDeck(event);
+    updates.cancel();
+  });
+  // A hidden launch or tray render never consumes the first visible upgrade.
+  const historyFile = join(DATA_DIR, "desktop-version.txt");
+  ipcMain.handle("mirage:highlights", (event, legacy: boolean, ack: boolean) => {
+    requireDeck(event);
+    const current = app.getVersion();
+    let previous: string | undefined;
+    try {
+      previous = readFileSync(historyFile, "utf8").trim();
+    } catch {}
+    if (!previous && (legacy === true || updateArg || process.argv.includes("--updated")))
+      previous = "0.3.12";
+    if (shouldShowHighlights(current, previous) && !ack) return current;
+    if (!previous || shouldShowHighlights(current, previous)) {
+      mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+      writeFileSync(historyFile, current, { mode: 0o600 });
     }
-    installing = true;
-    try {
-      const {response} = await dialog.showMessageBox(deckWindow, {
-        type: "question",
-        message: L(`安装 Mirage v${version} 并重启？`, `Install Mirage v${version} and restart?`),
-        detail: L("已校验安装包。重启时本地网关将短暂离线，接管设置保持不变。请先保存工作。",
-                  "Installer verified. The gateway will briefly go offline. Your routing settings will stay in place. Save your work first."),
-        buttons: [L("安装并重启","Install and restart"), L("稍后","Later")],
-        defaultId: 1, cancelId: 1,
-      });
-      if (response !== 0) return "ready";
-      if (mirage?.activeRequests) return "busy";
-      const bundle = await installTarget();
-      if (!bundle) throw Error("Cannot replace bundle");
-      const stage = await stageUpdate(download,app.getVersion(),bundle);
-      if (mirage?.activeRequests) {
-        rmSync(stage,{recursive:true,force:true});
-        return "busy";
-      }
-      await launchSwap(bundle,stage);
-      isQuitting = quitConfirmed = true;
-      await mirage?.stop().catch(() => {});
-      app.quit();
-      return "installing";
-    } catch {
-      pending = undefined;
-      shell.showItemInFolder(download.file);
-      return "installFailed";
-    } finally { installing = false; }
+    return null;
   });
-  ipcMain.handle("mirage:language", (event,lang:unknown) => {
-    if (event.sender!==deckWindow?.webContents || (lang!=="zh" && lang!=="en") || language===lang) return;
-    language=lang;
-    mkdirSync(DATA_DIR,{recursive:true,mode:0o700});
-    writeFileSync(LANGUAGE_PATH, lang, {mode:0o600});
+  ipcMain.handle("mirage:language", (event, lang: unknown) => {
+    if (event.sender !== deckWindow?.webContents || (lang !== "zh" && lang !== "en") || language === lang)
+      return;
+    language = lang;
+    mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+    writeFileSync(LANGUAGE_PATH, lang, { mode: 0o600 });
   });
   ipcMain.handle("mirage:show-tray", () => toggleTrayPopover());
   ipcMain.handle("mirage:manage", () => openDeckAt("manage"));
   ipcMain.handle("mirage:routes-changed", (event, restart?: boolean) => {
-    if (restart === true && event.sender === trayWindow?.webContents && deckWindow && !deckWindow.isDestroyed()) {
+    if (
+      restart === true &&
+      event.sender === trayWindow?.webContents &&
+      deckWindow &&
+      !deckWindow.isDestroyed()
+    ) {
       deckWindow.webContents.send("mirage:navigate", "routes-updated");
     }
-    const other=event.sender===deckWindow?.webContents ? trayWindow : deckWindow;
+    const other = event.sender === deckWindow?.webContents ? trayWindow : deckWindow;
     if (other && !other.isDestroyed()) other.webContents.send("mirage:refresh-state");
   });
-  ipcMain.handle("mirage:get-connection", event => {
+  ipcMain.handle("mirage:get-connection", (event) => {
     const isTray = trayWindow && !trayWindow.isDestroyed() && event.sender === trayWindow.webContents;
     return {
       baseUrl: `http://127.0.0.1:${mirage?.port ?? PORT}`,
@@ -693,12 +756,14 @@ function setupIpc(): void {
     trayWindow?.hide();
     createDeckWindow();
   });
-  ipcMain.handle("mirage:hide-window", event => {
+  ipcMain.handle("mirage:hide-window", (event) => {
     BrowserWindow.fromWebContents(event.sender)?.hide();
   });
   ipcMain.handle("mirage:quit-app", () => requestQuit());
   ipcMain.handle("mirage:get-prefs", () => readDesktopPrefs());
-  ipcMain.handle("mirage:set-prefs", (_event, patch: Partial<DesktopPrefs>) => updateDesktopPrefs(patch ?? {}));
+  ipcMain.handle("mirage:set-prefs", (_event, patch: Partial<DesktopPrefs>) =>
+    updateDesktopPrefs(patch ?? {}),
+  );
 }
 
 process.on("uncaughtException", err => {
@@ -717,7 +782,11 @@ if (!hasSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
-    if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(join(brandingDir, "MirageDock.png"));
+    // A replacement at the same path can leave the previous artwork on the running tile.
+    if (process.platform === "darwin") {
+      const icon = join(brandingDir, "MirageDock.png");
+      if (existsSync(icon)) app.dock?.setIcon(icon);
+    }
     const resolvedConfigPath =
       process.env.MIRAGE_CONFIG_PATH ??
       (app.isPackaged ? join(homedir(), ".gemini", "config", "config.json") : undefined);
@@ -726,6 +795,7 @@ if (!hasSingleInstanceLock) {
       process.env.MIRAGE_ALLOW_REAL_CONFIG = "1";
     }
     mirage = createMirageServer({
+      onWorkChange: active=>updates?.work(active),
       port: PORT,
       watch: true,
       adminToken: process.env.MIRAGE_ADMIN_TOKEN,
@@ -750,8 +820,26 @@ if (!hasSingleInstanceLock) {
       }
     }
 
+    updatePrefs=prefs;
+    updates=new UpdateController({
+      current:app.getVersion(),root:join(DATA_DIR,'updates'),prefs:()=>updatePrefs,
+      online:()=>net.isOnline(),now:()=>performance.now(),publish:publishUpdate,
+      install:applyVerifiedUpdate,canReplace:async()=>!!await installTarget(),report:recordUpdateIssue,
+    });
+    updates.work(mirage.activeRequests);
     setupIpc();
     setupTray();
+    const restored=updates.restore().catch(()=>{});
+    if(app.isPackaged){
+      const idleTimer=setInterval(()=>{
+        if(!isQuitting&&!quitPromptOpen)void updates.tick().catch(()=>{});
+      },2000);
+      idleTimer.unref();
+      app.once('will-quit',()=>{clearInterval(idleTimer);updates.close()});
+    }
+    if(process.argv.includes('--mirage-install-failed')){
+      void dialog.showMessageBox({type:'warning',message:L('安装未完成，请在「关于与更新」中重试。','Installation failed. Retry under About & updates.')});
+    }
 
     let bgChecking = false;
     let lastBgCheckAt = 0;
@@ -765,28 +853,9 @@ if (!hasSingleInstanceLock) {
       bgChecking = true;
       lastBgCheckAt = now;
       try {
-        const { latest, available } = await inspectRelease(
-          app.getVersion(),
-          process.platform,
-          process.arch,
-          !process.env.APPIMAGE,
-          recordUpdateIssue,
-        );
-        const state = { latest, available, ready: available && cachedUpdate?.ready && cachedUpdate.latest === latest };
+        await restored;
+        await updates.check();
         recordUpdateSuccess();
-        cachedUpdate = state;
-        if (deckWindow && !deckWindow.isDestroyed()) {
-          deckWindow.webContents.send("mirage:update-available", state);
-        }
-        if (available && latest !== p.skippedUpdateVersion && latest !== notifiedUpdateVersion) {
-          notifiedUpdateVersion = latest;
-          sendSystemNotification(
-            `app-update-${latest}`,
-            L(`发现 Mirage 新版本 v${latest}`, `Mirage v${latest} available`),
-            L("点击前往设置即可校验并一键安装更新。", "Click to open Settings and install the update."),
-            () => openDeckAt("updates"),
-          );
-        }
       } catch (error) {
         if (!retry) scheduleUpdateRetry(error, () => runBackgroundUpdateCheck(true, true));
       } finally {

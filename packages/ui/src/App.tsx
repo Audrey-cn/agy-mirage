@@ -1,3 +1,5 @@
+import { UpdateDialogs } from './components/UpdateDialogs';
+import type {UpdateState} from './api/client';
 import { useSoftwareUpdate } from './useSoftwareUpdate';
 import { NoticeBar } from './components/NoticeBar';
 import { addRestartReason, continuationReason, requestNotice, type RestartReason } from './feedback';
@@ -78,11 +80,7 @@ export default function App() {
   const toastPage = useRef<Page>(page);
   const [offline, setOffline] = useState(false);
   const [failure, setFailure] = useState('');
-  const [availableUpdate, setAvailableUpdate] = useState<{
-    latest: string;
-    available: boolean;
-    ready?: boolean;
-  } | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateState | null>(null);
   const software = useSoftwareUpdate(availableUpdate);
   const [seenUpdate, setSeenUpdate] = useState('');
   const [skippedUpdate, setSkippedUpdate] = useState<string>('');
@@ -705,7 +703,7 @@ export default function App() {
     availableUpdate?.available &&
     availableUpdate.latest &&
     availableUpdate.latest !== skippedUpdate &&
-    software.phase !== 'saved',
+    !availableUpdate.skipped && (availableUpdate.queued || (availableUpdate.remind !== false && !availableUpdate.transfer)),
   );
   async function skipUpdate() {
     if (!availableUpdate?.latest || !window.mirageDesktop?.setPrefs) return;
@@ -928,12 +926,12 @@ export default function App() {
                 )}
               {hasPendingUpdate &&
                 availableUpdate &&
-                availableUpdate.latest !== seenUpdate &&
+                (availableUpdate.queued || (!availableUpdate.ready && availableUpdate.latest !== seenUpdate)) &&
                 page !== 'settings' &&
                 !software.busyUpdate && (
-                  <div key="app-update" className="notice-content" role="status">
+                  <div key="app-update" data-kind="update" className="notice-content" role="status">
                     <span>
-                      {lang === 'zh'
+                      {availableUpdate.queued ? L('已预约在请求结束后更新', 'Update queued until idle') : lang === 'zh'
                         ? `发现 Mirage 新版本 v${availableUpdate.latest}`
                         : `Mirage v${availableUpdate.latest} is available`}
                     </span>
@@ -947,23 +945,23 @@ export default function App() {
                         setPage('settings');
                       }}
                     >
-                      {lang === 'zh' ? '前往更新' : 'Update'}
+                      {availableUpdate.queued ? L('管理', 'Manage') : L('前往更新', 'Update')}
                     </button>
                     <button
                       type="button"
                       className="secondary-button"
                       style={{ padding: '4px 10px', fontSize: 12 }}
-                      onClick={() => void skipUpdate()}
+                      onClick={() => availableUpdate.queued ? void software.cancelUpdate() : void skipUpdate()}
                     >
-                      {lang === 'zh' ? '忽略此版本' : 'Skip'}
+                      {availableUpdate.queued ? L('取消等待','Cancel') : L('忽略此版本','Skip')}
                     </button>
-                    <button
+                    {!availableUpdate.queued && <button
                       className="icon-button"
-                      aria-label={L('稍后提醒', 'Dismiss for this session')}
+                      aria-label={L('本次关闭', 'Dismiss for this session')}
                       onClick={() => setSeenUpdate(availableUpdate.latest)}
                     >
                       <X size={14} />
-                    </button>
+                    </button>}
                   </div>
                 )}
             </NoticeBar>
@@ -1235,6 +1233,8 @@ export default function App() {
           />
         )}
       </Workspace>
+      <UpdateDialogs software={software} blocked={!!(showGuide || restartPrompt || decision || diagOpen || editor !== null || addingProvider)}
+        details={()=>{ requestSettings('about');setPage('settings'); }} skip={()=>void skipUpdate()} />
       {restartPrompt && (
         <Prompt
           title={L('重启 Antigravity？', 'Restart Antigravity?')}

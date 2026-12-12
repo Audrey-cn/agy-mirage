@@ -1,5 +1,5 @@
 import {Fragment, useEffect, useState} from 'react';
-import {ChevronDown, ChevronRight, ClipboardPaste, Download, Pencil, Plus, Search, Sparkles, Trash2, X, Zap} from 'lucide-react';
+import {CircleAlert, ChevronDown, ChevronRight, ClipboardPaste, Download, Pencil, Plus, Search, Sparkles, Trash2, X, Zap} from 'lucide-react';
 import type {DiscoveredModel, FetchModelsResult, LocalAppsPreview, NetworkAdvice, NetworkMode, OpenCircuit, ParsedPasteCandidate, Protocol, Routes, Sanitizer, StickyKeyAlert, Upstream} from '../api/client';
 import {PROVIDER_PRESETS} from '../presets';
 import {fill, protocolLabel, useI18n} from '../i18n.js';
@@ -193,7 +193,7 @@ export default function UpstreamsVault({startAdding,onAddingStarted,upstreams,sa
      {all.length>0&&<button type="button" className="text-button" style={{marginLeft:'auto'}} onClick={()=>setTab('models')}>{L(`查看模型列表（已选 ${Object.keys(picked).length}/${all.length}）→`,`View models (${Object.keys(picked).length}/${all.length}) →`)}</button>}
      {error&&<span className="error">{error}</span>}
     </div>
-    {unsupported&&<div className="warning">{t.upstreams.unsupportedListing}</div>}
+    {unsupported&&<div className="provider-notice" role="status"><CircleAlert size={15}/>{t.upstreams.unsupportedListing}</div>}
     {advice?.recommended&&advice.recommended!==(draft.networkMode||'auto')&&<div className="drift-alert" style={{margin:'4px 0 0'}}><span>{advice.reason==='direct_faster'?L(`检测到直连更快（直连 ${advice.directMs}ms vs 代理 ${advice.proxyMs}ms），建议切换为直连模式`,`Direct is faster (${advice.directMs}ms vs proxy ${advice.proxyMs}ms). Switch to Direct?`):advice.reason==='proxy_unreachable'?L(`检测到系统代理不可达但直连通畅（${advice.directMs}ms），建议切换直连`,`System proxy failed while Direct succeeded (${advice.directMs}ms). Switch to Direct?`):advice.reason==='direct_unreachable'?L(`检测到直连不可达，本机系统代理可用（${advice.proxyMs}ms），建议走系统代理`,`Direct unreachable; local system proxy works (${advice.proxyMs}ms). Use System Proxy?`):L(`检测到本机系统代理更快（${advice.proxyMs}ms vs 直连 ${advice.directMs}ms）`,`System proxy is faster (${advice.proxyMs}ms vs direct ${advice.directMs}ms).`)}</span><button type="button" className="secondary-button" style={{padding:'5px 10px'}} onClick={()=>{const rec=advice.recommended!;setDraft({...draft,networkMode:rec});setAdvice(null);void run(rec)}}>{advice.recommended==='direct'?L('一键切换直连','Use Direct'):L('一键走系统代理','Use System Proxy')}</button></div>}
    </>:tab==='models'?<>
     <div className="picker-toolbar" style={{flexWrap:'wrap'}}>
@@ -202,7 +202,7 @@ export default function UpstreamsVault({startAdding,onAddingStarted,upstreams,sa
      <span className="count tabular-nums" style={{marginLeft:'auto'}}>{fill(t.upstreams.selectedModels,{n:Object.keys(picked).length})}</span>
      {error&&<span className="error" style={{flexBasis:'100%'}}>{error}</span>}
     </div>
-    {unsupported&&<div className="warning">{t.upstreams.unsupportedListing}</div>}
+    {unsupported&&<div className="provider-notice" role="status"><CircleAlert size={15}/>{t.upstreams.unsupportedListing}</div>}
     {advice?.recommended&&advice.recommended!==(draft.networkMode||'auto')&&<div className="drift-alert" style={{margin:'0'}}><span>{advice.reason==='direct_faster'?L(`检测到直连更快（直连 ${advice.directMs}ms vs 代理 ${advice.proxyMs}ms），建议切换为直连模式`,`Direct is faster (${advice.directMs}ms vs proxy ${advice.proxyMs}ms). Switch to Direct?`):advice.reason==='proxy_unreachable'?L(`检测到系统代理不可达但直连通畅（${advice.directMs}ms），建议切换直连`,`System proxy failed while Direct succeeded (${advice.directMs}ms). Switch to Direct?`):advice.reason==='direct_unreachable'?L(`检测到直连不可达，本机系统代理可用（${advice.proxyMs}ms），建议走系统代理`,`Direct unreachable; local system proxy works (${advice.proxyMs}ms). Use System Proxy?`):L(`检测到本机系统代理更快（${advice.proxyMs}ms vs 直连 ${advice.directMs}ms）`,`System proxy is faster (${advice.proxyMs}ms vs direct ${advice.directMs}ms).`)}</span><button type="button" className="secondary-button" style={{padding:'5px 10px'}} onClick={()=>{const rec=advice.recommended!;setDraft({...draft,networkMode:rec});setAdvice(null);void run(rec)}}>{advice.recommended==='direct'?L('一键切换直连','Use Direct'):L('一键走系统代理','Use System Proxy')}</button></div>}
     {all.length>0?<>
      <div className="picker-toolbar"><Search size={14}/><input placeholder={t.upstreams.modelSearch} value={query} onChange={e=>setQuery(e.target.value)}/>{noise>0&&<button type="button" className="text-button" onClick={()=>setShowAll(!showAll)}>{fill(t.upstreams.noiseHidden,{n:noise})} · {showAll?t.upstreams.hideNoise:t.upstreams.showAll}</button>}</div>

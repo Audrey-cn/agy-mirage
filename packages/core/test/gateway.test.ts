@@ -1695,9 +1695,14 @@ it("lets updates proceed with an open inspector but waits for model requests", a
   const request = generate({contents:[{role:"user",parts:[{text:"hi"}]}]});
   await received;
   expect(gateway.activeRequests).toBe(1);
+  expect(gateway.beginRestart?.()).toBe(false);
   release();
   await (await request).text();
   expect(gateway.activeRequests).toBe(0);
+  expect(gateway.beginRestart()).toBe(true);
+  expect((await generate({contents:[]})).status).toBe(503);
+  gateway.cancelRestart();
+  expect((await generate({contents:[{role:"user",parts:[{text:"hi"}]}]})).status).toBe(200);
   await stream.body?.cancel();
 });
 

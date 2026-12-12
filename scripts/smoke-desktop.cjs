@@ -14,13 +14,23 @@ async function launch() {
   try {
     const config = join(root, 'config.json');
     writeFileSync(config, '{}');
-    const child = require('node:child_process').spawnSync(require('electron'), [
-      __filename, '--user-data-dir=' + join(root, 'profile'), '--disable-gpu',
-    ], {
-      stdio: 'inherit', timeout: 60000, killSignal: 'SIGKILL',
-      env: { ...process.env, MIRAGE_CONFIG_PATH: config, MIRAGE_PORT: String(port),
-        MIRAGE_DATA_DIR: join(root, 'data'), MIRAGE_UI_DEV_URL: '', MIRAGE_RESTART_DRY_RUN: '1' },
-    });
+    const child = require('node:child_process').spawnSync(
+      require('electron'),
+      [__filename, '--user-data-dir=' + join(root, 'profile'), '--disable-gpu'],
+      {
+        stdio: 'inherit',
+        timeout: 60000,
+        killSignal: 'SIGKILL',
+        env: {
+          ...process.env,
+          MIRAGE_CONFIG_PATH: config,
+          MIRAGE_PORT: String(port),
+          MIRAGE_DATA_DIR: join(root, 'data'),
+          MIRAGE_UI_DEV_URL: '',
+          MIRAGE_RESTART_DRY_RUN: '1',
+        },
+      },
+    );
     if (child.error) throw child.error;
     assert.equal(child.status, 0);
     assert.equal(readFileSync(config, 'utf8'), '{}');
@@ -34,16 +44,42 @@ async function launch() {
 async function smoke() {
   const { app } = require('electron');
   assert.ok(process.env.MIRAGE_CONFIG_PATH && process.env.MIRAGE_DATA_DIR && process.env.MIRAGE_PORT);
+  // This script runs as Electron's entry point, so supply the desktop package version.
+  const current = require('../apps/desktop/package.json').version;
+  app.getVersion = () => current;
+  // Exercise the packaged code path on macOS with the same resources as electron-builder.
+  let dockImage;
+  if (process.platform === 'darwin') {
+    const { cpSync, mkdirSync } = require('node:fs');
+    const resources = join(process.env.MIRAGE_DATA_DIR, '..', 'Resources');
+    cpSync(join(__dirname, '../apps/desktop/branding'), join(resources, 'branding'), { recursive: true });
+    cpSync(join(__dirname, '../packages/ui/dist'), join(resources, 'ui'), { recursive: true });
+    mkdirSync(process.env.MIRAGE_DATA_DIR, { recursive: true });
+    writeFileSync(join(process.env.MIRAGE_DATA_DIR, 'desktop-prefs.json'), '{"autoCheckUpdates":false}');
+    Object.defineProperty(process, 'resourcesPath', { value: resources });
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
+    const setIcon = app.dock.setIcon.bind(app.dock);
+    app.dock.setIcon = (image) => {
+      dockImage = image;
+      setIcon(image);
+    };
+  }
   const firstWindow = once(app, 'browser-window-created');
   await import('../apps/desktop/dist/main.js');
   const [, window] = await firstWindow;
+  if (process.platform === 'darwin') {
+    Object.defineProperty(app, 'isPackaged', { value: false });
+    const expected = join(process.resourcesPath, 'branding', 'MirageDock.png');
+    assert.equal(dockImage, expected, 'packaged app should refresh its running Dock tile');
+    assert.equal(require('electron').nativeImage.createFromPath(expected).isEmpty(), false);
+  }
   const wc = window.webContents;
   if (wc.isLoading() || !wc.getURL()) await once(wc, 'did-finish-load');
-  const evaluate = code => wc.executeJavaScript(code);
-  const wait = async selector => {
+  const evaluate = (code) => wc.executeJavaScript(code);
+  const wait = async (selector) => {
     for (let i = 0; i < 100; i++) {
       if (await evaluate('!!document.querySelector(' + JSON.stringify(selector) + ')')) return;
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
     throw Error('Missing desktop control: ' + selector);
   };
@@ -53,15 +89,61 @@ async function smoke() {
   }
   await click('.guide-links button:last-child');
   await wait('.diag-trigger');
+  const opened = join(process.env.MIRAGE_DATA_DIR, 'desktop-version.txt');
+  assert.equal(readFileSync(opened, 'utf8'), current);
+  assert.equal(await evaluate("!!document.querySelector('.release-welcome')"), false);
   await click('[data-page=settings]');
   await wait('.settings-links');
   assert.equal(await evaluate("document.querySelectorAll('.settings-links button').length"), 2);
   await click('[data-page=routing]');
   await wait('.route-toolbar');
+  // Simulate an external change without editing a real gateway configuration.
+  await evaluate(`{
+    const original = window.fetch;
+    void (window.fetch = async (...args) => {
+      const response = await original(...args);
+      if (!String(args[0]).endsWith('/admin/takeover/status')) return response;
+      window.fetch = original;
+      return Response.json({...await response.json(), status:'external_drift',
+        gatewayEnabled:true, currentGatewayUrl:'http://127.0.0.1:18765'});
+    });
+  }`);
+  wc.send('mirage:refresh-state');
+  await wait('.gateway-info[data-attention] .gateway-title svg');
+  assert.match(
+    await evaluate("document.querySelector('.gateway-title').textContent"),
+    /外部配置已变更|Configuration changed/,
+  );
+  const theme = await evaluate('document.documentElement.dataset.theme');
+  for (const mode of ['dark', 'light']) {
+    const style = await evaluate(`(() => {
+      document.documentElement.dataset.theme = '${mode}';
+      const title = document.querySelector('.gateway-title');
+      const css = getComputedStyle(title);
+      const probe = document.createElement('span');
+      title.append(probe);
+      const color = name => {
+        probe.style.color = 'var(--' + name + ')';
+        return getComputedStyle(probe).color;
+      };
+      const result = {background:css.backgroundColor, padding:css.padding,
+        title:css.color, text:color('text'), icon:getComputedStyle(title.querySelector('svg')).color,
+        warning:color('warn')};
+      probe.remove();
+      return result;
+    })()`);
+    assert.equal(style.background, 'rgba(0, 0, 0, 0)', mode + ' gateway warning must not paint a banner');
+    assert.equal(style.padding, '0px');
+    assert.equal(style.title, style.text);
+    assert.equal(style.icon, style.warning);
+  }
+  await evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+  wc.send('mirage:refresh-state');
+  await wait('.gateway-info:not([data-attention])');
   // Simulate a release event over real IPC, without downloading or installing anything.
   wc.send('mirage:update-available', { latest: '9.9.9', available: true });
   await wait('[data-page=settings] span');
-  await wait('.notice-content .primary-button');
+  await wait('.notice-bar[data-kind=update] .primary-button');
   assert.match(await evaluate("document.querySelector('.notice-content').innerText"), /9\.9\.9/);
   await click('.notice-content .primary-button');
   await wait('.download-update');
@@ -70,13 +152,65 @@ async function smoke() {
   wc.send('mirage:navigate', 'updates');
   await wait('.check-update');
   await wait('.download-update');
+  await wait('.release-history');
+  await wait('[data-pref=autoDownload]');
+  if (process.platform === 'darwin') {
+    await wait('[data-pref=autoDownload]:disabled');
+    await click('[data-pref=autoCheckUpdates]');
+  }
+  await click('[data-pref=autoDownload]:enabled');
+  await wait('[data-pref=autoDownload]:not(:checked)');
+  assert.equal(await evaluate('window.mirageDesktop.getPrefs().then(p=>p.autoDownload)'), false);
+  await click('[data-page=routing]');
+  wc.send('mirage:update-available', {
+    latest: '9.9.9',
+    available: true,
+    ready: true,
+    remind: true,
+    active: true,
+    notes: { zh: ['测试亮点'], en: ['Test highlight'] },
+    size: 1048576,
+  });
+  await wait('.update-ready-dialog');
+  assert.match(
+    await evaluate("document.querySelector('.update-ready-dialog').innerText"),
+    /测试亮点|Test highlight/,
+  );
+  await click('.update-later');
+  await wait('[data-page=settings] span');
+  assert.equal(await evaluate("!!document.querySelector('.update-ready-dialog')"), false);
+  // Simulate an existing user opening the upgraded main window, then reopening it.
+  writeFileSync(opened, '0.3.12');
+  const reload = async () => {
+    const loaded = once(wc, 'did-finish-load');
+    wc.reload();
+    await loaded;
+    await wait('.diag-trigger');
+  };
+  await reload();
+  await wait('.release-welcome');
+  assert.equal(
+    await evaluate("document.querySelectorAll('.release-welcome li').length"),
+    require('../packages/ui/src/releases.json')[0].zh.length,
+  );
+  await click('.release-actions .primary-button');
+  assert.equal(readFileSync(opened, 'utf8'), current);
+  await reload();
+  assert.equal(await evaluate("!!document.querySelector('.release-welcome')"), false);
+  assert.equal(await evaluate('window.mirageDesktop.highlights(true,false)'), null);
   writeFileSync(join(process.env.MIRAGE_DATA_DIR, '..', 'passed'), process.platform);
   app.exit(0);
 }
 
 if (process.versions.electron) {
   setTimeout(() => require('electron').app.exit(1), 45000);
-  smoke().catch(error => { console.error(error); require('electron').app.exit(1); });
+  smoke().catch((error) => {
+    console.error(error);
+    require('electron').app.exit(1);
+  });
 } else {
-  launch().catch(error => { console.error(error); process.exitCode = 1; });
+  launch().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
 }

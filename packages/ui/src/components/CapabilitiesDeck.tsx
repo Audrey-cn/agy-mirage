@@ -465,7 +465,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
             {!eff?.image.ready && (
               <div className="cap-guide-box">
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-                  <ShieldAlert size={15} style={{ color: '#d97706', flex: 'none', marginTop: 2 }} />
+                  <ShieldAlert size={15} style={{ color: 'var(--warn)', flex: 'none', marginTop: 2 }} />
                   <div style={{ fontSize: 12, lineHeight: 1.6 }}>
                     <strong>{zh ? '如何开启图片生成？（任选其一，不配置也不会报错）' : 'How to enable Image Generation?'}</strong>
                     <div className="muted" style={{ marginTop: 3 }}>
@@ -587,7 +587,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
           <div className="cap-accordion-body">
             <div className="cap-compat-grid">
               <div className="cap-compat-item">
-                <Sparkles size={14} style={{ color: '#d97706', flex: 'none', marginTop: 1 }} />
+                <Sparkles size={14} style={{ color: 'var(--warn)', flex: 'none', marginTop: 1 }} />
                 <div>
                   <strong>{zh ? '高风险长思考模型（自动严格档）' : 'Unbounded-Thinking Models (Auto Strict)'}</strong>
                   <small className="muted">
@@ -598,7 +598,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                 </div>
               </div>
               <div className="cap-compat-item">
-                <CheckCircle2 size={14} style={{ color: '#10b981', flex: 'none', marginTop: 1 }} />
+                <CheckCircle2 size={14} style={{ color: 'var(--ok)', flex: 'none', marginTop: 1 }} />
                 <div>
                   <strong>{zh ? '通用模型（自动标准档）' : 'General Models (Auto Standard)'}</strong>
                   <small className="muted">
@@ -806,7 +806,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
           <div className="cap-accordion-body">
             <div className="cap-compat-grid">
               <div className="cap-compat-item">
-                <CheckCircle2 size={14} style={{ color: '#10b981', flex: 'none', marginTop: 1 }} />
+                <CheckCircle2 size={14} style={{ color: 'var(--ok)', flex: 'none', marginTop: 1 }} />
                 <div>
                   <strong>{zh ? '什么时候选「强制直连」？' : 'When to use Direct?'}</strong>
                   <small className="muted">
@@ -869,11 +869,11 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                           <option value="system-proxy">{zh ? '本机系统代理（免 TUN）' : 'System Proxy (No TUN)'}</option>
                         </select>
 
-                        <span className="tabular-nums" style={{ fontSize: 11.5, color: adv ? (adv.directOk ? '#059669' : '#dc2626') : (res?.ok ? '#059669' : 'var(--muted)') }}>
+                        <span className="tabular-nums" style={{ fontSize: 11.5, color: adv ? (adv.directOk ? 'var(--ok)' : 'var(--danger)') : (res?.ok ? 'var(--ok)' : 'var(--muted)') }}>
                           {adv ? (adv.directOk ? `${adv.directMs ?? '—'}ms` : (zh ? '不可达' : 'Fail')) : (res ? `${res.latencyMs}ms` : '—')}
                         </span>
 
-                        <span className="tabular-nums" style={{ fontSize: 11.5, color: adv ? (adv.proxyOk ? '#2563eb' : '#dc2626') : 'var(--muted)' }}>
+                        <span className="tabular-nums" style={{ fontSize: 11.5, color: adv ? (adv.proxyOk ? 'var(--accent)' : 'var(--danger)') : 'var(--muted)' }}>
                           {adv
                             ? (adv.proxyOk ? `${adv.proxyMs ?? '—'}ms` : (zh ? '不可达' : 'Fail'))
                             : isLocal
@@ -1154,14 +1154,14 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
           <div className="cap-accordion-body">
             <div className="cap-compat-grid">
               <div className="cap-compat-item">
-                <CheckCircle2 size={14} style={{ color: '#10b981', flex: 'none' }} />
+                <CheckCircle2 size={14} style={{ color: 'var(--ok)', flex: 'none' }} />
                 <div>
                   <strong>{zh ? 'Anthropic PDF 原生文档块' : 'Anthropic Native PDF Document'}</strong>
                   <small className="muted">{zh ? '自动将 PDF inlineData 转为原生 document 块，不再误当图片报 400' : 'Maps PDF inlineData to native Anthropic document blocks'}</small>
                 </div>
               </div>
               <div className="cap-compat-item">
-                <CheckCircle2 size={14} style={{ color: '#10b981', flex: 'none' }} />
+                <CheckCircle2 size={14} style={{ color: 'var(--ok)', flex: 'none' }} />
                 <div>
                   <strong>{zh ? 'OpenAI 非图片附件安全降级' : 'OpenAI Non-Image Safe Downgrade'}</strong>
                   <small className="muted">{zh ? '自动将 PDF/音视频转为安全文本说明，防止整轮对话 400 中断' : 'Safely downgrades unsupported PDF/audio/video attachments'}</small>
@@ -1201,7 +1201,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
 
             {probeMsg && (
               <div className="inline-notice" style={{ marginBottom: 8 }}>
-                <CheckCircle2 size={14} style={{ color: '#10b981', flex: 'none' }} />
+                <CheckCircle2 size={14} style={{ color: 'var(--ok)', flex: 'none' }} />
                 <span>{probeMsg}</span>
               </div>
             )}
@@ -1241,9 +1241,9 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
             <div className="modal-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 {searchModal.result?.ok ? (
-                  <CheckCircle2 size={18} style={{ color: '#10b981' }} />
+                  <CheckCircle2 size={18} style={{ color: 'var(--ok)' }} />
                 ) : (
-                  <XCircle size={18} style={{ color: '#ef4444' }} />
+                  <XCircle size={18} style={{ color: 'var(--danger)' }} />
                 )}
                 <h3>{zh ? 'Web Search 连通性测试报告' : 'Web Search Connectivity Report'}</h3>
               </div>
@@ -1265,7 +1265,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                   <>
                     <div className="cap-report-summary">
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                        <strong style={{ color: '#059669', fontSize: 13 }}>
+                        <strong style={{ color: 'var(--ok)', fontSize: 13 }}>
                           {zh ? `✓ 连通通过 · 命中 ${res.results.length} 条实时结果` : `✓ Connected · ${res.results.length} live results`}
                         </strong>
                         <span className={'mini-tag ' + (q.tone === 'green' ? 'green' : q.tone === 'amber' ? 'amber' : '')}>

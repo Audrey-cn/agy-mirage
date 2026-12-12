@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { Activity, Blocks, Cable, Plus, Server, Settings2, Stethoscope, Waypoints, X } from 'lucide-react';
+import { Activity, TriangleAlert, Blocks, Cable, Plus, Server, Settings2, Stethoscope, Waypoints, X } from 'lucide-react';
 import { MirageLogo } from './MirageLogo';
 import { gatewayHost, gatewayLabel } from '../gateway-state';
 import { useI18n, type Lang } from '../i18n';
@@ -165,18 +165,16 @@ export function RouteHeader({
 }) {
   const { lang } = useI18n(),
     zh = lang === 'zh',
-    bridged = state?.status === 'bridged';
+    bridged = state?.status === 'bridged',
+    attention = state?.configInvalid || state?.status === 'external_drift';
   const count = routes.slots.filter((s) => s.kind === 'orchestrator' || s.synergy?.enabled).length;
   return (
     <>
       <div className="gateway-panel">
         <Wave />
-        <div className="gateway-info">
-          <h2
-            className={
-              'gateway-title' + (state?.configInvalid || state?.status === 'external_drift' ? ' warning' : '')
-            }
-          >
+        <div className="gateway-info" data-attention={attention || undefined}>
+          <h2 className="gateway-title">
+            {attention && <TriangleAlert size={18} aria-hidden="true" />}
             {gatewayLabel(state, lang)}
           </h2>
           <small>

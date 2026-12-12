@@ -140,7 +140,11 @@ For local API access alone, skip the Antigravity bridge. Open Clients and copy t
 <details>
 <summary><strong>Desktop updates</strong></summary>
 
-Open Settings → About and choose Check for updates. Mirage checks stable GitHub releases on demand and verifies the size and SHA-256 of the download. Starting with 0.3.5, macOS installs in a writable /Applications or ~/Applications folder using default launch settings offer Install and restart or Later. Let active requests finish before the brief gateway restart. If the new app exits before startup completes, Mirage attempts to restore the previous version. Versions through 0.3.2, Windows, Linux and unsupported install locations still require manual installation.
+Starting with 0.3.13, Mirage checks stable GitHub releases by default. After three idle minutes the gateway downloads an update in the background at up to 2 MiB/s. New requests pause the transfer until the gateway is idle again. A prompt appears after size and SHA-256 verification. Installation and the brief gateway restart require your confirmation. You can queue installation until active requests finish, cancel the wait, or postpone the reminder for two hours in the current session.
+
+In Settings → About & updates, check or download immediately, skip a version, or disable automatic checks, idle downloads and reminders. The first main window after an upgrade shows release highlights. Release history is also available offline.
+
+One-click installation requires default launch settings and a writable macOS installation in `/Applications` or `~/Applications`, or a standard per-user Windows x64 installation. On macOS, Mirage attempts to restore the old app if the replacement exits during startup. On Linux, portable Windows and unsupported installations, Mirage reveals the downloaded file for manual installation.
 
 Mirage retries a release check up to twice after a connection interruption, timeout or temporary GitHub outage. Rate limits, certificate errors and missing files have separate messages. The local data folder retains one `last-update-issue.json` with the time, app version, error codes and recovery status of the most recent check that encountered an error.
 

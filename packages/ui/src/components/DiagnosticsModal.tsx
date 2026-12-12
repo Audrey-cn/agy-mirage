@@ -52,9 +52,9 @@ export default function DiagnosticsModal({onClose, onRun, onAction, records}: Di
   };
 
   const iconFor = (sev: 'error' | 'warn' | 'ok') => {
-    if (sev === 'error') return <XCircle size={15} style={{color: '#ef4444', flexShrink: 0}} />;
-    if (sev === 'warn') return <AlertTriangle size={15} style={{color: '#f59e0b', flexShrink: 0}} />;
-    return <CheckCircle2 size={15} style={{color: '#10b981', flexShrink: 0}} />;
+    if (sev === 'error') return <XCircle size={15} style={{color: 'var(--danger)', flexShrink: 0}} />;
+    if (sev === 'warn') return <AlertTriangle size={15} style={{color: 'var(--warn)', flexShrink: 0}} />;
+    return <CheckCircle2 size={15} style={{color: 'var(--ok)', flexShrink: 0}} />;
   };
 
   return (

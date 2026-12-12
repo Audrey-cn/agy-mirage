@@ -1,26 +1,16 @@
 import { contextBridge, ipcRenderer } from "electron";
 
-export interface DesktopPrefs {
-  autoLaunch: boolean;
-  autoTakeoverOnLaunch: boolean;
-  systemNotifications: boolean;
-  autoCheckUpdates: boolean;
-  skippedUpdateVersion?: string;
-}
-
-export interface UpdateState {
-  latest: string;
-  available: boolean;
-  ready?: boolean;
-}
-
+import type {DesktopPrefs,UpdateState} from './update-types.js';
 export interface MirageDesktopBridge {
   platform: NodeJS.Platform;
   version():Promise<string>;
   getUpdateState(): Promise<UpdateState | null>;
   checkUpdate():Promise<UpdateState|{error:string}>;
-  downloadUpdate(version:string):Promise<'ready'|'saved'|{error:string}>;
-  installUpdate(version:string):Promise<'ready'|'busy'|'installing'|'installFailed'>;
+  downloadUpdate(version:string):Promise<UpdateState|undefined>;
+  remindLater(version:string):Promise<void>;
+  installUpdate(version:string):Promise<UpdateState|undefined>;
+  cancelUpdate():Promise<void>;
+  highlights(legacy:boolean,ack:boolean):Promise<string|null>;
   getConnection(): Promise<{ baseUrl: string; adminToken: string; port: number; mode: "deck" | "tray" }>;
   showTray(): Promise<void>;
   manageBridge(): Promise<void>;
@@ -50,7 +40,10 @@ const api: MirageDesktopBridge = {
   getUpdateState: () => ipcRenderer.invoke("mirage:get-update-state"),
   checkUpdate: () => ipcRenderer.invoke("mirage:check-update"),
   downloadUpdate: version => ipcRenderer.invoke("mirage:download-update",version),
+  remindLater: version => ipcRenderer.invoke("mirage:update-later",version),
   installUpdate: version => ipcRenderer.invoke("mirage:install-update",version),
+  cancelUpdate:()=>ipcRenderer.invoke("mirage:cancel-update"),
+  highlights:(legacy,ack)=>ipcRenderer.invoke("mirage:highlights",legacy,ack),
   getConnection: () => ipcRenderer.invoke("mirage:get-connection"),
   showTray: () => ipcRenderer.invoke("mirage:show-tray"),
   manageBridge: () => ipcRenderer.invoke("mirage:manage"),

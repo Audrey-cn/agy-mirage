@@ -1,0 +1,27 @@
+[
+  {
+    "version": "0.3.13",
+    "zh": [
+      "网关空闲三分钟后，Mirage 会下载并校验新版。新请求到来时暂停，空闲后断点续传。",
+      "安装前由你确认。网关忙时可以预约在请求结束后安装，也可随时取消等待。",
+      "升级后首次打开主窗口即可查看新功能。「关于与更新」保留离线更新记录。",
+      "调整了配置变更提醒和状态标签，深浅主题下都更容易辨认。macOS 版启动时会刷新 Dock 图标。"
+    ],
+    "en": [
+      "Mirage downloads and verifies updates after three idle minutes. Downloads pause for gateway requests and resume when idle.",
+      "You decide when to install. If the gateway is busy, queue the update for when requests finish or cancel the wait.",
+      "See highlights on the first launch after an upgrade. Browse release history offline in About & updates.",
+      "Configuration warnings and status labels are easier to read in both light and dark themes. Mirage refreshes its Dock icon on macOS at launch."
+    ]
+  },
+  {
+    "version": "0.3.12",
+    "zh": ["协同编排可按主模型、备援和辅助位自动计算上下文窗口。","新增动态响应、限流冷却和工具回执统计。","客户端接入页面支持复制模型 ID 和推理档位。"],
+    "en": ["Orchestration can calculate context limits across primary, backup and auxiliary models.","Added adaptive response budgets, quota cooldowns and tool receipt metrics.","Copy model IDs and reasoning variants from Client access."]
+  },
+  {
+    "version": "0.3.11",
+    "zh": ["路由与编排共用编辑器，单路由和协同链路可分别测试。","设置重新分组，更新通知可直接打开更新详情。"],
+    "en": ["Routes and orchestrations share an editor with separate tests for single routes and chains.","Settings were reorganized and update notifications now open the update details."]
+  }
+]
