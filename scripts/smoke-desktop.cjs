@@ -4,6 +4,41 @@ const { join } = require('node:path');
 const { tmpdir } = require('node:os');
 const { once } = require('node:events');
 const assert = require('node:assert/strict');
+const { setTimeout: delay } = require('node:timers/promises');
+
+async function eventually(predicate, description) {
+  for (let i = 0; i < 100; i++) {
+    if (predicate()) return;
+    await delay(50);
+  }
+  assert.fail(description);
+}
+
+async function checkDock(deck) {
+  const { app, BrowserWindow } = require('electron');
+  const visible = () => deck.isVisible() && !deck.isMinimized() && app.dock.isVisible();
+  const hidden = () => !deck.isVisible() && !app.dock.isVisible();
+  await eventually(visible, 'main window should own the Dock icon');
+  deck.close();
+  await eventually(hidden, 'closing should hide the deck and Dock icon');
+  const health = await fetch('http://127.0.0.1:' + process.env.MIRAGE_PORT + '/health');
+  assert.equal((await health.json()).status, 'ok');
+  const created = once(app, 'browser-window-created');
+  await deck.webContents.executeJavaScript('window.mirageDesktop.showTray()');
+  const [, panel] = await created;
+  if (panel.webContents.isLoading()) await once(panel.webContents, 'did-finish-load');
+  assert.equal(BrowserWindow.getAllWindows().length, 2);
+  assert.ok(hidden(), 'opening the tray must not bring back the deck or Dock icon');
+  await panel.webContents.executeJavaScript('window.mirageDesktop.openDeck()');
+  await eventually(visible, 'tray should reopen the deck and Dock icon');
+  assert.ok(!panel.isVisible());
+  deck.close();
+  await eventually(hidden, 'rapid second close should eventually hide the Dock icon');
+  app.emit('activate');
+  await eventually(visible, 'relaunch should bring back the Dock icon');
+  await delay(1250);
+  assert.ok(visible(), 'delayed hide must not remove a reopened Dock icon');
+}
 
 async function launch() {
   const listener = require('node:net').createServer().listen(0, '127.0.0.1');
@@ -180,7 +215,7 @@ async function smoke() {
   await wait('[data-page=settings] span');
   assert.equal(await evaluate("!!document.querySelector('.update-ready-dialog')"), false);
   // Simulate an existing user opening the upgraded main window, then reopening it.
-  writeFileSync(opened, '0.3.12');
+  writeFileSync(opened, require('../packages/ui/src/releases.json')[1].version);
   const reload = async () => {
     const loaded = once(wc, 'did-finish-load');
     wc.reload();
@@ -198,6 +233,7 @@ async function smoke() {
   await reload();
   assert.equal(await evaluate("!!document.querySelector('.release-welcome')"), false);
   assert.equal(await evaluate('window.mirageDesktop.highlights(true,false)'), null);
+  if (process.platform === 'darwin') await checkDock(window);
   writeFileSync(join(process.env.MIRAGE_DATA_DIR, '..', 'passed'), process.platform);
   app.exit(0);
 }

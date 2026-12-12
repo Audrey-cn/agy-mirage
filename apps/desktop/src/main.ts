@@ -1,5 +1,6 @@
 import {launchSwap, markReady, stageUpdate, updateArg, writableBundle} from './mac-update.js';
 import { clearUpdateRetry, scheduleUpdateRetry } from './update-retry.js';
+import { createDockVisibility } from './dock-visibility.js';
 import { shouldShowHighlights, UpdateCheckError, type CheckTrace, type VerifiedDownload } from './updates.js';
 import { UpdateController } from './update-controller.js';
 import { installedWindowsApp, launchWindowsUpdate } from './windows-update.js';
@@ -41,6 +42,7 @@ let activeConfigPath: string | undefined;
 let deckWindow: BrowserWindow | null = null;
 let trayWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
+const deckDock = process.platform === "darwin" && app.dock ? createDockVisibility(app.dock) : undefined;
 let isQuitting = false;
 let quitConfirmed = false;
 let quitPromptOpen = false;
@@ -333,8 +335,15 @@ function loadUi(win: BrowserWindow, mode: "deck" | "tray"): void {
   void win.loadFile(uiIndex, { query: { mode } });
 }
 
+function hideDeckWindow(): void {
+  deckWindow?.hide();
+  deckDock?.hide();
+}
+
 function createDeckWindow(): BrowserWindow {
+  deckDock?.show();
   if (deckWindow && !deckWindow.isDestroyed()) {
+    if (deckWindow.isMinimized()) deckWindow.restore();
     deckWindow.show();
     deckWindow.focus();
     return deckWindow;
@@ -365,7 +374,7 @@ function createDeckWindow(): BrowserWindow {
   deckWindow.on("close", event => {
     if (!isQuitting) {
       event.preventDefault();
-      deckWindow?.hide();
+      hideDeckWindow();
     }
   });
   return deckWindow;
@@ -757,7 +766,9 @@ function setupIpc(): void {
     createDeckWindow();
   });
   ipcMain.handle("mirage:hide-window", (event) => {
-    BrowserWindow.fromWebContents(event.sender)?.hide();
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win && win === deckWindow) hideDeckWindow();
+    else win?.hide();
   });
   ipcMain.handle("mirage:quit-app", () => requestQuit());
   ipcMain.handle("mirage:get-prefs", () => readDesktopPrefs());
@@ -870,14 +881,18 @@ if (!hasSingleInstanceLock) {
 
     let launchedHidden = process.argv.includes("--hidden");
     try {
-      launchedHidden = launchedHidden || Boolean(app.getLoginItemSettings().wasOpenedAsHidden);
+      const login = app.getLoginItemSettings();
+      launchedHidden ||= login.wasOpenedAsHidden || (process.platform === "darwin" && login.wasOpenedAtLogin);
     } catch {
       // ignore
     }
     if (!launchedHidden) {
       createDeckWindow();
+    } else if (!deckWindow) {
+      deckDock?.hide();
     }
 
+    app.once("will-quit", () => deckDock?.dispose());
     app.on("activate", () => createDeckWindow());
     if (updateArg) await markReady();
     if (rolledBack) void dialog.showMessageBox({

@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.3.14",
+    "zh": [
+      "在 Mac 上关闭主窗口后，Mirage 会隐藏 Dock 图标，菜单栏和本地网关继续运行。最小化窗口仍保留 Dock 图标。",
+      "从菜单栏打开控制台或点击通知，Dock 图标会随主窗口一起恢复。登录时自动启动只显示菜单栏图标。",
+      "桌面和控制台换上了青蓝色折叠 V 图标，Mac 菜单栏同步使用单色版本。"
+    ],
+    "en": [
+      "On Mac, closing the main window hides Mirage from the Dock while the menu bar and gateway stay active. Minimizing keeps the Dock icon visible.",
+      "Reopen the console from the menu bar or a notification to bring back the Dock icon. At login, Mirage starts in the menu bar.",
+      "The desktop app and console now share a folded blue and cyan V, with a monochrome version for the Mac menu bar."
+    ]
+  },
+  {
     "version": "0.3.13",
     "zh": [
       "网关空闲三分钟后，Mirage 会下载并校验新版。新请求到来时暂停，空闲后断点续传。",
