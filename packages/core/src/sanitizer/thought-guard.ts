@@ -1,6 +1,6 @@
-import type { GenAIRequestBody, GenAIStreamFrame, ThinkingEffort } from "../types.js";
+import type { GenAIRequestBody, GenAIStreamFrame, ThinkingEffort, UpstreamProfile } from "../types.js";
 
-export type RunawayReason = "thought_limit" | "repetition_loop" | "max_tokens";
+export type RunawayReason = "thought_time" | "thought_limit" | "repetition_loop" | "max_tokens";
 
 export interface BuiltInGuardProfile {
   tier: "strict" | "standard";
@@ -42,7 +42,32 @@ export function resolveBuiltInGuardProfile(modelId: string, baseUrl = "", effort
   };
 }
 
+type GuardSettings = Pick<UpstreamProfile, "baseUrl" | "maxThoughtChars" | "streamIdleTimeoutMs" | "thoughtPolicy">;
+
+export function usesResponsiveGuard(settings: GuardSettings) {
+  return settings.thoughtPolicy === "responsive" && settings.maxThoughtChars === undefined;
+}
+
+/** Resolve per attempt, including fallback models on a shared endpoint. No prompt heuristics. */
+export function resolveTaskGuard(upstream: GuardSettings, model: string, effort?: ThinkingEffort,
+  hasTools = false, outputLimit?: number) {
+  const profile = resolveBuiltInGuardProfile(model, upstream.baseUrl, effort, hasTools, outputLimit);
+  const streamIdleTimeoutMs = upstream.streamIdleTimeoutMs ?? profile.streamIdleTimeoutMs;
+  if (!usesResponsiveGuard(upstream)) {
+    return { streamIdleTimeoutMs, maxThoughtChars: upstream.maxThoughtChars ?? profile.maxThoughtChars,
+      maxThoughtMs: undefined };
+  }
+  const high = effort === "high" || effort === "xhigh" || effort === "max";
+  const extended = high && hasTools && outputLimit !== undefined && outputLimit >= 16_384;
+  const short = !high && (hasTools || effort === "low" || (outputLimit !== undefined && outputLimit <= 4096));
+  const maxThoughtChars = Math.min(profile.maxThoughtChars, short ? 16_000 : extended ? 56_000 : 28_000);
+  const maxThoughtMs = maxThoughtChars <= 16_000 ? 60_000 : maxThoughtChars <= 28_000 ? 120_000 : 180_000;
+  return { streamIdleTimeoutMs, maxThoughtChars, maxThoughtMs };
+}
+
 export interface ThoughtGuardOptions {
+  /** Checked on incoming thought frames. Stream silence is handled by the idle timer. */
+  maxThoughtMs?: number;
   /** Max pure-thought chars allowed before any answer text or tool call appears. Default: 28000 (~14K-18K tokens). */
   maxThoughtChars?: number;
   /** Minimum chunk size for repetition loop detection. Default: 120 chars. */
@@ -56,6 +81,8 @@ export interface ThoughtGuardOptions {
  * with zero answer text / tool calls emitted).
  */
 export class ThinkingRunawayGuard {
+  private readonly maxThoughtMs?: number;
+  private thoughtStartedAt?: number;
   private readonly maxThoughtChars: number;
   private readonly repetitionWindow: number;
   private readonly repetitionThreshold: number;
@@ -65,6 +92,7 @@ export class ThinkingRunawayGuard {
   private triggered: RunawayReason | undefined;
 
   constructor(options: ThoughtGuardOptions = {}) {
+    this.maxThoughtMs = options.maxThoughtMs;
     this.maxThoughtChars = options.maxThoughtChars ?? 28_000;
     this.repetitionWindow = options.repetitionWindow ?? 120;
     this.repetitionThreshold = options.repetitionThreshold ?? 3;
@@ -86,7 +114,7 @@ export class ThinkingRunawayGuard {
     return this.triggered;
   }
 
-  observeFrame(frame: GenAIStreamFrame): RunawayReason | undefined {
+  observeFrame(frame: GenAIStreamFrame, now = performance.now()): RunawayReason | undefined {
     if (this.hasAnswerOrTool || this.triggered) return this.triggered;
     if (frame.usageMetadata) this.usage = frame.usageMetadata;
     if ((frame.candidates?.length ?? 0) > 1 || frame.candidates?.some(c =>
@@ -101,6 +129,7 @@ export class ThinkingRunawayGuard {
           return undefined;
         }
         if (part.thought && typeof part.text === "string") {
+          if (part.text.length) this.thoughtStartedAt ??= now;
           this.thoughtBuffer += part.text;
         }
       }
@@ -111,6 +140,10 @@ export class ThinkingRunawayGuard {
     }
     if (this.thoughtBuffer.length >= this.maxThoughtChars) {
       this.triggered = "thought_limit";
+      return this.triggered;
+    }
+    if (this.maxThoughtMs && this.thoughtStartedAt !== undefined && now - this.thoughtStartedAt >= this.maxThoughtMs) {
+      this.triggered = "thought_time";
       return this.triggered;
     }
     if (this.detectRepetitionLoop()) {

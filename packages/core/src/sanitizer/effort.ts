@@ -52,16 +52,39 @@ export function enforceContextWindowInvariant(
   return { maxTokens: required, maxOutputTokens, adjusted: true };
 }
 
+export function clientModelIds(slot: Pick<ModelSlot, "slotId" | "effortVariants">): string[] {
+  return slot.effortVariants?.length
+    ? slot.effortVariants.map(variant => `${slot.slotId}@effort-${variant.effort}`)
+    : [slot.slotId];
+}
+
+// Legacy IDs ending in an effort suffix can shadow an expanded ID. Keep the
+// original slots editable, but publish only unambiguous client IDs.
+export function discoverableSlots<T extends Pick<ModelSlot, "slotId" | "effortVariants">>(slots: T[]) {
+  const conflicts = slots.filter(slot => parseModelEffort(slot.slotId).effort);
+  const reserved = new Set(conflicts.map(slot => slot.slotId));
+  const groups = slots.filter(slot => !reserved.has(slot.slotId))
+    .map(slot => ({ slot, ids: clientModelIds(slot).filter(id => !reserved.has(id)) }))
+    .filter(group => group.ids.length);
+  return { conflicts, groups };
+}
+
+export function discoverableModels(slots: ModelSlot[]) {
+  return discoverableSlots(slots).groups.flatMap(({ slot, ids }) =>
+    expandSlotToAntigravityModels(slot).filter(entry => ids.includes(entry.modelId as string)));
+}
+
 export function expandSlotToAntigravityModels(slot: ModelSlot): Array<Record<string, unknown>> {
   const variants = slot.effortVariants ?? [];
+  const ids = clientModelIds(slot);
   // When effortVariants are configured, emit ONLY the @effort-* entries so Antigravity Desktop
   // groups them cleanly into ONE model item with a collapsible thinking-level picker (no 2x duplicate).
   if (variants.length > 0) {
-    return variants.map((variant) => {
+    return variants.map((variant, index) => {
       const level = variant.thinkingLevel ?? (variant.effort === "max" ? "xhigh" : variant.effort);
       return buildEntry(
         slot,
-        `${slot.slotId}@effort-${variant.effort}`,
+        ids[index]!,
         `${slot.displayName} (${variant.label ?? capitalize(variant.effort)})`,
         true,
         level,

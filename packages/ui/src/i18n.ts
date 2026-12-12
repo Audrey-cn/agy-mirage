@@ -113,7 +113,7 @@ const zh={
    role_normalized:'角色序列规范化',tool_id_mapped:'工具调用 ID 映射',max_tokens_clamped:'输出长度截断',
    stream_options_downgraded:'流式参数降级',think_tag_extracted:'内联思考标签提取',tool_json_salvaged:'工具参数修复',
    image_downgraded:'图像降级为文本',google_bearer_stripped:'Google 凭据剥离',synergy_routed:'双模型协同路由',failover_triggered:'触发故障转移',
-   transient_retry:'瞬时故障静默重试',circuit_breaker_skipped:'熔断跳过异常节点',
+   rate_limited:'上游限流',rate_limit_skipped:'跳过冷却中的密钥',transient_retry:'瞬时故障静默重试',circuit_breaker_skipped:'熔断跳过异常节点',
    prompt_cache_injected:'注入 Prompt 缓存断点',prompt_cache_downgraded:'缓存断点 400 自动降级',
    vision_relayed:'视觉接力图转文回灌主脑',key_rotated:'多 Key 池自动轮转',
    history_images_pruned:'历史旧图自动瘦身',context_overflow_failover:'爆窗自动切换大窗口备援'
@@ -274,7 +274,7 @@ const en:Dict={
    role_normalized:'Role sequence normalized',tool_id_mapped:'Tool call ID mapped',max_tokens_clamped:'Output tokens clamped',
    stream_options_downgraded:'Stream options downgraded',think_tag_extracted:'Inline think tags extracted',tool_json_salvaged:'Tool JSON salvaged',
    image_downgraded:'Images downgraded to text',google_bearer_stripped:'Google credential stripped',synergy_routed:'Synergy routed',failover_triggered:'Failover triggered',
-   transient_retry:'Transient error retried',circuit_breaker_skipped:'Circuit breaker skipped',
+   rate_limited:'Upstream rate limit',rate_limit_skipped:'Skipped cooling key',transient_retry:'Transient error retried',circuit_breaker_skipped:'Circuit breaker skipped',
    prompt_cache_injected:'Prompt cache breakpoints injected',prompt_cache_downgraded:'Prompt cache downgraded on 400',
    vision_relayed:'Vision sidecar relayed images to primary',key_rotated:'Rotated API key in pool',
    history_images_pruned:'Pruned earlier history images',context_overflow_failover:'Escalated on context overflow'

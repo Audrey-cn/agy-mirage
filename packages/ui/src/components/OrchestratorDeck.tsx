@@ -12,7 +12,9 @@ import type {
 } from '../api/client';
 import { useI18n } from '../i18n';
 import { resolveAutoThinkingTiers } from '../model-defaults';
-import { auxiliaryRoles, saveGroupDraft } from '../orchestration';
+import { contextMembers, UNKNOWN_CONTEXT, LEGACY_CONTEXT, LEGACY_OUTPUT } from '../../../core/src/router/group-context';
+import { parseModelEffort } from '../../../core/src/sanitizer/effort';
+import { auxiliaryRoles, groupContext, saveGroupDraft, usesAutoContext } from '../orchestration';
 import ModelSelect, { inferDefaultModelForUpstream } from './ModelSelect';
 import { Prompt } from './Workspace';
 
@@ -47,8 +49,9 @@ export default function OrchestratorDeck({
         slotId: 'orchestrator-' + Date.now().toString(36),
         displayName: '',
         kind: 'orchestrator',
-        maxTokens: 65536,
-        maxOutputTokens: 8192,
+        autoContext: true,
+        maxTokens: LEGACY_CONTEXT,
+        maxOutputTokens: LEGACY_OUTPUT,
         supportsImages: true,
         targets: [],
         synergy: { enabled: true, auxiliaryRoles: [] },
@@ -83,10 +86,25 @@ export default function OrchestratorDeck({
         ? L('轻/深两档', '2-tier')
         : L('无思考链', 'None');
   const id = draft.slotId.trim();
+  const reserved = !!parseModelEffort(id).effort;
   const duplicate = routes.slots.some((s) => s.slotId !== initial?.slotId && s.slotId === id);
   const missing = initial && !routes.slots.some((s) => s.slotId === initial.slotId);
+  const context = groupContext(draft, upstreams);
+  const autoContext = usesAutoContext(draft);
+  const roleNames: Record<string, string> = {
+    ...t.v23.roleKinds, primary: t.orchestrator.primary, backup: L('备援', 'Backup'),
+  };
+  const limits = autoContext ? contextMembers(draft, upstreams).filter(m => m.maxTokens === context) : [];
+  const fallback = UNKNOWN_CONTEXT.toLocaleString(zh ? 'zh-CN' : 'en-US');
+  const invalidContext = !Number.isSafeInteger(context) || context < 2 * draft.maxOutputTokens;
   const invalid =
-    !id || duplicate || missing || !primary?.upstreamId || roles.some((r) => !r.target.upstreamId);
+    reserved ||
+    invalidContext ||
+    !id ||
+    duplicate ||
+    missing ||
+    !primary?.upstreamId ||
+    roles.some((r) => !r.target.upstreamId);
   const suggested = primary?.model ? t.orchestrator.namePrefix + primary.model : L('新协同编排', 'New group');
   function add(kind: AuxiliaryRoleKind) {
     const upstreamId = upstreams.find((u) => u.enabled)?.id ?? upstreams[0]?.id ?? '';
@@ -176,7 +194,7 @@ export default function OrchestratorDeck({
         displayName: draft.displayName.trim() || suggested,
         synergy: { enabled: true, auxiliaryRoles: next },
       };
-      if (await save(saveGroupDraft(routes, initial?.slotId ?? '', slot))) {
+      if (await save(saveGroupDraft(routes, initial?.slotId ?? '', slot, upstreams))) {
         selected(id);
         close();
       } else setFailed(true);
@@ -225,14 +243,16 @@ export default function OrchestratorDeck({
             {t.routing.slotId}
             <input
               value={draft.slotId}
-              aria-invalid={duplicate || !id}
+              aria-invalid={reserved || duplicate || !id}
               onChange={(e) => setDraft({ ...draft, slotId: e.target.value })}
             />
           </label>
         </div>
-        {(!id || duplicate || missing) && (
+        {(!id || reserved || duplicate || missing) && (
           <p role="alert" className="error">
-            {missing
+            {reserved
+              ? L('槽位 ID 不能以 @high、@effort-high 等思考档位结尾。', 'Slot IDs cannot end in an effort suffix such as @high or @effort-high.')
+              : missing
               ? L('原槽位已移除，请关闭后重新选择。', 'The original slot was removed. Close and reselect.')
               : L('请填写唯一的槽位 ID。', 'Enter a unique slot ID.')}
           </p>
@@ -244,6 +264,39 @@ export default function OrchestratorDeck({
           </h4>
           {targetFields(primary)}
         </section>
+        {draft.targets.length > 1 && <section className="group-roles">
+          <h4>
+            <Brain size={15} />
+            {L('备援模型', 'Backup models')}{' '}
+            <span className="count">{draft.targets.length - 1}</span>
+          </h4>
+          {draft.targets.slice(1).map((t, i) => {
+            const upstream = upstreams.find((u) => u.id === t.upstreamId);
+            return (
+              <div key={i} className="group-role">
+                <div className="backup-line">
+                  <strong>{t.model || upstream?.defaultModel || id}</strong>
+                  <small>{upstream?.name ?? t.upstreamId}</small>
+                  {!upstream?.enabled && (
+                    <span className="mini-tag error">{L('不可用', 'Unavailable')}</span>
+                  )}
+                  <button
+                    className="icon-button danger"
+                    aria-label={L('删除备援', 'Delete backup') + ' ' + (t.model || i + 1)}
+                    onClick={() =>
+                      setDraft({
+                        ...draft,
+                        targets: draft.targets.filter((_, j) => j !== i + 1),
+                      })
+                    }
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </section>}
         <section className="group-roles">
           <h4>
             {L('协同辅助位', 'Auxiliary roles')} <span className="count">{roles.length}</span>
@@ -366,6 +419,65 @@ export default function OrchestratorDeck({
             )}
           </small>
         </section>
+        {initial && autoContext && initial.maxTokens !== context && (
+          <small role="status" className="tabular-nums">
+            {L('保存后上下文窗口将调整', 'Window after save')} · {initial.maxTokens.toLocaleString()} → {context.toLocaleString()}
+          </small>
+        )}
+        <details className="disclosure group-context tabular-nums">
+          <summary>
+            {t.routing.contextTokens} · {context.toLocaleString(zh ? 'zh-CN' : 'en-US')}
+            {autoContext ? L('（自动）', ' (Auto)') : L('（手动）', ' (Manual)')}
+          </summary>
+          <div className="disclosure-body">
+            <div className="group-fields">
+              <label>
+                {t.routing.contextTokens}
+                <input
+                  type="number"
+                  min={2 * draft.maxOutputTokens}
+                  step={1}
+                  value={context || ''}
+                  aria-invalid={invalidContext}
+                  onChange={(e) =>
+                    setDraft({ ...draft, autoContext: false, maxTokens: Number(e.target.value) })
+                  }
+                />
+              </label>
+              <button
+                className="text-button"
+                disabled={autoContext}
+                onClick={() => setDraft({ ...draft, autoContext: true })}
+              >
+                {L('恢复自动适配', 'Use automatic window')}
+              </button>
+            </div>
+            {limits.length > 0 && (
+              <small className="context-source">
+                {L('窗口受以下模型限制', 'Window limited by')}
+                {limits.map((member, i) => (
+                  <span key={i}>{roleNames[member.role]} · {member.model}
+                    {!member.matched && L('（未识别）', ' (unknown)')}
+                  </span>
+                ))}
+              </small>
+            )}
+            <small className="muted">
+              {L(
+                `自动采用主脑、辅助位和备援中最小的预设上下文。未识别的模型按 ${fallback} 计算。`,
+                `Uses the smallest preset across primary, helpers and backups. Unknown models use ${fallback}.`,
+              )}
+            </small>
+          </div>
+        </details>
+        {invalidContext && (
+          <small role="alert" className="error">
+            {L(
+              '上下文长度须为整数，且至少为最大输出长度的两倍。',
+              'Use a whole number at least twice the maximum output length.',
+            )}
+          </small>
+        )}
       </div>
       <div className="modal-footer">
         {failed && (

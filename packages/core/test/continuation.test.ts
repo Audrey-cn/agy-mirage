@@ -68,9 +68,12 @@ describe("continuation decisions",()=>{
     const dataDir=mkdtempSync(join(tmpdir(),"mirage-guard-"));
     try {
       const store=new BridgeStore({dataDir});
-      const saved=store.setUpstreams({version:1,upstreams:[{...upstream,continuationMode:"adaptive"}]});
+      const saved=store.setUpstreams({version:1,upstreams:[{...upstream,continuationMode:"adaptive",thoughtPolicy:"responsive"}]});
       store.setUpstreams(saved);
-      expect(new BridgeStore({dataDir}).getUpstream("fixture")?.continuationMode).toBe("adaptive");
+      expect(new BridgeStore({dataDir}).getUpstream("fixture")).toMatchObject({
+        continuationMode: "adaptive", thoughtPolicy: "responsive",
+      });
+      expect(()=>store.setUpstreams({version:1,upstreams:[{...upstream,thoughtPolicy:"bad"}]})).toThrow(/thoughtPolicy/);
       expect(()=>store.setUpstreams({version:1,upstreams:[{...upstream,continuationMode:"bad"}]})).toThrow(/continuationMode/);
     } finally {rmSync(dataDir,{recursive:true,force:true})}
   });
@@ -217,4 +220,22 @@ it("leaves the tool loop with Desktop even in adaptive mode, without starting an
   expect(x.fetch).toHaveBeenCalledTimes(1);
   expect(x.trace()).toMatchObject({action:"handoff", extra:0, outcome:"incomplete"});
   expect(x.frames.flatMap(f=>f.candidates??[]).filter(c=>c.finishReason).map(c=>c.finishReason)).toEqual(["MAX_TOKENS"]);
+});
+
+const longThought = Array.from({length:5000}, (_,i) => String(i)).join("").slice(0,16001);
+
+it("interrupts a long responsive tool stream before 28K and gives desktop exactly one handoff", async () => {
+  const t = run([stream(longThought)], { thoughtPolicy:"responsive" }, body, true, true);
+  await t.execute();
+  expect(t.trace()).toMatchObject({ trigger:"thought_limit", action:"handoff", extra:0 });
+  expect(t.fetch).toHaveBeenCalledTimes(1);
+  expect(t.frames.at(-1)?.candidates?.[0]?.finishReason).toBe("MAX_TOKENS");
+});
+
+it("retains the automatic default and respects an explicitly disabled guard", async () => {
+  for (const profile of [{}, { thoughtPolicy:"responsive" as const, maxThoughtChars:0 }]) {
+    const t = run([stream(longThought,true,"end_turn")], profile, body, true, true);
+    await t.execute();
+    expect(t.trace()).toBeUndefined();
+  }
 });

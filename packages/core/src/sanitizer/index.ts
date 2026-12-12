@@ -17,6 +17,8 @@ export {
   extractThoughtOnlyOverflow,
   buildThoughtContinuationBody,
   resolveBuiltInGuardProfile,
+  resolveTaskGuard,
+  usesResponsiveGuard,
 } from "./thought-guard.js";
 export type { BuiltInGuardProfile, RunawayReason, ThoughtGuardOptions } from "./thought-guard.js";
 export { resolveModelQuirkProfile } from "./model-profiles.js";

@@ -73,6 +73,8 @@ export interface UpstreamProfile {
   streamIdleTimeoutMs?: number;
   /** Max pure-thinking chars before triggering Thought-to-Answer Continuation rescue (0 to disable). Default: 28000. */
   maxThoughtChars?: number;
+  /** Opt into task-aware limits on pure thinking before any output. */
+  thoughtPolicy?: "responsive";
   continuationMode?: "conservative" | "quick" | "adaptive" | "off";
   /** Outbound transport mode: auto (default), direct (bypass proxy), or system-proxy (use OS/env proxy without TUN) */
   networkMode?: NetworkMode;
@@ -136,6 +138,8 @@ export interface ModelSlot {
   displayName: string;
   /** "slot" = standard model slot; "orchestrator" = multi-model Orchestrator synergy entry */
   kind?: "slot" | "orchestrator";
+  /** Derive maxTokens from the models in this group whenever routing changes. */
+  autoContext?: boolean;
   maxTokens: number;
   maxOutputTokens: number;
   supportsImages: boolean;
@@ -296,7 +300,7 @@ export interface GenAIStreamFrame {
 // ---------------------------------------------------------------------------
 
 export interface ContinuationTrace {
-  trigger: "thought_limit" | "repetition_loop" | "max_tokens";
+  trigger: "thought_time" | "thought_limit" | "repetition_loop" | "max_tokens";
   action: "quick" | "limited" | "stop" | "handoff";
   outcome: "answer" | "tool" | "incomplete" | "cancelled" | "failed";
   elapsedMs: number;
@@ -323,6 +327,8 @@ export interface SanitizerAuditEvent {
     | "google_bearer_stripped"
     | "synergy_routed"
     | "failover_triggered"
+    | "rate_limited"
+    | "rate_limit_skipped"
     | "transient_retry"
     | "circuit_breaker_skipped"
     | "prompt_cache_injected"
@@ -360,12 +366,25 @@ export interface TaskContinuity {
   interruptions: number;
   resumed: number;
   receipts: number;
+  /** Delta relative to the last request of this desktop task. */
+  newReceipts?: number;
   blocked: number;
   tokens: number;
   usageComplete: boolean;
 }
 
-export interface InspectorRecord {
+export interface StreamMetrics {
+  /** Delay advised at the time a 429 was returned, not a live countdown. */
+  retryAfterSeconds?: number;
+  /** The current request ends with a tool result. History is not counted. */
+  hasToolResult?: boolean;
+  responseState?: "answer" | "tool" | "incomplete";
+  firstOutputMs?: number;
+  thinkingMs?: number;
+  maxIdleMs?: number;
+}
+
+export interface InspectorRecord extends StreamMetrics {
   continuity?: TaskContinuity;
   id: string;
   timestamp: string;

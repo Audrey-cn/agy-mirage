@@ -5,7 +5,49 @@ import type { InspectorRecord } from "../types.js";
 
 export type StatsPeriod = "day" | "week" | "month" | "year";
 
+type Outcome = NonNullable<InspectorRecord["continuity"]>["state"] | "cancelled" | "failed" | "unknown"
+  | "resultRequests" | "receipts" | "toolRejected" | "toolRetried" | "correctedTool"
+  | "rateLimited" | "cooldownSkipped" | "rescueAttempts" | "rescueAnswers" | "rescueTools"
+  | "rescueSlow" | "rescueFailed" | "rescueIncomplete";
+export type UsageOutcomes = Partial<Record<Outcome, number>>;
+
+function recordOutcome(counts: UsageOutcomes, entry: InspectorRecord): void {
+  const state = entry.statusCode === 499 ? "cancelled" : entry.statusCode >= 400 ? "failed"
+    : entry.continuity?.state ?? entry.responseState ?? "unknown";
+  if (entry.hasToolResult) counts.resultRequests = (counts.resultRequests ?? 0) + 1;
+  const receipts = entry.continuity?.newReceipts ?? 0;
+  if (receipts > 0) counts.receipts = (counts.receipts ?? 0) + receipts;
+  counts[state] = (counts[state] ?? 0) + 1;
+  // Handoff and stop do not spend a generation. Only count gateway continuations.
+  const trace = entry.sanitizations.find(a => a.continuation?.extra)?.continuation;
+  if (trace) {
+    counts.rescueAttempts = (counts.rescueAttempts ?? 0) + 1;
+    const result = entry.statusCode >= 400 || trace.outcome === "failed" || trace.outcome === "cancelled"
+      ? "rescueFailed" : state === "answer" ? "rescueAnswers" : state === "tool" ? "rescueTools" : "rescueIncomplete";
+    counts[result] = (counts[result] ?? 0) + 1;
+    if (entry.totalMs >= 30_000) counts.rescueSlow = (counts.rescueSlow ?? 0) + 1;
+  }
+  // Audit counts overlap with the response state. Count requests, not rejected calls.
+  if (entry.sanitizations.some(a => a.rule === "tool_arguments_missing")) {
+    counts.toolRejected = (counts.toolRejected ?? 0) + 1;
+  }
+  if (entry.sanitizations.some(a => a.rule === "tool_arguments_retry")) {
+    counts.toolRetried = (counts.toolRetried ?? 0) + 1;
+    if (state === "tool") counts.correctedTool = (counts.correctedTool ?? 0) + 1;
+  }
+}
+
+function mergeOutcomes(total: UsageOutcomes, values?: UsageOutcomes) {
+  if (!values) return;
+  for (const key of Object.keys(values) as Outcome[]) {
+    total[key] = (total[key] ?? 0) + (values[key] ?? 0);
+  }
+}
+
 export interface DailyModelStats {
+  outcomes?: UsageOutcomes;
+  firstOutputSamples?: number;
+  firstOutputTotalMs?: number;
   requests: number;
   tokens: number;
   errors: number;
@@ -22,6 +64,7 @@ export interface DailyUsageBucket {
   cachedTokens?: number;
   completionTokens: number;
   totalTokens: number;
+  outcomes?: UsageOutcomes;
   partialUsageRequests?: number;
   totalLatencyMs: number;
   models: Record<string, DailyModelStats>;
@@ -44,12 +87,18 @@ export interface AggregatedUsageStats {
   cacheHitRate: number;
   completionTokens: number;
   totalTokens: number;
+  outcomes?: UsageOutcomes;
   partialUsageRequests?: number;
   avgLatencyMs: number;
+  avgFirstOutputMs?: number;
+  firstOutputSamples?: number;
   totalFixes: number;
   fixes: Record<string, number>;
   models: Array<{
     model: string;
+    outcomes?: UsageOutcomes;
+    firstOutputSamples?: number;
+    avgFirstOutputMs?: number;
     requests: number;
     tokens: number;
     errors: number;
@@ -139,6 +188,15 @@ export class UsageStatsStore {
     const dayKey = localDateKey(new Date(entry.timestamp || Date.now()));
     const bucket = this.state.days[dayKey] ?? (this.state.days[dayKey] = emptyBucket(dayKey));
     bucket.requests += 1;
+    const outcomes: UsageOutcomes = bucket.outcomes ??= {};
+    recordOutcome(outcomes, entry);
+    // Rate limits can precede a successful failover. Do not blame the final model.
+    if (entry.sanitizations.some(a => a.rule === "rate_limited")) {
+      outcomes.rateLimited = (outcomes.rateLimited ?? 0) + 1;
+    }
+    if (entry.sanitizations.some(a => a.rule === "rate_limit_skipped")) {
+      outcomes.cooldownSkipped = (outcomes.cooldownSkipped ?? 0) + 1;
+    }
     if (entry.sanitizations.some(a => a.continuation?.usageComplete === false || a.rule === "tool_arguments_retry")) {
       bucket.partialUsageRequests = (bucket.partialUsageRequests ?? 0) + 1;
     }
@@ -158,7 +216,17 @@ export class UsageStatsStore {
     bucket.totalLatencyMs += latency;
 
     const modelKey = entry.targetModel || entry.slotId || "unknown";
-    const m = bucket.models[modelKey] ?? (bucket.models[modelKey] = { requests: 0, tokens: 0, errors: 0, totalLatencyMs: 0 });
+    // A provider can name a model "__proto__" or "constructor". Treat it as plain data.
+    if (!Object.hasOwn(bucket.models, modelKey)) {
+      Object.defineProperty(bucket.models, modelKey, { enumerable: true, configurable: true, writable: true,
+        value: { requests: 0, tokens: 0, errors: 0, totalLatencyMs: 0 } });
+    }
+    const m = bucket.models[modelKey]!;
+    recordOutcome(m.outcomes ??= {}, entry);
+    if (entry.firstOutputMs !== undefined && Number.isFinite(entry.firstOutputMs) && entry.firstOutputMs >= 0) {
+      m.firstOutputSamples = (m.firstOutputSamples ?? 0) + 1;
+      m.firstOutputTotalMs = (m.firstOutputTotalMs ?? 0) + entry.firstOutputMs;
+    }
     m.requests += 1;
     m.tokens += total;
     if (!ok) m.errors += 1;
@@ -169,6 +237,19 @@ export class UsageStatsStore {
       bucket.fixes[audit.rule] = (bucket.fixes[audit.rule] ?? 0) + weight;
     }
 
+    this.save();
+  }
+
+  // Called only on the ring's handoff → unconfirmed transition. Never add a second request.
+  markUnconfirmed(record: InspectorRecord): void {
+    if (record.continuity?.state !== "unconfirmed") return;
+    const day = this.state.days[localDateKey(new Date(record.timestamp))];
+    const model = day?.models[record.targetModel || record.slotId || "unknown"];
+    if (!day?.outcomes?.handoff || !model?.outcomes?.handoff) return;
+    for (const counts of [day.outcomes, model.outcomes]) {
+      counts.handoff = (counts.handoff ?? 1) - 1;
+      counts.unconfirmed = (counts.unconfirmed ?? 0) + 1;
+    }
     this.save();
   }
 
@@ -193,11 +274,13 @@ export class UsageStatsStore {
     let totalTokens = 0;
     let totalLatencyMs = 0;
     const fixes: Record<string, number> = {};
+    const outcomes: UsageOutcomes = {};
     const modelMap = new Map<string, DailyModelStats>();
     const daily: AggregatedUsageStats["daily"] = [];
 
     for (const b of matching) {
       requests += b.requests;
+      mergeOutcomes(outcomes, b.outcomes);
       success += b.success;
       errors += b.errors;
       failovers += b.failovers;
@@ -213,6 +296,9 @@ export class UsageStatsStore {
       }
       for (const [model, ms] of Object.entries(b.models)) {
         const cur = modelMap.get(model) ?? { requests: 0, tokens: 0, errors: 0, totalLatencyMs: 0 };
+        if (ms.outcomes) mergeOutcomes(cur.outcomes ??= {}, ms.outcomes);
+        cur.firstOutputSamples = (cur.firstOutputSamples ?? 0) + (ms.firstOutputSamples ?? 0);
+        cur.firstOutputTotalMs = (cur.firstOutputTotalMs ?? 0) + (ms.firstOutputTotalMs ?? 0);
         cur.requests += ms.requests;
         cur.tokens += ms.tokens;
         cur.errors += ms.errors;
@@ -223,9 +309,17 @@ export class UsageStatsStore {
     }
 
     const totalFixes = Object.values(fixes).reduce((sum, n) => sum + n, 0);
+    let firstOutputSamples = 0, firstOutputTotalMs = 0;
+    for (const model of modelMap.values()) {
+      firstOutputSamples += model.firstOutputSamples ?? 0;
+      firstOutputTotalMs += model.firstOutputTotalMs ?? 0;
+    }
     const models = [...modelMap.entries()]
       .map(([model, ms]) => ({
         model,
+        ...(ms.outcomes ? { outcomes: ms.outcomes } : {}),
+        ...(ms.firstOutputSamples ? { firstOutputSamples: ms.firstOutputSamples,
+          avgFirstOutputMs: Math.round((ms.firstOutputTotalMs ?? 0) / ms.firstOutputSamples) } : {}),
         requests: ms.requests,
         tokens: ms.tokens,
         errors: ms.errors,
@@ -235,6 +329,7 @@ export class UsageStatsStore {
 
     return {
       period,
+      outcomes: Object.keys(outcomes).length ? outcomes : undefined,
       requests,
       success,
       errors,
@@ -245,6 +340,7 @@ export class UsageStatsStore {
       completionTokens,
       totalTokens,
       partialUsageRequests: matching.reduce((sum, day) => sum + (day.partialUsageRequests ?? 0), 0),
+      ...(firstOutputSamples ? { firstOutputSamples, avgFirstOutputMs: Math.round(firstOutputTotalMs / firstOutputSamples) } : {}),
       avgLatencyMs: requests ? Math.round(totalLatencyMs / requests) : 0,
       totalFixes,
       fixes,

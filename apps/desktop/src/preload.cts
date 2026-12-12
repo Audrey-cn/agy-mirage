@@ -25,7 +25,7 @@ export interface MirageDesktopBridge {
   showTray(): Promise<void>;
   manageBridge(): Promise<void>;
   setLanguage(lang:"zh"|"en"): Promise<void>;
-  routesChanged(): Promise<void>;
+  routesChanged(restart?: boolean): Promise<void>;
   openDeck(): Promise<void>;
   hideWindow(): Promise<void>;
   quitApp(): Promise<void>;
@@ -54,7 +54,7 @@ const api: MirageDesktopBridge = {
   getConnection: () => ipcRenderer.invoke("mirage:get-connection"),
   showTray: () => ipcRenderer.invoke("mirage:show-tray"),
   manageBridge: () => ipcRenderer.invoke("mirage:manage"),
-  routesChanged: () => ipcRenderer.invoke("mirage:routes-changed"),
+  routesChanged: (restart?: boolean) => ipcRenderer.invoke("mirage:routes-changed", restart),
   setLanguage: lang => ipcRenderer.invoke("mirage:language", lang),
   openDeck: () => ipcRenderer.invoke("mirage:open-deck"),
   hideWindow: () => ipcRenderer.invoke("mirage:hide-window"),

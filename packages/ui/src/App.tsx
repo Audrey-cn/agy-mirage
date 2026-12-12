@@ -382,20 +382,24 @@ export default function App() {
   const selectPrimary = async (slot: Routes['slots'][number], upstreamId: string) => {
     if (!client) return;
     try {
-      setRoutes(await client.switchPrimary(slot.slotId, upstreamId, slot.targets));
+      const saved = await client.switchPrimary(slot.slotId, upstreamId, slot.targets);
+      const restart = takeover?.status === 'bridged' && antigravityModelSignature(routesRef.current) !== antigravityModelSignature(saved);
+      setRoutes(saved);
       setFailure('');
-      notify(L('主供应商已切换，下次请求生效', 'Provider changed for the next request'));
-      void window.mirageDesktop?.routesChanged?.();
+      notify(restart
+        ? L('窗口已变更，请重启 Antigravity', 'Window changed. Restart Antigravity.')
+        : L('主供应商已切换，下次请求生效', 'Provider changed for the next request'));
+      void window.mirageDesktop?.routesChanged?.(restart);
     } catch (e) {
       await saveError(e);
     }
   };
   const saveRoutes = async (r: Routes) => {
     if (!client) return false;
-    const changed = antigravityModelSignature(routesRef.current) !== antigravityModelSignature(r);
     setSaving(true);
     try {
       const saved = await client.saveRoutes(r);
+      const changed = antigravityModelSignature(routesRef.current) !== antigravityModelSignature(saved);
       setRoutes(saved);
       void window.mirageDesktop?.routesChanged?.();
       if (changed && takeover?.status === 'bridged') {
@@ -416,7 +420,12 @@ export default function App() {
     try {
       const saved = await client.saveUpstreams(u);
       setUpstreams(saved.upstreams);
-      notify(L('供应商已保存', 'Providers saved'));
+      const updated = await client.routes().catch(() => null);
+      if (updated) setRoutes(updated);
+      if (!updated) warn(L('供应商已保存，请刷新路由', 'Providers saved. Refresh routes.'));
+      else if (takeover?.status === 'bridged' && antigravityModelSignature(routesRef.current) !== antigravityModelSignature(updated)) {
+        markRestartNeeded('routes');
+      } else notify(L('供应商已保存', 'Providers saved'));
       void window.mirageDesktop?.routesChanged?.();
     } catch (e) {
       await saveError(e);

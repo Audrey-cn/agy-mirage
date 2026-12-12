@@ -41,8 +41,17 @@ export class UpstreamError extends Error {
     message = "Upstream request failed",
     readonly retryAfterMs?: number,
     readonly isContextOverflow = false,
+    readonly rateLimit?: "TPM" | "RPM",
   ) {
     super(message);
+  }
+
+  get cooldownMs(): number {
+    return this.retryAfterMs ?? 30_000;
+  }
+
+  get retryAfterSeconds(): number | undefined {
+    return this.statusCode === 429 ? Math.ceil(this.cooldownMs / 1000) : undefined;
   }
 }
 
@@ -54,6 +63,7 @@ export function parseRetryAfterMs(headerValue: string | null, maxMs = 15_000): n
   if (Number.isFinite(seconds) && seconds >= 0) {
     return Math.min(maxMs, Math.round(seconds * 1000));
   }
+  if (Number.isFinite(seconds) || !/[a-z]/i.test(trimmed)) return undefined;
   const dateMs = Date.parse(trimmed);
   if (Number.isFinite(dateMs)) {
     const delta = dateMs - Date.now();
@@ -128,22 +138,32 @@ export function formatUpstreamHttpError(status: number, rawBody?: string): strin
   return detail ? `Upstream returned HTTP ${status}: ${detail}` : `Upstream returned HTTP ${status}`;
 }
 
+// Some services only expose the quota window in an error code, others in the message.
+function minuteLimit(text: string): UpstreamError["rateLimit"] {
+  if (/\btpm\b|tpmratelimit|tokens?[\s_-]*(?:per|\/)[\s_-]*min(?:ute)?\b/i.test(text)) return "TPM";
+  if (/\brpm\b|rpmratelimit|requests?[\s_-]*(?:per|\/)[\s_-]*min(?:ute)?\b/i.test(text)) return "RPM";
+  return undefined;
+}
+
 export async function requireOk(response: Response): Promise<void> {
   if (response.ok) return;
-  const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+  const limited = response.status === 429;
+  const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"), limited ? 86_400_000 : undefined);
   let isContextOverflow = response.status === 413;
   let rawText = "";
   if (response.status === 400 || response.status === 413 || response.status === 422 || response.status === 429 || response.status >= 500) {
     try {
       rawText = (await response.text()).slice(0, 2048);
-      if (isContextOverflowText(rawText)) isContextOverflow = true;
+      if (!limited && isContextOverflowText(rawText)) isContextOverflow = true;
     } catch {
       // Ignore body read failure.
     }
   } else {
     await response.body?.cancel();
   }
-  throw new UpstreamError(response.status, formatUpstreamHttpError(response.status, rawText), retryAfterMs, isContextOverflow);
+  const rateLimit = limited ? minuteLimit(rawText) : undefined;
+  throw new UpstreamError(response.status, formatUpstreamHttpError(response.status, rawText),
+    retryAfterMs ?? (rateLimit ? 60_000 : undefined), isContextOverflow, rateLimit);
 }
 
 export async function* chunks(response: Response): AsyncGenerator<Uint8Array> {

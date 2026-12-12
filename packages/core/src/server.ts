@@ -33,6 +33,7 @@ import {
 import { ConfigTakeoverManager } from "./config/takeover.js";
 import { object } from "./config/atomic.js";
 import { InspectorRingBuffer, summarizeGenAIRequest } from "./inspector/ring-buffer.js";
+import { endsWithToolResult, StreamTiming } from "./inspector/stream-timing.js";
 import { UsageStatsStore, type StatsPeriod } from "./inspector/usage-stats.js";
 import { CapabilityStore } from "./inspector/capabilities.js";
 import { ErrorLogStore } from "./inspector/error-log.js";
@@ -48,7 +49,7 @@ import {
 } from "./router/topology.js";
 import { UpstreamCircuitBreaker, type CircuitBreakerOptions } from "./router/circuit-breaker.js";
 import { UpstreamKeyPool } from "./router/key-pool.js";
-import { expandSlotToAntigravityModels, parseModelEffort } from "./sanitizer/index.js";
+import { discoverableModels, parseModelEffort } from "./sanitizer/effort.js";
 import {
   DEFAULT_SANITIZER_FLAGS, type AuxiliaryRole, type GenAIPart, type GenAIRequestBody, type GenAIStreamFrame,
   type InspectorRecord, type ResolvedExecutionPlan, type TopologyContext, type UpstreamProfile,
@@ -232,12 +233,18 @@ function statelessProfile(req: IncomingMessage): UpstreamProfile | undefined {
 export function createMirageServer(options: MirageServerOptions = {}) {
   const port = options.port ?? DEFAULT_PORT;
   const adminToken = options.adminToken || randomBytes(32).toString("hex");
-  const store = new BridgeStore({ dataDir: options.dataDir });
+  const store = new BridgeStore({
+    dataDir: options.dataDir,
+    syncRoutes: routes => { takeover.syncBridgedModels(routes, bridgeToken); },
+  });
   const inspector = new InspectorRingBuffer();
-  const tasks = new DesktopTasks(id => inspector.unconfirmed(id));
   const usageStats = new UsageStatsStore(store.dataDir);
   const capabilities = new CapabilityStore(store.dataDir);
   const errorLogs = new ErrorLogStore(store.dataDir);
+  const tasks = new DesktopTasks(id => {
+    const record = inspector.unconfirmed(id);
+    if (record) usageStats.markUnconfirmed(record);
+  });
   const sidecars = new CapabilitySidecarStore(store.dataDir);
   const takeover = new ConfigTakeoverManager({
     dataDir: store.dataDir, configPath: options.configPath,
@@ -282,6 +289,9 @@ export function createMirageServer(options: MirageServerOptions = {}) {
     const { slotId: rawSlot, effort } = parseModelEffort(model);
     const routes = store.getRoutes();
     const stateless = statelessProfile(req);
+    if (effort && routes.slots.some(s => s.slotId === model)) {
+      throw new UpstreamError(409, "Ambiguous model ID. Rename the slot with a reserved effort suffix.");
+    }
     const requestedSlotId = rawSlot || routes.defaultSlotId;
     const exactSlot = routes.slots.find(candidate => candidate.slotId === requestedSlotId);
     const fallbackSlot = !stateless && !exactSlot && routes.defaultSlotId
@@ -366,8 +376,10 @@ export function createMirageServer(options: MirageServerOptions = {}) {
     const attempts: InspectorRecord["failoverAttempts"] = [];
 
     let selected: (typeof plan.targets)[number] | undefined;
+    const timing = operation === "countTokens" ? undefined : new StreamTiming(start);
     let ttfbMs: number | undefined;
     let statusCode = 200;
+    let retryAfterSeconds: number | undefined;
     let errorMessage: string | undefined;
     let usage: InspectorRecord["usage"];
     const task = isStream && inboundFormat === "genai" && !stateless &&
@@ -403,6 +415,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
               audits: ctx.audits,
               onFirstChunk() { ttfbMs = performance.now() - start; },
               async writeSse(chunk) {
+                timing?.observe(chunk, performance.now());
                 wroteAny = true;
                 signal.throwIfAborted();
                 if (!res.headersSent) sse(res);
@@ -427,6 +440,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
               res.end();
             } else {
               ttfbMs = performance.now() - start;
+              if (gRes.response) timing?.observeFrame(gRes.response as GenAIStreamFrame, performance.now());
               json(res, 200, formatInboundNonStream(gRes.response as GenAIStreamFrame, model || slotId, inboundFormat));
             }
             geminiHandled = true;
@@ -518,6 +532,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         retryBaseMs: options.retryBaseMs,
         maxTransientRetries: options.maxTransientRetries,
         get desktopTask() { return !!activeTask; },
+        onPartialUsage(partial) { usage = partial; },
         onAttempt(target) {
           selected = target;
           activeTask = target.upstream.continuationMode === "off" ? undefined : task;
@@ -525,8 +540,10 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         onFirstChunk() { ttfbMs = performance.now() - start; },
         async writeSse(chunk) {
           signal.throwIfAborted();
+          const outgoing = sseTranslator ? chunk : activeTask?.transform(chunk) ?? chunk;
+          timing?.observe(outgoing, performance.now());
           if (!res.headersSent) sse(res);
-          const payloads = sseTranslator ? sseTranslator.transform(chunk) : [activeTask?.transform(chunk) ?? chunk];
+          const payloads = sseTranslator ? sseTranslator.transform(outgoing) : [outgoing];
           for (const item of payloads) {
             if (!res.write(item)) await once(res, "drain", { signal });
           }
@@ -553,6 +570,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       } else {
         ttfbMs = performance.now() - start;
         const rawFrame = result.response as GenAIStreamFrame;
+        if (rawFrame) timing?.observeFrame(rawFrame, performance.now());
         if (synthesizedGrounding && rawFrame?.candidates?.[0]) {
           rawFrame.candidates[0] = { ...rawFrame.candidates[0], groundingMetadata: synthesizedGrounding };
         }
@@ -560,6 +578,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       }
     } catch (error) {
       statusCode = signal.aborted ? 499 : error instanceof UpstreamError ? error.statusCode : 500;
+      if (statusCode === 429 && error instanceof UpstreamError) retryAfterSeconds = error.retryAfterSeconds;
       errorMessage = signal.aborted ? "Client disconnected" : error instanceof UpstreamError ? error.message : "Request failed";
       throw error;
     } finally {
@@ -569,11 +588,20 @@ export function createMirageServer(options: MirageServerOptions = {}) {
           id: ctx.requestId, timestamp: new Date().toISOString(), slotId,
           upstreamId: target.upstream.id, upstreamName: target.upstream.name,
           protocol: target.upstream.protocol, targetModel: target.model, isStream, statusCode, ttfbMs,
+          ...timing?.finish(performance.now()),
+          ...(timing && endsWithToolResult(body) ? { hasToolResult: true } : {}),
           totalMs: performance.now() - start, hasImages: summary.imageCount > 0, imageCount: summary.imageCount,
           toolCount: summary.toolCount, usage, sanitizations: ctx.audits, failoverAttempts: attempts,
-          errorMessage, inboundSummary: summary,
+          errorMessage, retryAfterSeconds, inboundSummary: summary,
         };
-        if (activeTask) record.continuity = activeTask.finish(record);
+        if (activeTask) {
+          record.continuity = activeTask.finish(record);
+          // Guard explanations are not model output. A suppressed call is not a dispatched tool.
+          if (record.continuity.state === "blocked" || record.continuity.state === "stalled") {
+            delete record.firstOutputMs;
+            record.responseState = "incomplete";
+          }
+        }
         inspector.push(record);
         usageStats.record(record);
         errorLogs.recordIfNotable(record);
@@ -607,7 +635,6 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         const { revision, ...routes } = object(await readBody(req));
         if (revision !== undefined && revision !== routesView().revision) throw new UpstreamError(409, "Routes changed");
         const saved = store.setRoutes(routes);
-        takeover.syncBridgedModels(saved, bridgeToken);
         return json(res, 200, revision !== undefined ? routesView() : saved);
       }
       case "POST /admin/routes/primary": {
@@ -1078,7 +1105,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
         }
       }
       if (req.method === "GET" && (path === "/v1beta/models" || path === "/v1/models")) {
-        const expanded = store.getRoutes().slots.flatMap(expandSlotToAntigravityModels);
+        const expanded = discoverableModels(store.getRoutes().slots);
         if (path === "/v1beta/models") {
           const models = expanded.map(entry => ({
             name: "models/" + entry.modelId, displayName: entry.displayName,
@@ -1095,7 +1122,7 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       const singleModelMatch = /^\/v1(?:beta)?\/models\/([^/:]+)$/.exec(path);
       if (singleModelMatch && req.method === "GET") {
         const requested = decodeURIComponent(singleModelMatch[1]!);
-        const expanded = store.getRoutes().slots.flatMap(expandSlotToAntigravityModels);
+        const expanded = discoverableModels(store.getRoutes().slots);
         const found = expanded.find(e => e.modelId === requested) ?? expanded[0];
         if (!found) throw new UpstreamError(404, "No model configured");
         if (path.startsWith("/v1beta/")) {
@@ -1135,8 +1162,10 @@ export function createMirageServer(options: MirageServerOptions = {}) {
       const status = upstream ? (error.statusCode >= 400 ? error.statusCode : 502) : 400;
       const message = upstream ? error.message : "Invalid request or configuration";
       const reqPath = (req.url ?? "").split("?")[0] ?? "";
+      const retryAfter = upstream ? error.retryAfterSeconds : undefined;
+      if (retryAfter !== undefined && !res.headersSent) res.setHeader("Retry-After", retryAfter);
       if (res.headersSent) {
-        res.end("data: " + JSON.stringify({ error: { code: status, message } }) + "\n\n");
+        res.end("data: " + JSON.stringify({ error: { code: status, message, retryAfter } }) + "\n\n");
       } else if (reqPath.startsWith("/v1/messages")) {
         const errType = status === 400 ? "invalid_request_error"
           : status === 401 ? "authentication_error"

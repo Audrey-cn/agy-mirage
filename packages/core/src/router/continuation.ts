@@ -20,7 +20,7 @@ export function decideContinuation(input: PlanInput) {
   if (input.mode === "adaptive" && input.reason === "max_tokens" && budget < 1024) {
     return { action: "stop", cap: 0, budget: 0 } as const;
   }
-  const limited = input.mode === "adaptive" && input.reason !== "repetition_loop" &&
+  const limited = input.mode === "adaptive" && input.reason !== "repetition_loop" && input.reason !== "thought_time" &&
     !(input.manual && input.reason === "thought_limit") && budget >= 1024;
   return { action: limited ? "limited" : "quick", cap, budget: limited ? budget : 0 } as const;
 }

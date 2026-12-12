@@ -16,11 +16,12 @@ export class InspectorRingBuffer {
   }
 
   // Refresh a pending handoff in place. It is still the same billable request.
-  unconfirmed(id: string): void {
+  unconfirmed(id: string): InspectorRecord | undefined {
     const record = this.records.find(r => r.id === id);
     if (record?.continuity?.state !== "handoff") return;
     record.continuity.state = "unconfirmed";
     this.notify(record);
+    return structuredClone(record);
   }
 
   private notify(record: InspectorRecord): void {

@@ -1,4 +1,5 @@
 import {launchSwap, markReady, stageUpdate, updateArg, writableBundle} from './mac-update.js';
+import { clearUpdateRetry, scheduleUpdateRetry } from './update-retry.js';
 import { inspectRelease, downloadRelease, UpdateCheckError, type CheckTrace, type VerifiedDownload } from './updates.js';
 import { app, screen, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -499,7 +500,6 @@ function setupTray(): void {
               if (latest.defaultSlotId===s.slotId) return;
               mirage.store.setRoutes({ ...latest, defaultSlotId: s.slotId });
               if (mirage.takeover.status().status === "bridged") {
-                mirage.takeover.syncBridgedModels(mirage.store.getRoutes(), mirage.bridgeToken);
                 if(deckWindow && !deckWindow.isDestroyed())deckWindow.webContents.send("mirage:navigate","routes-updated");
                 if(!deckWindow?.isFocused())sendSystemNotification("default-slot",L("默认模型已更改","Default model changed"),L("重启 Antigravity 以应用更改。","Restart Antigravity to apply changes."),()=>openDeckAt("routing"));
               }
@@ -577,6 +577,15 @@ function recordUpdateIssue(trace: CheckTrace): void {
   } catch { /* Diagnostics must not prevent an update. */ }
 }
 
+function recordUpdateSuccess(): void {
+  clearUpdateRetry();
+  try {
+    writeFileSync(join(DATA_DIR, "last-update-success.json"), JSON.stringify({
+      time: new Date().toISOString(), version: app.getVersion(),
+    }) + "\n", { mode: 0o600 });
+  } catch { /* Diagnostics must not affect the update check. */ }
+}
+
 function setupIpc(): void {
   let downloading = false;
   let pending: VerifiedDownload | undefined;
@@ -592,6 +601,7 @@ function setupIpc(): void {
     try {
       const {latest,available} = await inspectRelease(app.getVersion(),process.platform,process.arch,!process.env.APPIMAGE,recordUpdateIssue);
       const state = {latest,available,ready:available && pending?.version===latest};
+      recordUpdateSuccess();
       cachedUpdate = state;
       if (deckWindow && !deckWindow.isDestroyed()) {
         deckWindow.webContents.send("mirage:update-available", state);
@@ -663,7 +673,10 @@ function setupIpc(): void {
   });
   ipcMain.handle("mirage:show-tray", () => toggleTrayPopover());
   ipcMain.handle("mirage:manage", () => openDeckAt("manage"));
-  ipcMain.handle("mirage:routes-changed", event => {
+  ipcMain.handle("mirage:routes-changed", (event, restart?: boolean) => {
+    if (restart === true && event.sender === trayWindow?.webContents && deckWindow && !deckWindow.isDestroyed()) {
+      deckWindow.webContents.send("mirage:navigate", "routes-updated");
+    }
     const other=event.sender===deckWindow?.webContents ? trayWindow : deckWindow;
     if (other && !other.isDestroyed()) other.webContents.send("mirage:refresh-state");
   });
@@ -742,12 +755,13 @@ if (!hasSingleInstanceLock) {
 
     let bgChecking = false;
     let lastBgCheckAt = 0;
-    const runBackgroundUpdateCheck = async (force = false): Promise<void> => {
+    const runBackgroundUpdateCheck = async (force = false, retry = false): Promise<void> => {
       if (bgChecking || !app.isPackaged || isQuitting) return;
       const now = Date.now();
       if (!force && lastBgCheckAt && now - lastBgCheckAt < 30 * 60 * 1000) return;
       const p = readDesktopPrefs();
       if (!p.autoCheckUpdates) return;
+      if (!retry) clearUpdateRetry();
       bgChecking = true;
       lastBgCheckAt = now;
       try {
@@ -759,6 +773,7 @@ if (!hasSingleInstanceLock) {
           recordUpdateIssue,
         );
         const state = { latest, available, ready: available && cachedUpdate?.ready && cachedUpdate.latest === latest };
+        recordUpdateSuccess();
         cachedUpdate = state;
         if (deckWindow && !deckWindow.isDestroyed()) {
           deckWindow.webContents.send("mirage:update-available", state);
@@ -772,8 +787,8 @@ if (!hasSingleInstanceLock) {
             () => openDeckAt("updates"),
           );
         }
-      } catch {
-        // Background update checks stay completely silent on transient network/rate-limit errors.
+      } catch (error) {
+        if (!retry) scheduleUpdateRetry(error, () => runBackgroundUpdateCheck(true, true));
       } finally {
         bgChecking = false;
       }

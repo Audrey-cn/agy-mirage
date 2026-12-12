@@ -107,7 +107,10 @@ export default function UpstreamsVault({startAdding,onAddingStarted,upstreams,sa
    const isOrch=s.kind==='orchestrator'||!!s.synergy?.enabled;
    const nextTargets=s.targets.filter(x=>x.upstreamId!==u.id);
    if(!isOrch&&!nextTargets.length&&s.targets.some(x=>x.upstreamId===u.id))return [];
-   const nextSynergy=s.synergy?{...s.synergy,auxiliaryRoles:s.synergy.auxiliaryRoles?.filter(r=>r.target.upstreamId!==u.id)}:undefined;
+   const nextSynergy=s.synergy?{...s.synergy,
+    executorTarget:s.synergy.executorTarget?.upstreamId===u.id?undefined:s.synergy.executorTarget,
+    visionTarget:s.synergy.visionTarget?.upstreamId===u.id?undefined:s.synergy.visionTarget,
+    auxiliaryRoles:s.synergy.auxiliaryRoles?.filter(r=>r.target.upstreamId!==u.id)}:undefined;
    return [{...s,targets:nextTargets,...(nextSynergy?{synergy:nextSynergy}:{})}];
   });
   const nextDefault=slots.some(s=>s.slotId===routes.defaultSlotId)?routes.defaultSlotId:(slots[0]?.slotId||'');

@@ -1,11 +1,16 @@
-import {useState} from 'react';
-import {Check, Copy, ExternalLink, Layers, Sparkles} from 'lucide-react';
-import type {Routes} from '../api/client';
-import {useI18n} from '../i18n.js';
+import { useState } from 'react';
+import { Box, Check, ChevronDown, Copy, ExternalLink, Layers, Sparkles } from 'lucide-react';
+import { clientModelIds, discoverableSlots } from '../../../core/src/sanitizer/effort';
+import { Prompt } from './Workspace';
+import { isGroup } from '../orchestration';
+import type { Routes } from '../api/client';
+import { useI18n } from '../i18n.js';
+
+export { clientModelIds };
 
 export interface EcosystemDeckProps {
-  getKey: () => Promise<{key:string}>;
-  status: {host: string; port: number} | null;
+  getKey: () => Promise<{ key: string }>;
+  status: { host: string; port: number } | null;
   routes: Routes;
   ccSwitchDetected?: boolean;
 }
@@ -19,19 +24,182 @@ interface DeepLinkTarget {
   requiresModel?: boolean;
 }
 
-const CC_SWITCH_TARGETS: DeepLinkTarget[] = [
-  {app: 'claude', labelZh: 'Claude Code', labelEn: 'Claude Code', endpointType: 'anthropic'},
-  {app: 'claude-desktop', labelZh: 'Claude Desktop', labelEn: 'Claude Desktop', endpointType: 'anthropic', apiFormat: 'anthropic'},
-  {app: 'codex', labelZh: 'Codex (Desktop / CLI)', labelEn: 'Codex (Desktop / CLI)', endpointType: 'openai'},
-  {app: 'gemini', labelZh: 'Gemini CLI', labelEn: 'Gemini CLI', endpointType: 'google'},
-  {app: 'opencode', labelZh: 'OpenCode', labelEn: 'OpenCode', endpointType: 'openai'},
-  {app: 'pi', labelZh: 'Pi / Pi Desktop', labelEn: 'Pi / Pi Desktop', endpointType: 'openai', requiresModel: true},
-  {app: 'grokbuild', labelZh: 'Grok Build', labelEn: 'Grok Build', endpointType: 'openai'},
-  {app: 'hermes', labelZh: 'Hermes', labelEn: 'Hermes', endpointType: 'openai'},
+export const CC_SWITCH_TARGETS: DeepLinkTarget[] = [
+  { app: 'claude', labelZh: 'Claude Code', labelEn: 'Claude Code', endpointType: 'anthropic' },
+  {
+    app: 'claude-desktop',
+    labelZh: 'Claude Desktop',
+    labelEn: 'Claude Desktop',
+    endpointType: 'anthropic',
+    apiFormat: 'anthropic',
+  },
+  {
+    app: 'codex',
+    labelZh: 'Codex (Desktop / CLI)',
+    labelEn: 'Codex (Desktop / CLI)',
+    endpointType: 'openai',
+  },
+  { app: 'gemini', labelZh: 'Gemini CLI', labelEn: 'Gemini CLI', endpointType: 'google' },
+  { app: 'opencode', labelZh: 'OpenCode', labelEn: 'OpenCode', endpointType: 'openai' },
+  {
+    app: 'pi',
+    labelZh: 'Pi / Pi Desktop',
+    labelEn: 'Pi / Pi Desktop',
+    endpointType: 'openai',
+    requiresModel: true,
+  },
+  { app: 'grokbuild', labelZh: 'Grok Build', labelEn: 'Grok Build', endpointType: 'openai' },
+  { app: 'hermes', labelZh: 'Hermes', labelEn: 'Hermes', endpointType: 'openai' },
 ];
 
-export default function EcosystemDeck({getKey, status, routes, ccSwitchDetected}: EcosystemDeckProps) {
-  const {lang} = useI18n();
+export function ccSwitchLink(target: DeepLinkTarget, rootUrl: string, model?: string) {
+  const params = new URLSearchParams({
+    resource: 'provider',
+    app: target.app,
+    name: 'Mirage Local',
+    endpoint: target.endpointType === 'openai' ? rootUrl + '/v1' : rootUrl,
+    apiKey: 'replace-with-local-key',
+  });
+  if (target.apiFormat) params.set('apiFormat', target.apiFormat);
+  if (target.requiresModel) {
+    if (!model) throw Error('Missing model ID');
+    params.set('model', model);
+  }
+  return `ccswitch://v1/import?${params.toString()}`;
+}
+
+function ClientModels({
+  routes,
+  models,
+  copied,
+  copy,
+}: {
+  routes: Routes;
+  models: ReturnType<typeof discoverableSlots<Routes['slots'][number]>>;
+  copied: string;
+  copy: (id: string, text: string) => void;
+}) {
+  const { lang } = useI18n();
+  const zh = lang === 'zh';
+  const [query, setQuery] = useState('');
+  const [collapsed, setCollapsed] = useState(false);
+  const term = query.trim().toLowerCase();
+  const { conflicts, groups } = models;
+  const count = groups.reduce((n, group) => n + group.ids.length, 0);
+  const visible = !term
+    ? groups
+    : groups
+        .map(({ slot, ids }) => ({
+          slot,
+          ids: slot.displayName.toLowerCase().includes(term)
+            ? ids
+            : ids.filter((id) => id.toLowerCase().includes(term)),
+        }))
+        .filter((group) => group.ids.length);
+
+  return (
+    <section className="eco-models" aria-labelledby="eco-model-title">
+      <div className="eco-model-heading">
+        <h3 id="eco-model-title">
+          {zh ? '可用模型' : 'Available models'} <span className="tabular-nums">
+              {routes.slots.length} {zh ? '个槽位' : 'slots'} · {count} ID
+            </span>
+        </h3>
+        {!collapsed && count > 0 && (count > 5 || query) && (
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={zh ? '搜索名称或 ID' : 'Search name or ID'}
+            aria-label={zh ? '搜索名称或 ID' : 'Search name or ID'}
+          />
+        )}
+        {count > 0 && (
+          <button
+            type="button"
+            className="text-button"
+            aria-expanded={!collapsed}
+            aria-controls="eco-model-ids"
+            onClick={() => setCollapsed(!collapsed)}
+          >
+            {collapsed ? (zh ? '展开' : 'Show') : zh ? '收起' : 'Hide'} <ChevronDown size={14} />
+          </button>
+        )}
+      </div>
+      {conflicts.length > 0 && (
+        <p role="alert" className="error">
+          {zh ? '以下槽位使用了保留的档位后缀，请在模型路由中重命名' : 'Rename slots with reserved effort suffixes in Model routing'} · {conflicts.map(s => s.slotId).join(', ')}
+        </p>
+      )}
+      <div id="eco-model-ids" hidden={collapsed && count > 0}>
+        {!count && !conflicts.length ? (
+          <p>
+            {zh
+              ? '在「模型路由」中新建路由后，模型 ID 会显示在这里。'
+              : 'Create a route in Model routing to see its model ID here.'}
+          </p>
+        ) : (
+          <>
+            <p>
+              {zh
+                ? '客户端可通过 /v1/models 自动获取模型 ID。'
+                : 'Clients can discover model IDs at /v1/models.'}
+            </p>
+            {visible.length === 0 ? (
+              <p role="status">{zh ? '没有匹配的模型' : 'No matching models'}</p>
+            ) : (
+              <div className="eco-param-table">
+                {visible.map(({ slot, ids }) => {
+                  const Icon = isGroup(slot) ? Layers : Box;
+                  const same = ids.length === 1 && ids[0] === slot.displayName;
+                  return (
+                    <div className={'eco-model-row' + (same ? ' same-id' : '')} key={slot.slotId}>
+                      <div className="eco-model-name">
+                        <Icon
+                          size={15}
+                          aria-label={
+                            isGroup(slot)
+                              ? zh
+                                ? '协同编排'
+                                : 'Orchestration'
+                              : zh
+                                ? '模型槽位'
+                                : 'Model slot'
+                          }
+                        />
+                        {same ? <code>{slot.displayName}</code> : <strong>{slot.displayName}</strong>}
+                        {routes.defaultSlotId === slot.slotId && <small>{zh ? '默认' : 'Default'}</small>}
+                      </div>
+                      <div className="eco-model-values">
+                        {ids.map((id) => (
+                          <div key={id} className="eco-model-value" data-model-id={id}>
+                            {!same && <code>{id}</code>}
+                            <button
+                              type="button"
+                              className="text-button"
+                              onClick={() => copy('slot-' + id, id)}
+                              aria-label={(zh ? '复制模型 ID ' : 'Copy model ID ') + id}
+                            >
+                              {copied === 'slot-' + id ? <Check size={14} /> : <Copy size={14} />}
+                              {copied === 'slot-' + id ? (zh ? '已复制' : 'Copied') : zh ? '复制' : 'Copy'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export default function EcosystemDeck({ getKey, status, routes, ccSwitchDetected }: EcosystemDeckProps) {
+  const { lang } = useI18n();
   const L = (zh: string, en: string) => (lang === 'zh' ? zh : en);
   const [copied, setCopied] = useState('');
 
@@ -39,9 +207,7 @@ export default function EcosystemDeck({getKey, status, routes, ccSwitchDetected}
   const port = status?.port ?? 18765;
   const openaiUrl = `http://${host}:${port}/v1`;
   const rootUrl = `http://${host}:${port}`;
-  const [selectedModel,setSelectedModel]=useState('');
-  const [allModels,setAllModels]=useState(false);
-  const fallbackModel = routes.slots.find(s=>s.slotId===selectedModel)?.slotId || routes.defaultSlotId || routes.slots[0]?.slotId || 'deepseek-flash';
+  const [importTarget, setImportTarget] = useState<DeepLinkTarget | null>(null);
 
   const copyText = async (id: string, text: string) => {
     try {
@@ -52,77 +218,90 @@ export default function EcosystemDeck({getKey, status, routes, ccSwitchDetected}
       return;
     }
     setCopied(id);
-    setTimeout(() => setCopied(c => (c === id ? '' : c)), 1800);
+    setTimeout(() => setCopied((c) => (c === id ? '' : c)), 1800);
   };
 
-  const buildDeepLink = (target: DeepLinkTarget) => {
-    const endpoint = target.endpointType === 'openai' ? openaiUrl : rootUrl;
-    const params = new URLSearchParams({
-      resource: 'provider',
-      app: target.app,
-      name: 'Mirage Local',
-      endpoint,
-      apiKey: 'replace-with-local-key',
-    });
-    if (target.apiFormat) params.set('apiFormat', target.apiFormat);
-    // CC Switch enforces a non-empty model parameter on Pi deep links.
-    if (target.requiresModel) params.set('model', fallbackModel);
-    return `ccswitch://v1/import?${params.toString()}`;
-  };
-
+  const models = discoverableSlots(routes.slots);
   const launchDeepLink = (target: DeepLinkTarget) => {
-    window.location.href = buildDeepLink(target);
+    if (target.requiresModel) {
+      const ids = models.groups.flatMap(group => group.ids);
+      if (ids.length !== 1) {
+        setImportTarget(target);
+        return;
+      }
+      window.location.href = ccSwitchLink(target, rootUrl, ids[0]);
+      return;
+    }
+    window.location.href = ccSwitchLink(target, rootUrl);
   };
 
   const envSnippet = `# Anthropic (Claude Code)\nexport ANTHROPIC_BASE_URL="${rootUrl}"\nexport ANTHROPIC_AUTH_TOKEN="<LOCAL_KEY>"\n\n# OpenAI Compatible\nexport OPENAI_BASE_URL="${openaiUrl}"\nexport OPENAI_API_KEY="<LOCAL_KEY>"`;
 
-  const paramRows: Array<{id: string; label: string; hint?: string; value: string}> = [
-    {id: 'oai', label: L('OpenAI / Responses 入口', 'OpenAI / Responses'), hint: L('同时支持 /v1/chat/completions 与 Codex /v1/responses', 'Supports both /v1/chat/completions & Codex /v1/responses'), value: openaiUrl},
-    {id: 'root', label: L('Anthropic / Google 原生入口', 'Anthropic / Google Native'), hint: L('支持 Claude Code (/v1/messages + count_tokens) 与 Gemini CLI', 'Supports Claude Code (/v1/messages + count_tokens) & Gemini CLI'), value: rootUrl},
-    {id: 'key', label: L('本机接入密钥', 'Local access key'), hint: L('旧占位符已失效，请复制并更新客户端。仅交给可信应用。', 'Replace legacy placeholders. Share only with trusted apps.'), value: '<LOCAL_KEY>'},
-    ...routes.slots.filter(s=>allModels||s.slotId===fallbackModel).map(s => ({
-      id: `slot-${s.slotId}`,
-      label: L('Model ID', 'Model ID'),
-      hint: s.displayName && s.displayName !== s.slotId ? s.displayName : L('已开放 /v1/models 自动抓取', 'Auto-fetched via /v1/models'),
-      value: s.slotId,
-    })),
+  const paramRows: Array<{ id: string; label: string; hint?: string; value: string }> = [
+    {
+      id: 'oai',
+      label: L('OpenAI / Responses 入口', 'OpenAI / Responses'),
+      hint: L(
+        '同时支持 /v1/chat/completions 与 Codex /v1/responses',
+        'Supports both /v1/chat/completions & Codex /v1/responses',
+      ),
+      value: openaiUrl,
+    },
+    {
+      id: 'root',
+      label: L('Anthropic / Google 原生入口', 'Anthropic / Google Native'),
+      hint: L(
+        '支持 Claude Code (/v1/messages + count_tokens) 与 Gemini CLI',
+        'Supports Claude Code (/v1/messages + count_tokens) & Gemini CLI',
+      ),
+      value: rootUrl,
+    },
+    {
+      id: 'key',
+      label: L('本机接入密钥', 'Local access key'),
+      hint: L(
+        '仅提供给可信应用，替换客户端中的占位符。',
+        'Replace legacy placeholders. Share only with trusted apps.',
+      ),
+      value: '<LOCAL_KEY>',
+    },
   ];
 
   return (
-    <div style={{display: 'grid', gap: 14}}>
-      <div className="view-heading">
-        <div>
-          <p style={{margin: '4px 0 0', fontSize: 12}}>
-            {L(
-              '本机网关可以独立使用，无需接管 Antigravity。',
-              'Runs standalone without Antigravity takeover. Point any local client to these loopback parameters to share Anti-Drop retries, Multi-Key Pool, and Prompt Caching.',
-            )}
-          </p>
+    <div className="eco-page">
+      <p className="eco-intro">
+        {L(
+          '本机网关可以独立使用，无需接管 Antigravity。',
+          'Use the local gateway without taking over Antigravity.',
+        )}
+      </p>
+      <div className="panel" style={{ display: 'grid', gap: 10 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+          }}
+        >
+          <strong style={{ fontSize: 13.5 }}>{L('本机接入参数', 'Universal Local Parameters')}</strong>
+          <span className="mini-tag green">{L('仅限本机', 'Loopback only')}</span>
         </div>
-      </div>
 
-      {/* Card 1: Clean aligned parameter table */}
-      <div className="panel" style={{display: 'grid', gap: 10}}>
-        <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8}}>
-          <strong style={{fontSize: 13.5}}>{L('本机通用接入参数', 'Universal Local Parameters')}</strong>
-          <span className="mini-tag green">{L('仅限 127.0.0.1 回环 · 零污染', '127.0.0.1 Loopback Only')}</span>
-        </div>
-
-        {copied==='error'&&<div role="alert">{L('复制失败，请检查剪贴板权限','Copy failed. Check clipboard permissions.')}</div>}
-        {routes.slots.length>1&&<div className="model-chooser">
-          <label>{L('接入模型','Model')}<select value={fallbackModel} onChange={e=>setSelectedModel(e.target.value)}>
-            {routes.slots.map(s=><option key={s.slotId} value={s.slotId}>{s.displayName} · {s.slotId}</option>)}
-          </select></label>
-          <button className="text-button" aria-expanded={allModels} onClick={()=>setAllModels(!allModels)}>{allModels?L('仅显示所选模型','Selected only'):L('全部模型 ID','All model IDs')}</button>
-        </div>}
+        {copied === 'error' && (
+          <div role="alert">
+            {L('复制失败，请检查剪贴板权限', 'Copy failed. Check clipboard permissions.')}
+          </div>
+        )}
         <div className="eco-param-table">
-          {paramRows.map(row => (
+          {paramRows.map((row) => (
             <div className="eco-param-row" key={row.id}>
               <div className="eco-param-label">
                 <strong>{row.label}</strong>
                 {row.hint && <small className="muted">{row.hint}</small>}
               </div>
-              <code className="eco-param-value">{row.id==='key'?'••••••••':row.value}</code>
+              <code className="eco-param-value">{row.id === 'key' ? '••••••••' : row.value}</code>
               <button
                 type="button"
                 className="secondary-button eco-param-copy"
@@ -134,48 +313,100 @@ export default function EcosystemDeck({getKey, status, routes, ccSwitchDetected}
             </div>
           ))}
         </div>
+        <ClientModels routes={routes} models={models} copied={copied} copy={copyText} />
       </div>
 
-      {/* Card 2: One-click CC Switch Deep Link Bridge */}
-      <div className="panel" style={{display: 'grid', gap: 12}}>
-        <div style={{display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap'}}>
-          <Layers size={15} style={{color: 'var(--accent)'}} />
-          <strong style={{fontSize: 13.5}}>{L('一键无感联动 CC Switch', '1-Click Bridge to CC Switch')}</strong>
-          {ccSwitchDetected && <span className="mini-tag green">{L('已检测到本机 CC Switch', 'CC Switch Detected')}</span>}
+      {importTarget && (
+        <Prompt title={L('为 Pi 选择模型', 'Choose a model for Pi')} close={() => setImportTarget(null)}>
+          {!models.groups.length ? (
+            <p>
+              {L(
+                'Pi 需要模型 ID，请先在「模型路由」中新建路由。',
+                'Pi requires a model ID. Create a route in Model routing first.',
+              )}
+            </p>
+          ) : (
+            <div className="eco-pi-models">
+              {models.groups.flatMap(({ slot, ids }) =>
+                ids.map((id) => (
+                  <button
+                    type="button"
+                    key={id}
+                    className="secondary-button"
+                    onClick={() => {
+                      window.location.href = ccSwitchLink(importTarget, rootUrl, id);
+                      setImportTarget(null);
+                    }}
+                  >
+                    <span>
+                      {slot.displayName !== id && <strong>{slot.displayName}</strong>}
+                      <code>{id}</code>
+                    </span>
+                    <ExternalLink size={14} />
+                  </button>
+                )),
+              )}
+            </div>
+          )}
+        </Prompt>
+      )}
+
+      <div className="panel" style={{ display: 'grid', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <Layers size={15} style={{ color: 'var(--accent)' }} />
+          <strong style={{ fontSize: 13.5 }}>{L('导入到 CC Switch', 'Import to CC Switch')}</strong>
+          {ccSwitchDetected && (
+            <span className="mini-tag green">{L('已检测到本机 CC Switch', 'CC Switch Detected')}</span>
+          )}
         </div>
 
-        <p style={{margin: 0, fontSize: 12}}>
+        <p style={{ margin: 0, fontSize: 12 }}>
           {L(
-            '打开 CC Switch 后，请用上方复制的本机接入密钥替换占位符，再保存。密钥不会写入跳转链接。',
-            'Replace the placeholder with your local access key in CC Switch before saving. Links never contain the key.',
+            '请先关闭「导入后立即切换」，导入后编辑 Mirage Local，用上方的本机接入密钥替换占位符，保存后再启用。链接不含真实密钥。',
+            'Leave immediate switching off. After import, edit Mirage Local and replace the placeholder with your local access key. Save before enabling. The link contains no real key.',
           )}
         </p>
 
         <div className="eco-deeplink-grid">
-          {CC_SWITCH_TARGETS.map(target => (
+          {CC_SWITCH_TARGETS.map((target) => (
             <button
               key={target.app}
               type="button"
               className="secondary-button eco-deeplink-btn"
               onClick={() => launchDeepLink(target)}
             >
-              <Sparkles size={13} style={{color: 'var(--accent)', flexShrink: 0}} />
+              <Sparkles size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
               <span>{lang === 'zh' ? target.labelZh : target.labelEn}</span>
-              <ExternalLink size={12} style={{marginLeft: 'auto', opacity: 0.55}} />
+              <ExternalLink size={12} style={{ marginLeft: 'auto', opacity: 0.55 }} />
             </button>
           ))}
         </div>
 
-        <details className="disclosure" style={{marginTop: 2}}>
-          <summary>{L('未安装 CC Switch？查看终端环境变量速查', 'No CC Switch? View CLI environment variables')}</summary>
+        <details className="disclosure" style={{ marginTop: 2 }}>
+          <summary>
+            {L('未安装 CC Switch？查看终端环境变量速查', 'No CC Switch? View CLI environment variables')}
+          </summary>
           <div className="disclosure-body">
-            <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8}}>
-              <small className="muted">{L('复制到终端或 ~/.zshrc 即可直接走 Mirage 本地网关', 'Paste into your terminal or ~/.zshrc')}</small>
-              <button type="button" className="secondary-button" style={{padding: '4px 10px', fontSize: 11.5}} onClick={() => copyText('env', envSnippet)}>
-                {copied === 'env' ? <Check size={12} /> : <Copy size={12} />} {copied === 'env' ? L('已复制', 'Copied') : L('复制全部', 'Copy all')}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <small className="muted">
+                {L(
+                  '复制到终端或 ~/.zshrc 即可直接走 Mirage 本地网关',
+                  'Paste into your terminal or ~/.zshrc',
+                )}
+              </small>
+              <button
+                type="button"
+                className="secondary-button"
+                style={{ padding: '4px 10px', fontSize: 11.5 }}
+                onClick={() => copyText('env', envSnippet)}
+              >
+                {copied === 'env' ? <Check size={12} /> : <Copy size={12} />}{' '}
+                {copied === 'env' ? L('已复制', 'Copied') : L('复制全部', 'Copy all')}
               </button>
             </div>
-            <pre className="eco-snippet" style={{paddingRight: 12}}>{envSnippet}</pre>
+            <pre className="eco-snippet" style={{ paddingRight: 12 }}>
+              {envSnippet}
+            </pre>
           </div>
         </details>
       </div>

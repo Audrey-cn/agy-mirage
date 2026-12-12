@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWrite, isMissing } from "../config/atomic.js";
-import type { InspectorRecord, SanitizerAuditEvent } from "../types.js";
+import type { InspectorRecord, SanitizerAuditEvent, StreamMetrics } from "../types.js";
 
-export interface RedactedErrorLogEntry {
+export interface RedactedErrorLogEntry extends StreamMetrics {
+  continuity?: InspectorRecord["continuity"];
   id: string;
   timestamp: string;
   slotId: string;
@@ -37,6 +38,13 @@ export function toRedactedErrorEntry(record: InspectorRecord): RedactedErrorLogE
     isStream: record.isStream,
     statusCode: record.statusCode,
     ...(record.ttfbMs !== undefined ? { ttfbMs: Math.round(record.ttfbMs) } : {}),
+    retryAfterSeconds: record.retryAfterSeconds,
+    hasToolResult: record.hasToolResult,
+    responseState: record.responseState,
+    firstOutputMs: record.firstOutputMs,
+    thinkingMs: record.thinkingMs,
+    maxIdleMs: record.maxIdleMs,
+    continuity: record.continuity,
     totalMs: Math.round(record.totalMs),
     hasImages: record.hasImages,
     imageCount: record.imageCount,
@@ -91,9 +99,10 @@ export class ErrorLogStore {
   recordIfNotable(record: InspectorRecord): void {
     const hasNotableAudit = record.sanitizations.some(
       a => a.rule === "failover_triggered" || a.rule === "context_overflow_failover" || a.rule === "prompt_cache_downgraded" || a.rule === "thinking_runaway_rescued" || a.rule === "continuation_stopped" ||
-        a.rule === "tool_arguments_missing" || a.rule === "response_control_filtered",
+        a.rule === "tool_arguments_missing" || a.rule === "response_control_filtered" || a.rule === "rate_limited",
     );
-    if (record.statusCode < 400 && !hasNotableAudit) return;
+    const interrupted = record.continuity && ["stalled", "blocked", "incomplete"].includes(record.continuity.state);
+    if (record.statusCode < 400 && !hasNotableAudit && !interrupted) return;
     this.entries.push(toRedactedErrorEntry(record));
     if (this.entries.length > MAX_ERROR_LOGS) {
       this.entries = this.entries.slice(-MAX_ERROR_LOGS);

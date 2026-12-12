@@ -1,12 +1,14 @@
+import { automaticContext } from "./group-context.js";
+import { parseModelEffort } from "../sanitizer/effort.js";
 import { rmSync, mkdirSync, readFileSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { atomicWrite, isMissing, jsonText, object } from "../config/atomic.js";
 import {
-  DEFAULT_SANITIZER_FLAGS, type MaskedUpstreamProfile, type RoutesConfig, type UpstreamProtocol, type UpstreamsConfig,
+  DEFAULT_SANITIZER_FLAGS, type ModelSlot, type MaskedUpstreamProfile, type RoutesConfig, type UpstreamProtocol, type UpstreamsConfig,
 } from "../types.js";
 
-export interface BridgeStoreOptions { dataDir?: string; watch?: boolean }
+export interface BridgeStoreOptions { dataDir?: string; watch?: boolean; syncRoutes?: (routes: RoutesConfig) => void }
 export const DEFAULT_DATA_DIR = join(homedir(), ".agy-mirage");
 const MASK = "********";
 
@@ -34,7 +36,7 @@ function validateRouteTarget(value: unknown): void {
   }
 }
 
-export function validateRoutes(value: unknown): RoutesConfig {
+export function validateRoutes(value: unknown, legacyIds = new Set<string>()): RoutesConfig {
   const config = object(value);
   if (config.version !== 1 || !Array.isArray(config.slots) || typeof config.defaultSlotId !== "string") {
     throw new Error("Invalid routes configuration");
@@ -46,6 +48,10 @@ export function validateRoutes(value: unknown): RoutesConfig {
         !positiveNumber(slot.maxTokens) || !positiveNumber(slot.maxOutputTokens) ||
         !Number.isSafeInteger(2 * slot.maxOutputTokens) || typeof slot.supportsImages !== "boolean" ||
         !Array.isArray(slot.targets)) throw new Error("Invalid model slot");
+    // Both @high and @effort-high are parsed before the router selects a slot.
+    if (parseModelEffort(slot.slotId).effort && !legacyIds.has(slot.slotId)) {
+      throw new Error("Reserved thinking effort suffix in slot ID");
+    }
     ids.add(slot.slotId);
     if (slot.effortVariants !== undefined) {
       if (!Array.isArray(slot.effortVariants)) throw new Error("Invalid effort variants");
@@ -58,6 +64,7 @@ export function validateRoutes(value: unknown): RoutesConfig {
       }
     }
     for (const target of slot.targets) validateRouteTarget(target);
+    if (slot.autoContext !== undefined && typeof slot.autoContext !== "boolean") throw new Error("Invalid context mode");
     if (slot.kind !== undefined && slot.kind !== "slot" && slot.kind !== "orchestrator") {
       throw new Error("Invalid slot kind");
     }
@@ -155,6 +162,9 @@ function validateUpstreams(value: unknown, previous?: UpstreamsConfig): Upstream
         profile.continuationMode !== "adaptive" && profile.continuationMode !== "off") {
       throw new Error("Invalid upstream continuationMode");
     }
+    if (profile.thoughtPolicy !== undefined && profile.thoughtPolicy !== "responsive") {
+      throw new Error("Invalid upstream thoughtPolicy");
+    }
     if (profile.maxThoughtChars !== undefined &&
         (typeof profile.maxThoughtChars !== "number" || !Number.isSafeInteger(profile.maxThoughtChars) ||
           profile.maxThoughtChars < 0 || profile.maxThoughtChars > 2_000_000)) {
@@ -201,6 +211,7 @@ function validateUpstreams(value: unknown, previous?: UpstreamsConfig): Upstream
       anthropicVersion: profile.anthropicVersion, ttfbTimeoutMs: profile.ttfbTimeoutMs,
       ...(profile.streamIdleTimeoutMs !== undefined ? { streamIdleTimeoutMs: profile.streamIdleTimeoutMs } : {}),
       ...(profile.continuationMode !== undefined ? { continuationMode: profile.continuationMode } : {}),
+      ...(profile.thoughtPolicy !== undefined ? { thoughtPolicy: profile.thoughtPolicy } : {}),
       ...(profile.maxThoughtChars !== undefined ? { maxThoughtChars: profile.maxThoughtChars } : {}),
       ...(profile.networkMode ? { networkMode: profile.networkMode } : {}),
       sanitizer,
@@ -225,7 +236,7 @@ export class BridgeStore {
   private upstreams: UpstreamsConfig = { version: 1, upstreams: [] };
   private watcher?: FSWatcher;
 
-  constructor(options: BridgeStoreOptions = {}) {
+  constructor(private readonly options: BridgeStoreOptions = {}) {
     this.dataDir = options.dataDir ?? DEFAULT_DATA_DIR;
     this.recoverImport();
     this.reload();
@@ -279,6 +290,28 @@ export class BridgeStore {
         if (target && !ids.has(target.upstreamId)) throw new Error("Unknown upstream in import");
       }
     }
+    this.commit(next, routing, sync);
+  }
+
+  // Derive before writing so the UI, tray and import paths share the same validation.
+  private commit(next: UpstreamsConfig, routing: RoutesConfig, sync = this.options.syncRoutes): void {
+    let writeRoutes = routing !== this.routes;
+    if (!writeRoutes) routing = structuredClone(routing);
+    for (const slot of routing.slots) {
+      if (!slot.autoContext || !(slot.kind === "orchestrator" || slot.synergy?.enabled)) continue;
+      const context = automaticContext(slot, next.upstreams);
+      if (context < slot.maxOutputTokens * 2) throw new Error("Automatic window too small for output limit");
+      if (slot.maxTokens !== context) {
+        slot.maxTokens = context;
+        writeRoutes = true;
+      }
+    }
+    if (!writeRoutes) {
+      if (next === this.upstreams) return;
+      atomicWrite(join(this.dataDir, "upstreams.json"), jsonText(next));
+      this.upstreams = next;
+      return;
+    }
     const snapshot: Record<string, string | null> = {};
     for (const name of ["upstreams.json", "routes.json"]) {
       try { snapshot[name] = readFileSync(join(this.dataDir, name), "utf8"); }
@@ -287,11 +320,9 @@ export class BridgeStore {
     const journal = join(this.dataDir, ".import-rollback.json");
     atomicWrite(journal, jsonText(snapshot), true);
     try {
-      if (upstreams !== undefined) atomicWrite(join(this.dataDir, "upstreams.json"), jsonText(next));
-      if (routes !== undefined) {
-        atomicWrite(join(this.dataDir, "routes.json"), jsonText(routing));
-        sync(routing);
-      }
+      if (next !== this.upstreams) atomicWrite(join(this.dataDir, "upstreams.json"), jsonText(next));
+      atomicWrite(join(this.dataDir, "routes.json"), jsonText(routing));
+      sync?.(routing);
       rmSync(journal);
       this.upstreams = next;
       this.routes = routing;
@@ -302,16 +333,14 @@ export class BridgeStore {
   }
 
   setRoutes(value: unknown): RoutesConfig {
-    const routes = structuredClone(validateRoutes(value));
-    atomicWrite(join(this.dataDir, "routes.json"), jsonText(routes));
-    this.routes = routes;
+    const existing = new Set(this.routes.slots.map(s => s.slotId));
+    this.commit(this.upstreams, structuredClone(validateRoutes(value, existing)));
     return this.getRoutes();
   }
 
   setUpstreams(value: unknown): ReturnType<BridgeStore["getMaskedUpstreams"]> {
     const upstreams = validateUpstreams(value, this.upstreams);
-    atomicWrite(join(this.dataDir, "upstreams.json"), jsonText(upstreams));
-    this.upstreams = upstreams;
+    this.commit(upstreams, this.routes);
     return this.getMaskedUpstreams();
   }
 
@@ -334,7 +363,10 @@ export class BridgeStore {
   private reload(file?: string): void {
     if (!file || file === "routes.json") {
       try {
-        this.routes = validateRoutes(JSON.parse(readFileSync(join(this.dataDir, "routes.json"), "utf8")));
+        const raw = JSON.parse(readFileSync(join(this.dataDir, "routes.json"), "utf8"));
+        // Load legacy names for repair. Ambiguous requests are rejected by the gateway.
+        const ids = new Set<string>(Array.isArray(raw?.slots) ? raw.slots.map((s: ModelSlot) => s.slotId) : []);
+        this.routes = validateRoutes(raw, ids);
       } catch (error) {
         if (!isMissing(error)) throw error;
       }

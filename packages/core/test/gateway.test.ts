@@ -112,6 +112,43 @@ function openAIAnswer(text: string) {
 }
 
 describe("Mirage gateway", () => {
+  it.each([
+    [2048, "low", 1024], [4096, "max", 2048], [1024, "low", 0], [1025, "max", 0],
+  ] as const)("reserves answer space within the responsive %i output budget", (limit, effort, expected) => {
+    const u = { ...profile("shared", "anthropic", "https://fixture.invalid"), thoughtPolicy: "responsive" as const };
+    const request = buildAnthropicRequest("unknown", { ...multimodal, generationConfig: { maxOutputTokens: limit } },
+      true, u, { effort }, []);
+    expect(request.max_tokens).toBe(limit);
+    expect(request.thinking).toEqual(expected ? { type: "enabled", budget_tokens: expected } : { type: "disabled" });
+  });
+
+  it.each([0, 512, 4096])("honors responsive thinking constraints when the explicit budget is %i", thinkingBudget => {
+    const u = { ...profile("shared", "anthropic", "https://fixture.invalid"), thoughtPolicy: "responsive" as const };
+    const request = buildAnthropicRequest("unknown", { ...multimodal,
+      generationConfig: { maxOutputTokens: 4096, thinkingConfig: { thinkingBudget } } }, false, u, {}, []);
+    expect(request.max_tokens).toBe(4096);
+    expect(request.thinking).toEqual(thinkingBudget < 1024 ? { type: "disabled" } : { type: "enabled", budget_tokens: 2048 });
+  });
+
+  it("uses the smallest slot, target and provider cap, keeping a compatible explicit thinking budget", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const url = await mock((_req, res, body) => {
+      sent.push(body);
+      emit(res, [{ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+        { type: "message_delta", delta: { stop_reason: "end_turn" } }]);
+    });
+    const u = profile("shared", "anthropic", url);
+    u.thoughtPolicy = "responsive";
+    u.sanitizer.maxOutputTokensCap = 5000;
+    const route = routes("shared");
+    route.slots[0]!.maxOutputTokens = 3000;
+    route.slots[0]!.targets[0]!.maxOutputTokensCap = 6000;
+    const { generate } = await setup([u], route);
+    await frames(await generate({ ...multimodal,
+      generationConfig: { maxOutputTokens: 8000, thinkingConfig: { thinkingBudget: 1800 } } }));
+    expect(sent[0]).toMatchObject({ max_tokens: 3000, thinking: { budget_tokens: 1800 } });
+  });
+
   it("streams OpenAI multimodal tools, repairs legacy schemas, retries and replays turn-two reasoning", async () => {
     const received: Array<Record<string, unknown>> = [];
     const upstreamUrl = await mock((req, res, body) => {
@@ -969,6 +1006,95 @@ describe("upstream model discovery", () => {
 });
 
 describe("anti-drop retry & upstream circuit breaker", () => {
+  it("retains first-pass usage and cools a 429 from a committed continuation without replay", async () => {
+    let calls = 0;
+    const url = await mock((_req, res) => {
+      if (++calls === 1) {
+        emit(res, [
+          { type: "message_start", message: { usage: { input_tokens: 10 } } },
+          { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "draft" } },
+          { type: "message_delta", delta: { stop_reason: "max_tokens" }, usage: { output_tokens: 7 } },
+        ]);
+      } else {
+        res.writeHead(429).end("Requests per minute exceeded");
+      }
+    });
+    const { generate, gateway } = await setup([{ ...profile("limited", "anthropic", url), continuationMode: "adaptive" }]);
+    const request = { contents: [{ role: "user", parts: [{ text: "answer" }] }] };
+    const result = await generate(request);
+    expect(result.status).toBe(200);
+    expect(await result.text()).toContain('"retryAfter":60');
+    const record = gateway.inspector.list()[0]!;
+    expect(record.statusCode).toBe(429);
+    expect(record.usage?.totalTokenCount).toBe(17);
+    expect(record.retryAfterSeconds).toBe(60);
+    expect(record.sanitizations.find(a => a.continuation)?.continuation).toMatchObject({
+      outcome: "failed", usageComplete: false, extra: 1,
+    });
+    expect((await generate(request)).status).toBe(429);
+    expect(calls).toBe(2);
+  });
+
+
+  it("keeps a TPM 429 out of context compaction and suppresses a second request until reset", async () => {
+    let calls = 0;
+    const url = await mock((_req, res) => {
+      calls++;
+      res.writeHead(429).end(JSON.stringify({ error: {
+        code: "ModelAccountTpmRateLimitExceeded", message: "Account token limit exceeded",
+      } }));
+    });
+    const { generate, gateway, admin } = await setup([profile("limited", "anthropic", url)]);
+    for (let i = 0; i < 2; i++) {
+      const res = await generate(multimodal);
+      expect(res.status).toBe(429);
+      expect(Number(res.headers.get("retry-after"))).toBeGreaterThanOrEqual(55);
+      expect(calls).toBe(1);
+    }
+    const estimate = await generate(multimodal, "mirage", "countTokens");
+    expect(estimate.status).toBe(200);
+    expect((await estimate.json()).totalTokens).toBeGreaterThan(0);
+    expect((await generate(multimodal)).status).toBe(429);
+    expect(calls).toBe(1);
+    const [first, next] = gateway.inspector.list();
+    expect(first?.failoverAttempts).toHaveLength(0);
+    expect(first?.sanitizations).toContainEqual(expect.objectContaining({ rule: "rate_limited", detail: expect.stringContaining("TPM") }));
+    expect(next?.sanitizations).toContainEqual(expect.objectContaining({ rule: "rate_limit_skipped" }));
+    await admin("circuits/reset", "POST", { upstreamId: "limited" });
+    expect((await generate(multimodal)).status).toBe(429);
+    expect(calls).toBe(2);
+  });
+
+  it("preserves Retry-After beyond the inline retry budget and keeps other models usable", async () => {
+    const seen: unknown[] = [];
+    const url = await mock((_req, res, body) => {
+      seen.push(body.model);
+      if (body.model === "remote-shared") res.writeHead(429, { "retry-after": "95" }).end("rate limited");
+      else emit(res, [openAIAnswer("ready")]);
+    });
+    const config = routes("shared");
+    config.slots.push({ ...config.slots[0]!, slotId: "other", targets: [{ upstreamId: "shared", model: "other-model" }] });
+    const { generate } = await setup([profile("shared", "openai", url)], config);
+    expect((await generate(multimodal)).headers.get("retry-after")).toBe("95");
+    expect(parts(await frames(await generate(multimodal, "other")))).toMatchObject([{ text: "ready" }]);
+    expect((await generate(multimodal)).status).toBe(429);
+    expect(seen).toEqual(["remote-shared", "other-model"]);
+  });
+
+  it("skips a cooling primary on later calls without counting a new upstream attempt", async () => {
+    let calls = 0;
+    const primary = await mock((_req, res) => {
+      calls++;
+      res.writeHead(429).end("Tokens per minute exceeded");
+    });
+    const backup = await mock((_req, res) => emit(res, [openAIAnswer("ready")]));
+    const { generate, gateway } = await setup([profile("a", "openai", primary), profile("b", "openai", backup)]);
+    for (let i = 0; i < 2; i++) expect(parts(await frames(await generate(multimodal)))).toMatchObject([{ text: "ready" }]);
+    expect(calls).toBe(1);
+    expect(gateway.inspector.list().map(row => row.failoverAttempts.length)).toEqual([1, 0]);
+  });
+
+
   it("silently retries single-target HTTP 429 (honoring Retry-After) and succeeds on the 3rd attempt", async () => {
     let calls = 0;
     const flaky = await mock((_req, res) => {
@@ -1573,4 +1699,82 @@ it("lets updates proceed with an open inspector but waits for model requests", a
   await (await request).text();
   expect(gateway.activeRequests).toBe(0);
   await stream.body?.cancel();
+});
+
+it("keeps automatic windows in sync through tray switches, edits and upstream defaults", async () => {
+  const long = { ...profile("long", "openai", "http://127.0.0.1:1"), defaultModel: "deepseek-flash" };
+  const short = { ...profile("short", "openai", "http://127.0.0.1:1"), defaultModel: "deepseek-chat" };
+  const config = routes("long");
+  const slot = config.slots[0]!;
+  slot.kind = "orchestrator";
+  slot.autoContext = true;
+  slot.targets[0]!.model = "";
+  const { gateway, dataDir, admin, url } = await setup([long, short], config);
+  gateway.takeover.takeover(gateway.store.getRoutes(), gateway.bridgeToken);
+  async function check(window: number) {
+    expect(gateway.store.getRoutes().slots[0]?.maxTokens).toBe(window);
+    expect(JSON.parse(readFileSync(join(dataDir, "routes.json"), "utf8")).slots[0].maxTokens).toBe(window);
+    expect(JSON.parse(readFileSync(join(dataDir, "fixture-config.json"), "utf8")).models.list[0].maxTokens).toBe(window);
+    const response = await fetch(url + "/v1beta/models", { headers: { "x-agy-bridge-token": gateway.bridgeToken } });
+    expect((await response.json()).models[0].inputTokenLimit).toBe(window);
+  }
+  await check(1_048_576);
+  expect((await admin("routes/primary", "POST", {
+    slotId: slot.slotId, previous: slot.targets, upstreamId: short.id,
+  })).status).toBe(200);
+  await check(131_072);
+  expect((await admin("routes", "PUT", config)).status).toBe(200);
+  await check(1_048_576);
+  long.defaultModel = "deepseek-chat";
+  expect((await admin("upstreams", "PUT", { version: 1, upstreams: [long, short] })).status).toBe(200);
+  await check(131_072);
+  slot.autoContext = false;
+  slot.maxTokens = 65_536;
+  expect((await admin("routes", "PUT", config)).status).toBe(200);
+  await check(65_536);
+});
+
+it("rejects new reserved slot IDs and rolls back a failed bridge sync", async () => {
+  const config = routes("long");
+  const { gateway, dataDir, admin } = await setup([profile("long", "openai", "http://127.0.0.1:1")], config);
+  for (const suffix of ["@high", "@effort-high", "@MAX"]) {
+    const collision = { ...config.slots[0]!, slotId: "mirage" + suffix, effortVariants: [] };
+    const result = await admin("routes", "PUT", { ...config, slots: [...config.slots, collision] });
+    expect(result.status).toBe(400);
+  }
+  const sync = vi.spyOn(gateway.takeover, "syncBridgedModels").mockImplementationOnce(() => { throw Error("disk"); });
+  try {
+    const changed = structuredClone(config);
+    changed.slots[0]!.maxTokens = 150_000;
+    expect((await admin("routes", "PUT", changed)).ok).toBe(false);
+    expect(gateway.store.getRoutes()).toEqual(config);
+    expect(JSON.parse(readFileSync(join(dataDir, "routes.json"), "utf8"))).toEqual(config);
+  } finally {
+    sync.mockRestore();
+  }
+});
+
+it("keeps old conflicting IDs editable without advertising or forwarding ambiguous requests", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "mirage-old-ids-"));
+  cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
+  const legacy = routes("old");
+  legacy.slots.push({ ...legacy.slots[0]!, slotId: "mirage@effort-high", effortVariants: [] });
+  writeFileSync(join(dataDir, "routes.json"), JSON.stringify(legacy));
+  const gateway = createMirageServer({ dataDir, port: 0, sandbox: true, watch: false,
+    configPath: join(dataDir, "fixture-config.json"), ccSwitchLiveStatePath: join(dataDir, "switch.json") });
+  cleanups.push(() => gateway.stop());
+  await gateway.start();
+  const base = "http://127.0.0.1:" + gateway.port;
+  const headers = { "x-agy-bridge-token": gateway.bridgeToken };
+  expect(gateway.store.getRoutes().slots).toHaveLength(2);
+  expect((await (await fetch(base + "/v1/models", { headers })).json()).data).toEqual([]);
+  const response = await fetch(base + "/v1beta/models/mirage@effort-high:generateContent", {
+    headers, method: "POST", body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "ping" }] }] }),
+  });
+  expect(response.status).toBe(409);
+  legacy.slots[1]!.slotId = "renamed";
+  gateway.store.setRoutes(legacy);
+  expect((await (await fetch(base + "/v1/models", { headers })).json()).data).toMatchObject([
+    { id: "mirage@effort-high" }, { id: "renamed" },
+  ]);
 });

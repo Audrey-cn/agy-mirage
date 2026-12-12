@@ -1,3 +1,4 @@
+import { resolveBuiltInGuardProfile } from '../../../core/src/sanitizer/thought-guard';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -81,10 +82,11 @@ function searchQualityInfo(provider: string, zh: boolean): {
 }
 
 const GUARD_PRESETS = [
-  { id: 'standard', zh: '标准推荐', en: 'Standard', chars: 28000, sec: 60, tipZh: 'DeepSeek / Claude / GPT 通用' },
-  { id: 'strict', zh: '严格防空转', en: 'Strict', chars: 12000, sec: 35, tipZh: 'MiniMax / 豆包等易长思考模型' },
-  { id: 'relaxed', zh: '宽松长思考', en: 'Relaxed', chars: 60000, sec: 120, tipZh: '复杂架构深度推理' },
-  { id: 'off', zh: '关闭', en: 'Off', chars: 0, sec: 0, tipZh: '不拦截' },
+  { id: 'short', chars: 16000, sec: 60 },
+  { id: 'standard', chars: 28000, sec: 60 },
+  { id: 'strict', chars: 12000, sec: 35 },
+  { id: 'relaxed', chars: 60000, sec: 120 },
+  { id: 'off', chars: 0, sec: 0 },
 ] as const;
 
 export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOpened,
@@ -191,10 +193,10 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
   useEffect(() => {
     const next: Record<string, { maxThoughtChars: number; streamIdleTimeoutSec: number }> = {};
     for (const u of upstreams) {
-      const autoStrict = /minimax|doubao|seed[-_]?thinking|qwq|deepseek[-_]?r1|reasoner/i.test(u.defaultModel ?? "") || /minimax\.cn/i.test(u.baseUrl);
+      const profile = resolveBuiltInGuardProfile(u.defaultModel ?? '', u.baseUrl);
       next[u.id] = {
-        maxThoughtChars: u.maxThoughtChars ?? (autoStrict ? 12000 : 28000),
-        streamIdleTimeoutSec: Math.round((u.streamIdleTimeoutMs ?? (autoStrict ? 35000 : 60000)) / 1000),
+        maxThoughtChars: u.maxThoughtChars ?? profile.maxThoughtChars,
+        streamIdleTimeoutSec: Math.round((u.streamIdleTimeoutMs ?? profile.streamIdleTimeoutMs) / 1000),
       };
     }
     setGuardDrafts(next);
@@ -249,17 +251,17 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
     }
   };
 
-  const handleSaveGuards = async (upstreamId: string, override?: { maxThoughtChars?: number; streamIdleTimeoutSec?: number }) => {
+  const handleSaveGuards = async (upstreamId: string, override?: { maxThoughtChars?: number; streamIdleTimeoutSec?: number }, responsive = false) => {
     const d = override ?? guardDrafts[upstreamId];
     if (!d) return;
     const next = upstreams.map(u => {
       if (u.id !== upstreamId) return u;
       if (d.maxThoughtChars === undefined && d.streamIdleTimeoutSec === undefined) {
-        const { maxThoughtChars: _m, streamIdleTimeoutMs: _s, ...rest } = u;
-        return rest;
+        const { maxThoughtChars: _m, streamIdleTimeoutMs: _s, thoughtPolicy: _p, ...rest } = u;
+        return responsive ? { ...rest, thoughtPolicy: 'responsive' as const } : rest;
       }
       return {
-        ...u,
+        ...u, thoughtPolicy: undefined,
         ...(d.maxThoughtChars !== undefined ? { maxThoughtChars: Math.max(0, Math.round(d.maxThoughtChars)) } : {}),
         ...(d.streamIdleTimeoutSec !== undefined ? { streamIdleTimeoutMs: Math.max(0, Math.round(d.streamIdleTimeoutSec * 1000)) } : {}),
       };
@@ -612,6 +614,9 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
               {zh ? '接续与工具纠错合计最多追加一次，可能额外计费。接续最长 60 秒，普通任务最多 2,048 个输出 token，高强度任务最多 4,096 个，原有较低上限优先。'
                 : 'One extra generation at most for continuation or tool correction. Charges may apply. Continuations allow 60 s and up to 2,048 output tokens, or 4,096 for high effort. Lower limits take priority.'}
             </p>
+            <p className="muted">{zh
+              ? '动态响应按任务选择上限。低强度、常规工具或短输出任务为 16K 字 / 60 秒，常规推理为 28K / 120 秒，高强度工具任务在输出额度至少为 16,384 token 时为 56K / 180 秒。严格档最多 12K / 60 秒。时间从首个思考片段起算，收到后续片段时检查。断流单独计时。'
+              : 'Responsive limits are 16K chars / 60s for low effort, short outputs or routine tool use, 28K / 120s for standard reasoning, and 56K / 180s for high-effort tools with at least 16,384 output tokens. Strict models stay at 12K / 60s. Time is checked on frames after thinking starts. Idle timeout is separate.'}</p>
             {enabledUpstreams.length === 0 ? (
               <div className="empty compact">{zh ? '暂无已启用的供应商' : 'No enabled providers'}</div>
             ) : (
@@ -625,22 +630,24 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                 </div>
                 {enabledUpstreams.map(u => {
                   const isCustom = u.maxThoughtChars !== undefined || u.streamIdleTimeoutMs !== undefined;
-                  const autoStrict = /minimax|doubao|seed[-_]?thinking|qwq|deepseek[-_]?r1|reasoner/i.test(u.defaultModel ?? "") || /minimax\.cn/i.test(u.baseUrl);
-                  const defChars = autoStrict ? 12000 : 28000;
-                  const defSec = autoStrict ? 35 : 60;
+                  const profile = resolveBuiltInGuardProfile(u.defaultModel ?? '', u.baseUrl);
+                  const autoStrict = profile.tier === 'strict';
+                  const defChars = profile.maxThoughtChars;
+                  const defSec = profile.streamIdleTimeoutMs / 1000;
+                  const responsive = u.thoughtPolicy === 'responsive' && u.maxThoughtChars === undefined;
                   const savedChars = u.maxThoughtChars ?? defChars;
                   const savedSec = Math.round((u.streamIdleTimeoutMs ?? defSec * 1000) / 1000);
                   const d = guardDrafts[u.id] ?? { maxThoughtChars: savedChars, streamIdleTimeoutSec: savedSec };
                   const dirty = d.maxThoughtChars !== savedChars || d.streamIdleTimeoutSec !== savedSec;
 
-                  const matchedPreset = !isCustom
+                  const matchedPreset = responsive ? 'responsive' : !isCustom
                     ? 'auto'
                     : GUARD_PRESETS.find(p => p.chars === d.maxThoughtChars && p.sec === d.streamIdleTimeoutSec)?.id ?? 'custom';
 
                   const onPresetChange = (val: string) => {
-                    if (val === 'auto') {
+                    if (val === 'auto' || val === 'responsive') {
                       setGuardDrafts(prev => ({ ...prev, [u.id]: { maxThoughtChars: defChars, streamIdleTimeoutSec: defSec } }));
-                      void handleSaveGuards(u.id, { maxThoughtChars: undefined, streamIdleTimeoutSec: undefined });
+                      void handleSaveGuards(u.id, { maxThoughtChars: undefined, streamIdleTimeoutSec: undefined }, val === 'responsive');
                       return;
                     }
                     const p = GUARD_PRESETS.find(x => x.id === val);
@@ -657,7 +664,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                           {u.name}
                         </strong>
                         <span className="muted" style={{ fontSize: 10.5 }}>
-                          {isCustom
+                          {responsive ? (zh ? '按任务调整字符与时间' : 'Task-based length and time') : isCustom
                             ? (zh ? '手动覆写' : 'Custom override')
                             : autoStrict
                               ? (zh ? '自动匹配：严格档' : 'Auto: Strict')
@@ -672,6 +679,8 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                         style={{ padding: '5px 26px 5px 8px', fontSize: 11.5 }}
                       >
                         <option value="auto">{zh ? `自动推荐 (${autoStrict ? '12K/35s' : '28–56K/60s'})` : 'Auto (Recommended)'}</option>
+                        <option value="responsive">{zh ? '动态响应（按任务）' : 'Responsive by task'}</option>
+                        <option value="short">{zh ? '快速收敛 (16K / 60s)' : 'Short thinking (16K / 60s)'}</option>
                         <option value="standard">{zh ? '标准守护 (28K / 60s)' : 'Standard (28K / 60s)'}</option>
                         <option value="strict">{zh ? '严格防空转 (12K / 35s)' : 'Strict (12K / 35s)'}</option>
                         <option value="relaxed">{zh ? '宽松长思考 (60K / 120s)' : 'Relaxed (60K / 120s)'}</option>
@@ -679,7 +688,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                         {matchedPreset === 'custom' && <option value="custom">{zh ? '自定义数值' : 'Custom'}</option>}
                       </select>
 
-                      <div className="guard-num-field">
+                      {responsive ? <span className="tabular-nums">{autoStrict ? '12K' : '16–56K'}</span> : <div className="guard-num-field">
                         <input
                           type="number"
                           min={0}
@@ -689,13 +698,14 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                           onChange={e => setGuardDrafts(prev => ({ ...prev, [u.id]: { ...d, maxThoughtChars: Number(e.target.value) } }))}
                         />
                         <span>{zh ? '字' : 'ch'}</span>
-                      </div>
+                      </div>}
 
                       <div className="guard-num-field">
                         <input
                           type="number"
                           min={0}
                           step={5}
+                          disabled={responsive}
                           aria-label={zh ? '断流超时秒' : 'Idle timeout seconds'}
                           value={d.streamIdleTimeoutSec}
                           onChange={e => setGuardDrafts(prev => ({ ...prev, [u.id]: { ...d, streamIdleTimeoutSec: Number(e.target.value) } }))}
@@ -745,7 +755,7 @@ export default function CapabilitiesDeck({onError,onRetry,imageRequest,onImageOp
                             : u.continuationMode === 'off'
                               ? (zh ? '不自动接续或纠正工具参数。' : 'No continuation or argument correction.')
                               : !u.continuationMode || u.continuationMode === 'conservative'
-                                ? (zh ? '输出额度耗尽时停止。重复推理或达到字符上限时最多收尾一次。' : 'Stop on output exhaustion. Retry once for repetition or the character limit.')
+                                ? (zh ? '输出额度耗尽时停止。重复推理、达到字符上限或思考时限时最多收尾一次。' : 'Stop on output exhaustion. Retry once for repetition or a thinking limit.')
                                 : u.continuationMode === 'adaptive'
                                   ? (zh ? '额度允许时保留有限推理，仍可能无法完成。' : 'Allow limited reasoning when possible. Completion is not guaranteed.')
                                   : (zh ? '请求模型直接作答。复杂计算可能出错。' : 'Request a direct answer. Complex calculations may be unreliable.')}

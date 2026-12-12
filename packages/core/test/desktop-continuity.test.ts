@@ -71,9 +71,9 @@ describe("Desktop handoff across independent gateway requests", () => {
     expect(original.trace.state).toBe("tool");
     const input = {...taskBody, contents:[...body.contents!, {role:"model",parts:[command]},
       {role:"user",parts:[{functionResponse:{name:"run_command",response:{error:"unknown"}}}]}]};
-    expect(send(tasks, [], "MAX_TOKENS", input).trace).toMatchObject({state:"handoff",receipts:1});
+    expect(send(tasks, [], "MAX_TOKENS", input).trace).toMatchObject({state:"handoff",receipts:1,newReceipts:1});
     const replay = send(tasks, [call({...args,WaitMsBeforeAsync:1, toolSummary:"New summary"})], "STOP", input);
-    expect(replay.trace).toMatchObject({id:original.trace.id, resumed:1, blocked:1, state:"blocked",tokens:369});
+    expect(replay.trace).toMatchObject({id:original.trace.id, resumed:1, newReceipts:0, blocked:1, state:"blocked",tokens:369});
     expect(replay.output.content.parts.some((p:GenAIPart) => p.functionCall)).toBe(false);
     expect(JSON.stringify(replay.trace)).not.toContain("python");
     expect(send(tasks, [command], "STOP", {...input,contents:[...input.contents,...body.contents!]}).trace.state).toBe("tool");

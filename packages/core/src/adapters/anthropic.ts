@@ -1,6 +1,6 @@
 import { guarded } from "./guarded.js";
 import { isPublicHttpUrl } from "../capabilities/url-context.js";
-import { mapEffortToAnthropicBudget, resolveThinkingEffort, sanitizeSchema } from "../sanitizer/index.js";
+import { mapEffortToAnthropicBudget, resolveThinkingEffort, sanitizeSchema, usesResponsiveGuard } from "../sanitizer/index.js";
 import type { GenAIPart, GenAIRequestBody, SanitizerAuditEvent, UpstreamProfile } from "../types.js";
 import {
   type AdapterContext, type AdapterOptions, type AdapterResult, UpstreamError,
@@ -167,11 +167,23 @@ export function buildAnthropicRequest(
     request.thinking = { type: "disabled" };
   } else if (effort || thinking || explicitBudget) {
     const requested = mapEffortToAnthropicBudget(effort ?? "medium", explicitBudget);
-    const budget = Math.min(Math.max(1024, Math.floor(requested)), cap === undefined ? Infinity : cap - 1);
-    if (budget < 1024) throw new UpstreamError(400, "Anthropic thinking requires a token cap above 1024");
-    limit = Math.max(limit, budget + 1);
-    request.thinking = { type: "enabled", budget_tokens: budget };
-    audits.push({ rule: "thinking_effort_mapped", detail: "Mapped Anthropic thinking budget to " + budget });
+    // Legacy effort aliases can expand max_tokens. In responsive mode a mapped
+    // effort must fit inside the request and leave room for an actual answer.
+    const responsive = usesResponsiveGuard(upstream);
+    const fits = explicitBudget !== undefined && requested >= 1024 && requested < limit;
+    const ceiling = responsive && !fits ? Math.floor(limit / 2) : (cap ?? Infinity) - 1;
+    const budget = Math.min(Math.max(1024, Math.floor(requested)), ceiling);
+    const userBudget = explicitBudget ?? thinking?.thinkingBudget;
+    const tooSmall = userBudget !== undefined && userBudget >= 0 && userBudget < 1024;
+    if (responsive && (budget < 1024 || tooSmall)) {
+      request.thinking = { type: "disabled" };
+      audits.push({ rule: "thinking_effort_mapped", detail: "Disabled thinking within the requested output budget" });
+    } else {
+      if (budget < 1024) throw new UpstreamError(400, "Anthropic thinking requires a token cap above 1024");
+      if (!responsive) limit = Math.max(limit, budget + 1);
+      request.thinking = { type: "enabled", budget_tokens: budget };
+      audits.push({ rule: "thinking_effort_mapped", detail: "Mapped Anthropic thinking budget to " + budget });
+    }
   } else if (config?.temperature !== undefined && !flags.omitParams?.includes("temperature")) {
     request.temperature = config.temperature;
   }

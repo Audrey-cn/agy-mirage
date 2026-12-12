@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWrite, isMissing, jsonText, object } from "../config/atomic.js";
@@ -47,7 +48,7 @@ export class UpstreamKeyPool {
   private readonly filePath?: string;
   private readonly now: () => number;
   private readonly cursors = new Map<string, number>();
-  private readonly cooldowns = new Map<string, number>();
+  private readonly cooldowns = new Map<string, { upstreamId: string; until: number }>();
   private readonly sticky = new Map<string, StickyKeyAlert>();
 
   constructor(options: { dataDir?: string; now?: () => number } = {}) {
@@ -102,12 +103,10 @@ export class UpstreamKeyPool {
       const key = keys[0] ?? upstream.apiKey ?? "";
       return [{ index: 0, key, masked: maskApiKey(key) }];
     }
-    const now = this.now();
     const start = (this.cursors.get(upstream.id) ?? 0) % keys.length;
     this.cursors.set(upstream.id, (start + 1) % keys.length);
 
     const healthy: Array<{ index: number; key: string; masked: string }> = [];
-    const cooling: Array<{ index: number; key: string; masked: string; until: number }> = [];
     const dead: Array<{ index: number; key: string; masked: string }> = [];
 
     for (let offset = 0; offset < keys.length; offset++) {
@@ -119,28 +118,34 @@ export class UpstreamKeyPool {
         dead.push(item);
         continue;
       }
-      const until = this.cooldowns.get(id) ?? 0;
-      if (until > now) {
-        cooling.push({ ...item, until });
-      } else {
-        if (until > 0) this.cooldowns.delete(id);
-        healthy.push(item);
-      }
-    }
-
-    cooling.sort((a, b) => a.until - b.until);
-    if (healthy.length > 0) {
-      return [...healthy, ...cooling.map(({ until: _u, ...rest }) => rest)];
-    }
-    if (cooling.length > 0) {
-      return cooling.map(({ until: _u, ...rest }) => rest);
+      healthy.push(item);
     }
     // All keys marked dead -> still probe 1 so the caller gets the live upstream error.
-    return [dead[0]!];
+    return healthy.length ? healthy : [dead[0]!];
   }
 
-  recordRateLimit(upstreamId: string, keyIndex: number, cooldownMs = 30_000): void {
-    this.cooldowns.set(this.slotKey(upstreamId, keyIndex), this.now() + Math.max(1_000, cooldownMs));
+  // Keep quota state separate from authentication errors. Slots and effort variants
+  // using the same credential and model share a window, unrelated models do not.
+  private quotaKey(upstream: UpstreamProfile, model: string, key: string) {
+    return createHash("sha256").update(JSON.stringify([upstream.id, upstream.baseUrl, model, key])).digest("hex");
+  }
+
+  remainingMs(upstream: UpstreamProfile, model: string, key: string): number {
+    const id = this.quotaKey(upstream, model, key);
+    const entry = this.cooldowns.get(id);
+    if (!entry) return 0;
+    const left = entry.until - this.now();
+    if (left <= 0) this.cooldowns.delete(id);
+    return Math.max(0, left);
+  }
+
+  recordRateLimit(upstream: UpstreamProfile, model: string, key: string, ms: number): void {
+    if (ms <= 0) return;
+    const now = this.now();
+    for (const [id, entry] of this.cooldowns) if (entry.until <= now) this.cooldowns.delete(id);
+    const id = this.quotaKey(upstream, model, key);
+    const until = Math.max(now + ms, this.cooldowns.get(id)?.until ?? 0);
+    this.cooldowns.set(id, { upstreamId: upstream.id, until });
   }
 
   recordHardFailure(upstreamId: string, keyIndex: number, key: string, statusCode: number): void {
@@ -158,7 +163,6 @@ export class UpstreamKeyPool {
 
   recordSuccess(upstreamId: string, keyIndex: number): void {
     const id = this.slotKey(upstreamId, keyIndex);
-    this.cooldowns.delete(id);
     if (this.sticky.delete(id)) {
       this.save();
     }
@@ -174,8 +178,8 @@ export class UpstreamKeyPool {
       }
     } else {
       const prefix = `${upstreamId}::`;
-      for (const k of [...this.cooldowns.keys()]) {
-        if (k.startsWith(prefix)) this.cooldowns.delete(k);
+      for (const [k, entry] of this.cooldowns) {
+        if (entry.upstreamId === upstreamId) this.cooldowns.delete(k);
       }
       for (const k of [...this.sticky.keys()]) {
         if (k.startsWith(prefix)) {

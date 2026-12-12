@@ -96,7 +96,8 @@ export class DesktopTasks {
         }
       }
     }
-    if (receipts > trace.receipts) entry.stalls = 0;
+    const newReceipts = Math.max(0, receipts - trace.receipts);
+    if (newReceipts) entry.stalls = 0;
     trace.receipts = Math.max(trace.receipts, receipts);
     const zh = /[\u3400-\u9fff]/.test(user);
     let sent = false, answer = false, blocked = false, missingReceipt = false;
@@ -167,7 +168,7 @@ export class DesktopTasks {
           entry.timer = setTimeout(() => this.unconfirmed(record.id), 30_000);
           entry.timer.unref();
         }
-        return { ...trace };
+        return { ...trace, newReceipts };
       },
     };
   }

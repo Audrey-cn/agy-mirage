@@ -80,6 +80,7 @@ export function continuationReason(detail: string, lang: string): string {
   if (detail === 'incomplete') return zh ? '未收到完整答复' : 'No complete reply received';
   if (detail.includes('repetition_loop')) return zh ? '检测到重复推理' : 'Repeated reasoning detected';
   if (detail.includes('max_tokens')) return zh ? '输出额度已耗尽，尚无正文' : 'Output budget exhausted before an answer';
+  if (detail.includes('thought_time')) return zh ? '达到前置思考时限' : 'Initial thinking time limit reached';
   if (detail.includes('thought_limit')) return zh ? '达到思考字符上限' : 'Reasoning character limit reached';
   return zh ? '思考守护介入' : 'Thought guard triggered';
 }

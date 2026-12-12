@@ -2,34 +2,24 @@ import { continueOnce } from "./continuation.js";
 import { createHash } from "node:crypto";
 import { executeAdapter, UpstreamError, type AdapterContext, type AdapterResult } from "../adapters/index.js";
 import {
-
   extractThoughtOnlyOverflow,
   parseModelEffort,
-  resolveBuiltInGuardProfile,
+  resolveTaskGuard,
+  usesResponsiveGuard,
   resolveThinkingEffort,
   ThinkingRunawayGuard,
 } from "../sanitizer/index.js";
 import type {
   AuxiliaryRole, GenAIContent, GenAIPart, GenAIRequestBody, GenAIStreamFrame, InspectorRecord,
-  ResolvedExecutionPlan, RouteTarget, SanitizerAuditEvent, SlotSynergyConfig, TopologyContext, TopologyPipeline, UpstreamProfile,
+  ResolvedExecutionPlan, RouteTarget, SanitizerAuditEvent, TopologyContext, TopologyPipeline, UpstreamProfile,
 } from "../types.js";
 import type { UpstreamCircuitBreaker } from "./circuit-breaker.js";
 import type { UpstreamKeyPool } from "./key-pool.js";
 
-const FRONTEND_KEYWORDS = /\b(?:tsx|jsx|css|tailwind|html|svg|ui|ux)\b|界面|样式|布局|动画|前端|按钮|弹窗|组件|配色|主题/i;
+import { getAuxiliaryRoles } from "./group-context.js";
+export { getAuxiliaryRoles } from "./group-context.js";
 
-export function getAuxiliaryRoles(synergy?: SlotSynergyConfig): AuxiliaryRole[] {
-  if (!synergy) return [];
-  if (synergy.auxiliaryRoles) return synergy.auxiliaryRoles;
-  const roles: AuxiliaryRole[] = [];
-  if (synergy.visionTarget) {
-    roles.push({ id: "vision", kind: "vision", target: synergy.visionTarget, visionScope: synergy.visionScope ?? "any" });
-  }
-  if (synergy.executorTarget) {
-    roles.push({ id: "executor", kind: "executor", target: synergy.executorTarget });
-  }
-  return roles;
-}
+const FRONTEND_KEYWORDS = /\b(?:tsx|jsx|css|tailwind|html|svg|ui|ux)\b|界面|样式|布局|动画|前端|按钮|弹窗|组件|配色|主题/i;
 
 export function auxiliaryKeywords(role: AuxiliaryRole): string[] {
   return role.matchKeywords?.flatMap(value => value.split(",").map(keyword => keyword.trim()).filter(Boolean)) ?? [];
@@ -417,6 +407,7 @@ export class DirectSlotPipeline implements TopologyPipeline {
 type Target = ResolvedExecutionPlan["targets"][number];
 export interface FailoverOptions extends Pick<AdapterContext, "incomingHeaders" | "countTokens" | "writeSse" | "onFirstChunk"> {
   onAttempt?(target: Target): void;
+  onPartialUsage?(usage: NonNullable<AdapterResult["usage"]>): void;
   desktopTask?: boolean;
   attempts: InspectorRecord["failoverAttempts"];
   circuitBreaker?: UpstreamCircuitBreaker;
@@ -492,12 +483,32 @@ export async function executeWithFailover(
   const retryBaseMs = Math.max(0, options.retryBaseMs ?? 600);
   const wait = options.sleep ?? sleepWithSignal;
 
-  let lastError = new UpstreamError(404, "No enabled upstream for this model");
+  let lastError: UpstreamError | undefined;
   for (const [index, target] of candidates.entries()) {
     const hasNextTarget = index + 1 < candidates.length;
-    const keyEntries = options.keyPool
-      ? options.keyPool.pickOrder(target.upstream)
-      : [{ index: 0, key: target.upstream.apiKey, masked: "" }];
+    // A local estimate neither consumes quota nor proves upstream recovery.
+    const localCount = options.countTokens && target.upstream.protocol !== "google-native";
+    const pool = localCount ? undefined : options.keyPool;
+    const keys = pool?.pickOrder(target.upstream) ?? [{ index: 0, key: target.upstream.apiKey }];
+    let earliest = Infinity;
+    const keyEntries = keys.filter(({ key }) => {
+      const left = pool?.remainingMs(target.upstream, target.model, key) ?? 0;
+      if (!left) return true;
+      earliest = Math.min(earliest, left);
+      return false;
+    });
+    if (keyEntries.length < keys.length) {
+      ctx.audits.push({ rule: "rate_limit_skipped",
+        detail: "Skipped " + (keys.length - keyEntries.length) + " cooling key(s) for " + target.model +
+          " (" + Math.ceil(earliest / 1000) + "s remaining)" });
+    }
+    if (!keyEntries.length) {
+      if (!lastError || (lastError.statusCode === 429 && earliest < lastError.cooldownMs)) {
+        options.onAttempt?.(target);
+        lastError = new UpstreamError(429, "Upstream quota cooling down", earliest);
+      }
+      continue;
+    }
 
     let keyRotatedOut = false;
     const maxImgs = target.upstream.sanitizer.maxHistoryImages ?? 4;
@@ -514,6 +525,15 @@ export async function executeWithFailover(
         ? target
         : { ...target, upstream: { ...target.upstream, apiKey: keyEntry.key } };
       const retriesAllowed = (hasNextTarget || hasNextKey) ? 0 : maxRetries;
+      const noteLimit = (error: UpstreamError, retrying = false) => {
+        // Respect explicit delays across concurrent requests, even during a short inline wait.
+        if (!retrying || error.retryAfterMs !== undefined) {
+          pool?.recordRateLimit(target.upstream, target.model, keyEntry.key, error.cooldownMs);
+        }
+        ctx.audits.push({ rule: "rate_limited",
+          detail: "HTTP 429" + (error.rateLimit ? " " + error.rateLimit : "") +
+            (retrying ? " (retry pending)" : " (" + error.retryAfterSeconds + "s cooldown)") });
+      };
 
       for (let retry = 0; retry <= retriesAllowed; retry++) {
         ctx.signal.throwIfAborted();
@@ -528,11 +548,17 @@ export async function executeWithFailover(
           activeBody.generationConfig?.maxOutputTokens ?? Infinity, ctx.slot?.maxOutputTokens ?? Infinity,
           activeTarget.maxOutputTokensCap ?? Infinity, activeTarget.upstream.sanitizer.maxOutputTokensCap ?? Infinity,
         );
-        const builtInGuard = resolveBuiltInGuardProfile(
-          activeTarget.model, activeTarget.upstream.baseUrl, thinking.effort, !!activeBody.tools?.length, outputLimit,
-        );
+        // The wire request must use the same ceiling as the responsive guard.
+        const maxOutputTokensCap = usesResponsiveGuard(activeTarget.upstream) && Number.isFinite(outputLimit)
+          ? outputLimit : activeTarget.maxOutputTokensCap;
+        const toolConfig = activeBody.toolConfig?.functionCallingConfig;
+        const hasTools = toolConfig?.mode?.toUpperCase() !== "NONE" && activeBody.tools?.some(tool =>
+          tool.functionDeclarations?.some(fn => !toolConfig?.allowedFunctionNames?.length ||
+            toolConfig.allowedFunctionNames.includes(fn.name)));
+        const guard = resolveTaskGuard(activeTarget.upstream, activeTarget.model, thinking.effort, hasTools,
+          Number.isFinite(outputLimit) ? outputLimit : undefined);
         let idleTimer: ReturnType<typeof setTimeout> | undefined;
-        const idleMs = activeTarget.upstream.streamIdleTimeoutMs ?? builtInGuard.streamIdleTimeoutMs;
+        const idleMs = guard.streamIdleTimeoutMs;
         const resetIdleTimer = () => {
           if (!ctx.isStream || idleMs <= 0) return;
           if (idleTimer) clearTimeout(idleTimer);
@@ -546,25 +572,31 @@ export async function executeWithFailover(
           controller.abort(timeoutError);
         }, activeTarget.upstream.ttfbTimeoutMs ?? 30_000);
         const signal = AbortSignal.any([ctx.signal, controller.signal]);
-        const maxThoughtChars = activeTarget.upstream.maxThoughtChars ?? builtInGuard.maxThoughtChars;
+        const { maxThoughtChars, maxThoughtMs } = guard;
         const thoughtGuard = (!options.countTokens && maxThoughtChars > 0)
-          ? new ThinkingRunawayGuard({ maxThoughtChars })
+          ? new ThinkingRunawayGuard({ maxThoughtChars, maxThoughtMs })
           : undefined;
         let runawayAborted = false;
         const resume = (reason: NonNullable<ThinkingRunawayGuard["runawayReason"]>, text: string, usage?: AdapterResult["usage"]) =>
           continueOnce({
-            ...activeTarget, body: activeBody, extra, options: { ...thinking, maxOutputTokensCap: activeTarget.maxOutputTokensCap },
+            ...activeTarget, body: activeBody, extra, options: { ...thinking, maxOutputTokensCap },
             signal: ctx.signal, isStream: ctx.isStream, incomingHeaders: options.incomingHeaders, audits: ctx.audits,
             onFirstChunk() { if (!committed) { committed = true; options.onFirstChunk(); } },
             writeSse: options.writeSse,
-          }, reason, text, outputLimit, idleMs, usage, options.desktopTask);
+          }, reason, text, outputLimit, idleMs, usage, options.desktopTask).catch(error => {
+            // Keep the measured first pass even when no result returns to runModel.
+            if (usage) options.onPartialUsage?.(usage);
+            // A committed stream cannot be replayed. Still cool down the next request.
+            if (runawayAborted && error instanceof UpstreamError && error.statusCode === 429) noteLimit(error);
+            throw error;
+          });
         try {
           let result = await executeAdapter({
             ...activeTarget,
             body: activeBody, extra,
             options: {
               ...thinking,
-              maxOutputTokensCap: activeTarget.maxOutputTokensCap,
+              maxOutputTokensCap,
             },
             signal,
             isStream: ctx.isStream,
@@ -602,8 +634,10 @@ export async function executeWithFailover(
             }
           }
 
-          options.keyPool?.recordSuccess(target.upstream.id, keyEntry.index);
-          options.circuitBreaker?.recordSuccess(target.upstream.id);
+          if (!localCount) {
+            pool?.recordSuccess(target.upstream.id, keyEntry.index);
+            options.circuitBreaker?.recordSuccess(target.upstream.id);
+          }
           return result;
         } catch (error) {
           clearTimeout(timeout);
@@ -619,12 +653,15 @@ export async function executeWithFailover(
             return rescueResult;
           }
 
-          if (extra.used) throw abortReason ?? error;
+          if (extra.used || committed) {
+            if (error instanceof UpstreamError && error.statusCode === 429) noteLimit(error);
+            throw abortReason ?? error;
+          }
           lastError = controller.signal.aborted ? (abortReason ?? timeoutError)
             : error instanceof UpstreamError ? error : new UpstreamError(500, "Adapter request failed");
 
-          const isHardKeyError = !committed && (lastError.statusCode === 401 || lastError.statusCode === 402 || lastError.statusCode === 403);
-          const isRateLimit = !committed && lastError.statusCode === 429;
+          const isHardKeyError = [401, 402, 403].includes(lastError.statusCode);
+          const isRateLimit = lastError.statusCode === 429;
           if (isHardKeyError) {
             options.keyPool?.recordHardFailure(target.upstream.id, keyEntry.index, keyEntry.key, lastError.statusCode);
             if (hasNextKey) {
@@ -643,7 +680,10 @@ export async function executeWithFailover(
           }
 
           if (isRateLimit) {
-            options.keyPool?.recordRateLimit(target.upstream.id, keyEntry.index, lastError.retryAfterMs ?? 30_000);
+            // Long quota windows should not tie up a client connection or be shortened to 15s.
+            const canWait = (lastError.retryAfterMs ?? 0) <= 15_000;
+            noteLimit(lastError, canWait && retry < retriesAllowed);
+            if (!canWait && !hasNextKey && !hasNextTarget) throw lastError;
             if (hasNextKey) {
               options.attempts.push({
                 upstreamId: target.upstream.id, model: target.model,
@@ -658,7 +698,7 @@ export async function executeWithFailover(
             }
           }
 
-          if (!committed && lastError.isContextOverflow) {
+          if (lastError.isContextOverflow) {
             // Stage 1: Single-node emergency compaction self-rescue before escalating or throwing
             if (!emergencyCompacted && !options.countTokens) {
               const rescue = emergencyCompactForOverflow(activeBody, ctx.audits);
@@ -687,11 +727,11 @@ export async function executeWithFailover(
             }
           }
 
-          const retryable = !committed && isRetryableStatus(lastError.statusCode);
-          if (retryable) {
+          const retryable = isRetryableStatus(lastError.statusCode);
+          if (retryable && !isRateLimit) {
             options.circuitBreaker?.recordFailure(target.upstream.id);
           }
-          const targetFailoverable = !committed && hasNextTarget &&
+          const targetFailoverable = hasNextTarget &&
             (lastError.statusCode === 400 || lastError.statusCode === 404 || lastError.statusCode === 422);
           if (!retryable && !targetFailoverable) throw lastError;
 
@@ -725,5 +765,5 @@ export async function executeWithFailover(
       if (!keyRotatedOut) break;
     }
   }
-  throw lastError;
+  throw lastError ?? new UpstreamError(404, "No enabled upstream for this model");
 }
