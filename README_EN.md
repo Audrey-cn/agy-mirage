@@ -1,45 +1,113 @@
-<p align="center"><img src="./docs/assets/mirage/hero-en.png" width="100%" alt="Mirage" /></p>
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px)" srcset="./docs/assets/mirage/hero-mobile-en.png">
+    <img src="./docs/assets/mirage/hero-en.png" width="100%" alt="Mirage · One conversation. Many models. Available on macOS, Windows and Linux.">
+  </picture>
+</p>
 
-<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/releases/latest"><img src="./docs/assets/mirage/cta-download-en.svg" alt="Download" height="40" /></a></p>
+<p align="center">
+  <a href="https://github.com/Audrey-cn/agy-mirage/releases/latest"><img src="./docs/assets/mirage/cta-download-en.svg" width="150" align="middle" alt="Download Mirage for desktop"></a><br>
+  <sub><a href="#quick-start">Quick&nbsp;start</a>&ensp;·&ensp;<a href="#live-demos">Demos</a>&ensp;·&ensp;<a href="#connect-other-clients">Clients</a>&ensp;·&ensp;<a href="./README.md">简体中文</a></sub>
+</p>
 
-<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/releases/latest"><img src="https://img.shields.io/github/v/release/Audrey-cn/agy-mirage?color=2563eb" alt="release"/></a> <a href="https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Audrey-cn/agy-mirage/ci.yml?label=CI" alt="CI"/></a> <a href="./LICENSE"><img src="https://img.shields.io/github/license/Audrey-cn/agy-mirage?color=6e40c9" alt="license"/></a> <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-0891b2" alt="platforms"/></p>
+**Mirage is an open-source local gateway for multiple models.** Connect OpenAI, Anthropic, Google Gemini, or compatible services. Put a single model or a team of models from different providers in the Antigravity model menu.
 
-<p align="center"><a href="#quick-start">Quick start</a> · <a href="#how-it-works">How it works</a> · <a href="#workspace">Workspace</a> · <a href="./README.md">简体中文</a></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/mirage/roles-en.png">
+    <img src="./docs/assets/mirage/roles-light-en.png" width="100%" alt="The custom Polaris slot in Mirage shows a primary model, vision and executor roles, and a fallback.">
+  </picture>
+  <br><sub>Sample model aliases　<a href="./docs/assets/mirage/roles-en.png">Dark</a>　/　<a href="./docs/assets/mirage/roles-light-en.png">Light</a></sub>
+</p>
 
-## Switch models and keep working
+## Name your own slots
 
-Mirage is a local model gateway. Connect your own API and let different models and tools work together in the same Antigravity conversation.
+A **slot** is an entry in the Antigravity model menu. We called ours **Polaris**. Name yours after a project, a team, or anything you like. You can change the name and the models behind it independently.
 
-<table><tr>
-<td align="center" width="33%"><img src="./docs/assets/mirage/vision.svg" width="44" alt=""/><br/><b>Vision relay</b><br/>A vision model reads the screenshot, then your text model continues</td>
-<td align="center" width="33%"><img src="./docs/assets/mirage/schema.svg" width="44" alt=""/><br/><b>Request cleanup</b><br/>Incompatible tool parameters are fixed and logged</td>
-<td align="center" width="33%"><img src="./docs/assets/mirage/native.svg" width="44" alt=""/><br/><b>Native tools</b><br/>Search and image generation for any model</td>
-</tr></table>
+### Bring your own orchestrator
 
-## Why Mirage
+Mirage offers a local alternative to Antigravity’s built-in [Orchestrator](https://antigravity.google/docs/models/#orchestrator). Select Polaris in the client and stay in the same conversation. Mirage routes each turn according to the rules you set.
 
-| Scenario | Direct third-party API | With Mirage |
-| --- | --- | --- |
-| Tool schema incompatibility | Upstream rejects with HTTP 400 | Types, integers and extra fields are cleaned automatically |
-| Web search | Native search tool fails | Gemini or an external search service returns results with sources |
-| Images in and out | Text models cannot handle images | Vision relay plus a local image-generation MCP |
-| Long reasoning loops | Thinks without answering, stream stalls | Thought Guard requests one concise continuation |
-| Switching or failing routes | Edit config, start a new chat | Hot-switch slots with automatic fallback |
+- **Discuss a change.** The primary model plans the work and reviews it.
+- **Attach a screenshot.** The vision model can answer directly or send a description back to the primary.
+- **Get a tool result.** The executor can take the next turn. You can also define roles that match keywords or file extensions.
+
+Switch the slot’s primary provider in Mirage and **the next request takes the new route**. Open Requests to see which model answered, how long it took, and whether a fallback was used.
 
 ## How it works
 
+### What happens to your image if the primary model hits a rate limit?
+
+Ask Polaris for alt text for the app icon. The vision model describes the image. The primary hits a rate limit before producing output, so Mirage passes the same description to the fallback. **The client sends just one request.**
+
+This local demo runs the real Mirage gateway with simulated responses from three APIs in sequence — Gemini, Anthropic Messages, and OpenAI Chat Completions.
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px)" srcset="./docs/assets/mirage/relay-mobile-en.svg">
+    <img src="./docs/assets/mirage/relay-en.svg" width="100%" alt="Local demo. Vision receives a PNG, the primary receives text and returns HTTP 429, and the fallback receives the same text and returns HTTP 200.">
+  </picture>
+</p>
+
+<details>
+<summary><strong>Run the example locally</strong> · No API keys required</summary>
+
+From the repository root, use Node.js 22 or later. If the dependencies and core build are already in place, run only the last line.
+
+```bash
+npm ci
+npm run build:core
+node docs/examples/vision-fallback.mjs
+```
+
+The [example](./docs/examples/vision-fallback.mjs) runs the real Mirage gateway with scripted local providers, temporary storage and ephemeral ports. It checks the image and text payloads, call order, final answer and inspector record. The model responses and rate limit are fixtures, so this demonstrates routing behavior only.
+
+Set up a fallback in advance. Once streaming output has started, Mirage won’t replay the request from the beginning. A vision description can miss details. See [response policies and rate limits (Chinese)](./docs/10-RESPONSE-POLICY.md).
+
+</details>
+
+<details>
+<summary><strong>View the architecture</strong> · Clients, local gateway and upstream models</summary>
+
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/mirage/architecture-dark-en.svg"><img src="./docs/assets/mirage/architecture-light-en.svg" alt="Mirage architecture: clients, local gateway, upstream models" width="100%"></picture></p>
 
+</details>
+
+### What else can the gateway handle?
+
+| Scenario | How Mirage helps |
+| --- | --- |
+| Incompatible tool schemas | Clean up tool definitions and convert field types for the provider. Inspect the changes in Requests. |
+| Reasoning without an answer | Adjust thinking budgets to the task. When the policy allows, Thought Guard can make one extra request for a final answer. |
+| A model lacks search or image generation | Connect a search provider that returns sources or expose your image service through local MCP. |
+| Unexplained delays | Compare time to first useful output with total time, and trace tool results, continuations, rate limits and fallback attempts. |
+| A change needs to be undone | Back up the client configuration before enabling the bridge. Restore the previous configuration or return to direct access. |
+
+**Data and costs**　The gateway runs locally. Inference requests go to the services you select. Auxiliary models, fallback calls, search and image generation can incur additional charges. Check that each service may receive the conversation before switching.
 
 ## Live demos
+
+These recordings use an earlier desktop UI with local mock providers. See the [workspace](#workspace) for the current interface. Latency and usage are illustrative.
+
+<details>
+<summary><strong>Switch models in one conversation</strong> · 17 seconds</summary>
+
+In this demo, we named the slot Development. Switching its provider from Vector to Relay sends the next message to the new provider while keeping the same name in the client. Open Requests to see which model responded, how long it took and whether a fallback was used.
+
+<p align="center">
+  <img src="./docs/assets/mirage-walkthrough-en.gif" width="960" alt="Switch Development from Vector to Relay, check the next request, and toggle light and dark modes" /><br/>
+  <sub><a href="./docs/assets/preview-routing-dark-en.png">Full-size screenshot</a> · <a href="./docs/assets/preview-slots-light-en.png">Light mode</a></sub>
+</p>
+
+</details>
+
+<details>
+<summary><strong>One tool request, five fixes</strong> · Search, image generation and request details</summary>
 
 <p align="center">
   <img src="./docs/assets/capabilities-repair-en.gif" width="920" alt="Open search and image settings, then inspect five corrections to a tool schema in Requests" /><br/>
   <sub>Capabilities and request repair · Desktop recording with a local mock provider. <a href="./docs/assets/repair-detail-en.png">View the full repair report</a></sub>
 </p>
-
-<details>
-<summary><strong>Explore setup options and all five fixes from the recording</strong></summary>
 
 ### Extend a model’s capabilities
 
@@ -71,20 +139,6 @@ The request returned HTTP 200. Its report shows **one integer conversion and fou
 
 </details>
 
-Additional models, search and image services can incur charges. Check that the content may be shared with each service you enable.
-
-## Switch models in one conversation
-
-Give a model a stable name, called a slot. Switch the Development slot from Vector to Relay. Your next message takes the new route. Open Requests to see which model responded, how long it took and whether a fallback was used.
-
-<p align="center">
-<img src="./docs/assets/mirage-walkthrough-en.gif" width="960" alt="Switch Development from Vector to Relay, check the next request, and toggle light and dark modes" />
-<br/><sub>17-second desktop recording with local mock providers. Latency and usage figures are illustrative.</sub><br/>
-<sub><a href="./docs/assets/preview-routing-dark-en.png">Full-size screenshot</a> · <a href="./docs/assets/preview-slots-light-en.png">Light mode</a></sub>
-</p>
-
-[Connect other clients](#connect-other-clients) to the same routes through the local API. You can skip Antigravity takeover.
-
 ## Quick start
 
 Choose a file from [GitHub Releases](https://github.com/Audrey-cn/agy-mirage/releases/latest). The `*` below stands for the version number.
@@ -98,31 +152,48 @@ Choose a file from [GitHub Releases](https://github.com/Audrey-cn/agy-mirage/rel
 
 Apple has not notarized the macOS builds. Check the download source and `SHA256SUMS.txt`, and review your operating system’s security prompts.
 
-1. **Add a provider.** In Providers, enter the endpoint, protocol and API key, then select a model. You can also import existing settings.
-2. **Create a route.** In Model routing, create a slot, choose the primary model and optionally add a fallback. A live route test sends a real request and may incur charges.
-3. **Enable the bridge.** Save your work, select Enable bridge and confirm the backup and configuration change. Restart Antigravity and choose the new slot in a conversation.
+1. **Add a provider.** In Providers, enter the endpoint and API key, then choose the model and protocol. Mirage supports OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and the native Gemini API. Other services can use a compatible protocol. Features vary by service and model.
+2. **Name a slot.** In Model routing, enter the name to display in Antigravity. Pick one model or combine models under Orchestration. Add a fallback if needed. Both **Test route** and **Test group** send real requests and may incur charges.
+3. **Enable the bridge.** Save your work, then select **Enable bridge → Back up and apply**. Restart Antigravity and choose the new slot in a conversation.
 4. **Verify the route.** Send a short message. In Mirage, open Requests and match the time, slot, provider and response status.
 
-**To restore your previous configuration**, open Model routing → Restore, choose the configuration from before the bridge and restart Antigravity. If you previously used a different gateway, this restores it. Choose direct access to remove the gateway and custom model list. Historical snapshots are under Settings → Config & Backups.
+**To restore your previous configuration**, open **Model routing → Restore configuration**, select **Previous configuration** and restart Antigravity. If you previously used a different gateway, this restores it. Choose **Official direct** to remove the gateway and custom model list. Find older snapshots under **Settings → Configuration & backups**.
 
 > Keep Mirage running in the background while the bridge is active. Changing the primary provider generally takes effect on the next request. Follow the restart prompt after enabling or restoring the bridge or changing the client’s model list.
 
+**On Mac**, closing the main window hides the Dock icon and keeps the gateway running. Click the V in the menu bar to open the quick panel. Reopening the console brings back the Dock icon. Minimizing keeps it visible.
+
 ## Workspace
 
+Screenshots use sample data. Usage and latency figures are for illustration only.
+
 <table>
-<tr><td align="center"><img src="./docs/assets/preview-routing-dark-en.png" alt="Model routing"/><br/><b>Model routing</b> · slots, fallback, one-click test</td><td align="center"><img src="./docs/assets/preview-capabilities-dark-en.png" alt="Capabilities"/><br/><b>Capabilities</b> · search, images, Thought Guard</td></tr>
-<tr><td align="center"><img src="./docs/assets/preview-inspector-en.png" alt="Requests"/><br/><b>Requests</b> · usage, error hints, redacted report</td><td align="center"><img src="./docs/assets/preview-slots-light-en.png" alt="Light mode"/><br/><b>Light mode</b> · switch themes in one click</td></tr>
+<tr><td align="center" width="50%"><img width="100%" src="./docs/assets/preview-routing-dark-en.png" alt="Model routing"/><br/><b>Model routing</b> · slots, fallback, one-click test</td><td align="center" width="50%"><img width="100%" src="./docs/assets/preview-capabilities-dark-en.png" alt="Capabilities"/><br/><b>Capabilities</b> · search, images, Thought Guard</td></tr>
+<tr><td align="center" width="50%"><img width="100%" src="./docs/assets/preview-inspector-en.png" alt="Requests"/><br/><b>Requests</b> · usage, error hints, redacted report</td><td align="center" width="50%"><img width="100%" src="./docs/assets/preview-slots-light-en.png" alt="Light mode"/><br/><b>Light mode</b> · model slots</td></tr>
 </table>
 
-- **Routing and orchestration.** Create slots for chat, development and research. In Orchestration, choose different models for different roles. One task can make multiple billable calls.
+- **Routing and orchestration.** Reorder slots in the Antigravity menu, set a default, or offer multiple reasoning levels for one slot.
 - **Notifications and recovery.** Cycle through pending notices. Select a background error notification to open the matching request. Delivery depends on system permissions and preferences.
-- **Language and appearance.** Use the toolbar to switch between English and Simplified Chinese or light and dark themes.
+- **Language and appearance.** Use Settings to switch between English and Simplified Chinese or light and dark themes.
+- **Accounts and budgets.** Review usage by provider, role and client key in Requests. Set model prices, slot budgets and allowed fallback providers. Charges are estimated locally.
+- **Recovery and sync.** Review changes before restoring a local version. Transfer redacted provider settings, slots and orchestration rules manually via an encrypted file or WebDAV. Supply credentials on the destination device. [Guide in Chinese](./docs/11-ACCOUNTS-AND-RECOVERY.md)
 
-<a id="connect-other-clients"></a>
+## Connect other clients
+
+For local API access alone, skip the Antigravity bridge. Under Clients → Client keys, select the slots each client can use. Copy the new key immediately and enter it in the client along with its endpoint and slot ID. Send a message and check for the first successful request in Mirage. The default address is `127.0.0.1:18765`. Check the running app for the actual port.
+
+**Share routes across clients.** In our example, Antigravity displays Polaris and other clients use the model ID `polaris` for the same route. A slot with several reasoning levels can expose more than one ID. Copy the exact ID from Clients.
+
+Open Clients → CC Switch to choose from eight import options. Leave “Switch after import” or “Add to app config” off. After importing, edit `Mirage Local`, replace the placeholder with your client key and save before enabling it.
+
 <details>
-<summary><strong>Connect other clients</strong></summary>
+<summary><strong>See all eight import options, API endpoints and key setup</strong></summary>
 
-For local API access alone, skip the Antigravity bridge. Open Clients and copy the endpoint, local access key and slot ID for the protocol your application uses. The default address is `127.0.0.1:18765`. Check the running app for the actual port.
+The eight targets are Claude Code, Claude Desktop, Codex, Gemini CLI, OpenCode, Pi, Grok Build and Hermes. [See which clients were tested in v0.4.0 (Chinese)](./docs/reviews/2026-12-12-cc-switch/acceptance.md)
+
+![The Clients page with client keys and the Verify access action](./docs/assets/mirage/clients-light-en.png)
+
+Port `18768` is an example. Copy the address from Clients in your own installation. [View the eight CC Switch import options](./docs/assets/mirage/cc-switch-light-en.png)
 
 | Protocol | Common endpoints |
 | --- | --- |
@@ -140,7 +211,7 @@ For local API access alone, skip the Antigravity bridge. Open Clients and copy t
 <details>
 <summary><strong>Desktop updates</strong></summary>
 
-Starting with 0.3.13, Mirage checks stable GitHub releases by default. After three idle minutes the gateway downloads an update in the background at up to 2 MiB/s. New requests pause the transfer until the gateway is idle again. A prompt appears after size and SHA-256 verification. Installation and the brief gateway restart require your confirmation. You can queue installation until active requests finish, cancel the wait, or postpone the reminder for two hours in the current session.
+Mirage checks stable GitHub releases by default. After three idle minutes the gateway downloads an update in the background at up to 2 MiB/s. New requests pause the transfer until the gateway is idle again. A prompt appears after size and SHA-256 verification. Installation and the brief gateway restart require your confirmation. You can queue installation until active requests finish, cancel the wait, or postpone the reminder for two hours in the current session.
 
 In Settings → About & updates, check or download immediately, skip a version, or disable automatic checks, idle downloads and reminders. The first main window after an upgrade shows release highlights. Release history is also available offline.
 
@@ -179,5 +250,6 @@ The desktop app and CLI share a default port. Run one at a time or choose a diff
 
 </details>
 
-<p align="center">[Contributing](./CONTRIBUTING.md) · [Report a problem](https://github.com/Audrey-cn/agy-mirage/issues) · [MIT license](./LICENSE)</p>
-<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml">Check CI status</a></p>
+<p align="center">
+  <a href="./CONTRIBUTING.md">Contributing</a> · <a href="https://github.com/Audrey-cn/agy-mirage/issues">Report a problem</a> · <a href="./LICENSE">MIT license</a> · <a href="https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml">CI</a> · <a href="https://github.com/Audrey-cn/agy-mirage/releases/latest">Latest release</a>
+</p>

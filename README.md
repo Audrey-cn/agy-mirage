@@ -1,45 +1,113 @@
-<p align="center"><img src="./docs/assets/mirage/hero.png" width="100%" alt="Mirage" /></p>
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px)" srcset="./docs/assets/mirage/hero-mobile.png">
+    <img src="./docs/assets/mirage/hero.png" width="100%" alt="Mirage · 一段对话，多个模型接力。支持 macOS、Windows 和 Linux。">
+  </picture>
+</p>
 
-<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/releases/latest"><img src="./docs/assets/mirage/cta-download.svg" alt="Download" height="40" /></a></p>
+<p align="center">
+  <a href="https://github.com/Audrey-cn/agy-mirage/releases/latest"><img src="./docs/assets/mirage/cta-download.svg" width="150" align="middle" alt="下载 Mirage 桌面版"></a><br>
+  <sub><a href="#快速开始">快速开始</a>&ensp;·&ensp;<a href="#实录演示">实录演示</a>&ensp;·&ensp;<a href="#接入其他客户端">客户端</a>&ensp;·&ensp;<a href="./README_EN.md">English</a></sub>
+</p>
 
-<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/releases/latest"><img src="https://img.shields.io/github/v/release/Audrey-cn/agy-mirage?color=2563eb" alt="release"/></a> <a href="https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Audrey-cn/agy-mirage/ci.yml?label=CI" alt="CI"/></a> <a href="./LICENSE"><img src="https://img.shields.io/github/license/Audrey-cn/agy-mirage?color=6e40c9" alt="license"/></a> <img src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-0891b2" alt="platforms"/></p>
+**Mirage 是开源的本地多模型网关。** 接入 OpenAI、Anthropic、Google Gemini 及兼容服务，把单个模型或一整套跨供应商的编排，放进 Antigravity 的模型菜单。
 
-<p align="center"><a href="#快速开始">快速开始</a> · <a href="#工作原理">工作原理</a> · <a href="#工作台">工作台</a> · <a href="./README_EN.md">English</a></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/mirage/roles.png">
+    <img src="./docs/assets/mirage/roles-light.png" width="100%" alt="Mirage 模型路由，选中自定义槽位「北极星」，右侧展示主模型、视觉辅助、执行辅助和自动备援">
+  </picture>
+  <br><sub>示例配置 · 模型使用别名　<a href="./docs/assets/mirage/roles.png">深色大图</a>　/　<a href="./docs/assets/mirage/roles-light.png">浅色大图</a></sub>
+</p>
 
-## 换个模型，继续手上的任务
+## 一个槽位，随你定义
 
-Mirage 是运行在本机的模型网关。接入自己的 API 后，你可以留在同一个 Antigravity 对话里，让不同模型和工具接力完成任务。
+**槽位就是你在 Antigravity 模型菜单里看到的入口。** 图里的「北极星」是我们随手取的名字。你可以用项目名、团队代号或昵称，随时改名。槽位叫什么、用哪些模型、怎么分工，都由你决定。
 
-<table><tr>
-<td align="center" width="33%"><img src="./docs/assets/mirage/vision.svg" width="44" alt=""/><br/><b>模型能力增强</b><br/>视觉模型先读截图，再交给你选的文本模型</td>
-<td align="center" width="33%"><img src="./docs/assets/mirage/schema.svg" width="44" alt=""/><br/><b>模型请求清洗</b><br/>自动修正工具参数，请求记录里可查看改动</td>
-<td align="center" width="33%"><img src="./docs/assets/mirage/native.svg" width="44" alt=""/><br/><b>原生功能修补</b><br/>补上联网搜索与生图，当前模型也能用</td>
-</tr></table>
+### 让 Mirage 接手多模型编排
 
-## 为什么需要 Mirage
+Mirage 的「协同编排」可以替代 Antigravity 内置的 [Orchestrator](https://antigravity.google/docs/models/#orchestrator) 来安排模型分工。在客户端选中「北极星」，继续在原对话里工作。Mirage 在本机按你设置的规则分配每一轮请求。
 
-| 场景 | 直连第三方 API | 经由 Mirage |
-| --- | --- | --- |
-| 工具参数格式不兼容 | 请求被上游 400 拒绝 | 自动清洗类型、整数与多余字段 |
-| 联网搜索 | 原生搜索工具失效 | 接入 Gemini 或外部搜索并返回来源 |
-| 看图 / 生图 | 文本模型无法处理图片 | 视觉接力 + 本机生图 MCP |
-| 长思考空转 | 只思考不输出，流式假死 | 思考守护触发一次收敛请求 |
-| 换模型 / 线路故障 | 改配置、重开对话 | 槽位热切换，自动备援 |
+- **讨论方案时**，主模型负责规划和审阅。
+- **贴上截图时**，视觉模型可以直接回答，也可以把图片描述交回主模型。
+- **工具返回结果时**，执行辅助模型可以接手后续步骤。你还可以按关键词或文件扩展名添加自定义角色。
+
+换供应商也能保留同一个入口。在 Mirage 里切换主供应商，**下一次请求生效**。打开「请求记录」就能看到这次由谁回答、等了多久、有没有启用备援。
 
 ## 工作原理
 
+### 主模型被限流，刚发的图怎么办？
+
+试着让「北极星」给应用图标写一行说明。视觉模型先读图，主模型在输出前遇到限流，Mirage 就把同一份描述交给备用模型。**客户端只发了一次请求。**
+
+这个本地演示使用真实的 Mirage 网关，依次模拟 Gemini、Anthropic Messages 和 OpenAI Chat Completions 三种接口的响应。
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px)" srcset="./docs/assets/mirage/relay-mobile.svg">
+    <img src="./docs/assets/mirage/relay.svg" width="100%" alt="本地示例。视觉端收到 PNG，主模型收到文字后返回 HTTP 429，备用模型收到同一份文字后返回 HTTP 200。">
+  </picture>
+</p>
+
+<details>
+<summary><strong>在本机复现这次切换</strong> · 无需 API 密钥</summary>
+
+在仓库根目录使用 Node.js 22 或更高版本运行以下命令。已有依赖和构建产物时，可直接运行最后一行。
+
+```bash
+npm ci
+npm run build:core
+node docs/examples/vision-fallback.mjs
+```
+
+[示例脚本](./docs/examples/vision-fallback.mjs) 启动真实 Mirage 网关和本地模拟上游，使用临时目录和端口，模型回答与限流均为预设。它检查了图片和文字分别发给谁、切换顺序、最终回答和请求记录。示例只验证路由行为，未评估模型的识图质量。
+
+自动备援需要提前配置。流式内容已经发出后，Mirage 不会从头重放请求。视觉描述可能遗漏细节。详见[响应策略与限流处理](./docs/10-RESPONSE-POLICY.md)。
+
+</details>
+
+<details>
+<summary><strong>查看架构图</strong> · 客户端、本机网关与上游模型</summary>
+
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/assets/mirage/architecture-dark.svg"><img src="./docs/assets/mirage/architecture-light.svg" alt="Mirage 架构：客户端、本机网关、上游模型" width="100%"></picture></p>
 
+</details>
+
+### 还有哪些事可以交给网关？
+
+| 场景 | Mirage 怎么处理 |
+| --- | --- |
+| 工具调用格式不兼容 | 按上游协议清理工具定义，修正字段类型。在请求详情里能看到改了什么。 |
+| 推理迟迟没有正文 | 按任务调整思考预算。规则允许时，思考守护可追加一次请求，尝试让模型给出答案。 |
+| 主模型缺少搜索或生图能力 | 接入搜索服务并返回来源，或通过本机 MCP 调用已配置的生图服务。 |
+| 不确定时间花在哪里 | 分开查看首次有效输出和总耗时，追踪工具回执、续答、限流和备援记录。 |
+| 想换回原来的配置 | 开启接管前先备份。需要时可恢复接管前的配置，或切回官方直连。 |
+
+**数据与费用**　网关在本机运行，推理内容会发给你选择的服务。辅助模型、备援、搜索和生图可能产生额外费用。切换前请确认对话内容可以交给相应服务。
 
 ## 实录演示
+
+两段录屏使用早期桌面界面和本地模拟供应商。当前界面见[工作台](#工作台)，示例耗时和用量仅供演示。
+
+<details>
+<summary><strong>在同一段对话里切换模型</strong> · 约 17 秒</summary>
+
+录屏里，我们给槽位取名「开发」，再把它的供应商从 Vector 切到 Relay。下一条消息就会走新线路，客户端依然显示同一个名字。可以在「请求记录」里核对实际响应的模型。
+
+<p align="center">
+  <img src="./docs/assets/mirage-walkthrough.gif" width="960" alt="选中 Development，将主供应商从 Vector 切到 Relay，查看新请求，再切换深浅外观" /><br/>
+  <sub><a href="./docs/assets/preview-routing-dark.png">查看静态大图</a> · <a href="./docs/assets/preview-slots-light.png">浅色外观</a></sub>
+</p>
+
+</details>
+
+<details>
+<summary><strong>一次工具请求，五处修正</strong> · 联网搜索、生图与请求详情</summary>
 
 <p align="center">
   <img src="./docs/assets/capabilities-repair.gif" width="920" alt="展开联网搜索和生图设置，进入请求记录，查看工具定义的五项修正" /><br/>
   <sub>扩展能力与请求修复 · 桌面端实录，使用本地模拟上游。<a href="./docs/assets/repair-detail.png">查看修复详情大图</a></sub>
 </p>
-
-<details>
-<summary><strong>展开查看配置方法和录屏中的 5 处修正</strong></summary>
 
 ### 能力增强
 
@@ -53,7 +121,7 @@ Mirage 是运行在本机的模型网关。接入自己的 API 后，你可以�
 
 录屏中的工具叫 `lookup`。客户端把长度上限写成字符串，还要求填写一个并不存在的字段。下面是这次请求在网关两侧的实际差异。
 
-| 字段 | 客户端传入 | 模拟 OpenAI 上游收到 |
+| 字段 | 客户端传入 | 模拟 OpenAI 兼容服务收到 |
 | --- | --- | --- |
 | 对象与字符串类型 | `OBJECT`、`STRING` | `object`、`string` |
 | 长度上限 | `"maxLength": "50"` | `"maxLength": 50` |
@@ -71,20 +139,6 @@ Mirage 是运行在本机的模型网关。接入自己的 API 后，你可以�
 
 </details>
 
-辅助模型、搜索和生图可能产生额外请求与费用。请先确认内容可以发送给相应服务。
-
-## 在同一段对话里切换模型
-
-给常用模型起一个固定的名字，比如「开发」。把这个槽位的供应商从 Vector 切到 Relay，下一条消息就会走新线路。打开「请求记录」，可以核对实际响应的模型、耗时，以及是否启用了备援。
-
-<p align="center">
-<img src="./docs/assets/mirage-walkthrough.gif" width="960" alt="选中 Development，将主供应商从 Vector 切到 Relay，查看新请求，再切换深浅外观" />
-<br/><sub>约 17 秒 · 真实桌面界面录屏，使用本地模拟供应商。画面中的延迟和用量仅为演示。</sub><br/>
-<sub><a href="./docs/assets/preview-routing-dark.png">查看静态大图</a> · <a href="./docs/assets/preview-slots-light.png">浅色外观</a></sub>
-</p>
-
-也在用其他 AI 客户端？[通过本机 API 接入同一套路由](#接入其他客户端)，无需接管 Antigravity。
-
 ## 快速开始
 
 从 [GitHub Releases](https://github.com/Audrey-cn/agy-mirage/releases/latest) 下载对应文件。下表中的 `*` 代表版本号。
@@ -98,8 +152,8 @@ Mirage 是运行在本机的模型网关。接入自己的 API 后，你可以�
 
 macOS 构建未经 Apple 公证。请核对发布来源及 `SHA256SUMS.txt`，并留意系统安全提示。
 
-1. **添加供应商。** 在「供应商」填写服务地址、协议和 API 密钥，选择可用模型。也可以导入已有配置。
-2. **建立路由。** 在「模型路由」新建槽位，选择主模型，按需添加备援。点击「测试此路由」会向上游发送真实请求，可能产生费用。
+1. **添加供应商。** 在「供应商」填写服务地址和 API 密钥，选择模型及对应协议。支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 和 Google Gemini 原生 API。其他服务可按兼容协议接入，支持的能力取决于服务和模型。
+2. **给槽位起名。** 在「模型路由」新建路由，填写要在 Antigravity 中显示的名称。可以选一个主模型，也可以在「协同编排」中组合多个模型，再按需设置备援。「测试路由」和「测试编排」都会向上游发送真实请求，可能产生费用。
 3. **接管 Antigravity。** 保存正在进行的工作，点击「开启接管 → 备份并写入」。重启 Antigravity，在新对话的模型菜单里选择刚创建的槽位。
 4. **验证。** 发送一条短消息，回到 Mirage 查看「请求记录」，按时间核对槽位、供应商和响应状态。
 
@@ -107,22 +161,39 @@ macOS 构建未经 Apple 公证。请核对发布来源及 `SHA256SUMS.txt`，�
 
 > 接管期间请保持 Mirage 在后台运行。切换现有槽位的主供应商通常在下一次请求生效。接管、还原或变更客户端模型列表后，请按界面提示重启。
 
+**在 Mac 上**，关闭主窗口会隐藏 Dock 图标，网关仍在后台运行。点击菜单栏的 V 图标可打开快捷面板，从面板打开控制台时 Dock 图标会恢复。最小化保留 Dock 图标。
+
 ## 工作台
 
+以下截图使用示例数据。用量和延迟仅用于展示界面。
+
 <table>
-<tr><td align="center"><img src="./docs/assets/preview-routing-dark.png" alt="模型路由"/><br/><b>模型路由</b> · 槽位、备援、一键测试</td><td align="center"><img src="./docs/assets/preview-capabilities-dark.png" alt="扩展能力"/><br/><b>扩展能力</b> · 搜索、生图、思考守护</td></tr>
-<tr><td align="center"><img src="./docs/assets/preview-inspector.png" alt="请求记录"/><br/><b>请求记录</b> · 用量、错误建议、脱敏诊断</td><td align="center"><img src="./docs/assets/preview-slots-light.png" alt="浅色外观"/><br/><b>浅色外观</b> · 深浅一键切换</td></tr>
+<tr><td align="center" width="50%"><img width="100%" src="./docs/assets/preview-routing-dark.png" alt="模型路由"/><br/><b>模型路由</b> · 槽位、备援、一键测试</td><td align="center" width="50%"><img width="100%" src="./docs/assets/preview-capabilities-dark.png" alt="扩展能力"/><br/><b>扩展能力</b> · 搜索、生图、思考守护</td></tr>
+<tr><td align="center" width="50%"><img width="100%" src="./docs/assets/preview-inspector.png" alt="请求记录"/><br/><b>请求记录</b> · 用量、错误建议、脱敏诊断</td><td align="center" width="50%"><img width="100%" src="./docs/assets/preview-slots-light.png" alt="浅色外观"/><br/><b>浅色外观</b> · 模型槽位</td></tr>
 </table>
 
-- **路由与协同**　可分开配置对话、开发和研究槽位。在「协同编排」中为不同角色选择模型。多模型任务可能产生多次调用。
+- **路由与协同**　可以调整槽位在 Antigravity 中的显示顺序、设置默认槽位，也可以为同一槽位配置多个思考档位。
 - **通知与恢复**　有多个待办时可逐条查看。点击后台请求异常通知可回到对应详情。系统通知受系统权限与偏好设置影响。
-- **语言与外观**　顶栏可切换简体中文、English、浅色和深色模式。
+- **语言与外观**　在「设置」中切换简体中文、English、浅色和深色模式。
+- **账号和预算**　在「请求记录」按供应商、角色和独立客户端密钥核对用量，设置模型单价、槽位预算和备援名单。费用是本地估算。
+- **配置与恢复**　可先比较本机版本再恢复，或用加密文件和 WebDAV 在设备之间手动同步。跨机时需补齐凭据。[查看账号、预算与恢复指南](./docs/11-ACCOUNTS-AND-RECOVERY.md)
 
-<a id="接入其他客户端"></a>
+## 接入其他客户端
+
+只需要本机 API 时，可跳过 Antigravity 接管。在「客户端接入 → 独立密钥」为每个客户端选择可用槽位。创建后立即复制密钥，连同协议地址和槽位 ID 填入客户端。发送一条消息，回到 Mirage 核对首次成功请求。默认监听 `127.0.0.1:18765`，以实际界面为准。
+
+**一套路由，多个客户端。** 例如，Antigravity 里显示「北极星」，其他客户端通过模型 ID `polaris` 使用同一套路由。开启多个思考档位时，一个槽位可以对应多个 ID。请从「客户端接入」复制实际 ID。
+
+「客户端接入」提供 8 个 CC Switch 导入入口。请关闭「导入后立即切换」或「添加到应用配置」，再导入。编辑 `Mirage Local`，用独立密钥替换占位符，保存后再启用。
+
 <details>
-<summary><strong>接入其他客户端</strong></summary>
+<summary><strong>查看 8 个导入入口、协议地址与密钥说明</strong></summary>
 
-只需要本机 API 时，可跳过 Antigravity 接管。打开「客户端接入」，复制对应协议的地址、本机接入密钥和槽位 ID。默认监听 `127.0.0.1:18765`，以实际界面为准。
+可选入口包括 Claude Code、Claude Desktop、Codex、Gemini CLI、OpenCode、Pi、Grok Build 和 Hermes。[查看 v0.4.0 接入验证范围](./docs/reviews/2026-12-12-cc-switch/acceptance.md)
+
+![Mirage 客户端接入页，展示独立密钥和接入验证入口](./docs/assets/mirage/clients-light.png)
+
+图中 `18768` 是演示端口，请从自己的「客户端接入」页复制地址。 [查看 CC Switch 八个导入入口](./docs/assets/mirage/cc-switch-light.png)
 
 | 客户端协议 | 常用入口 |
 | --- | --- |
@@ -140,7 +211,7 @@ macOS 构建未经 Apple 公证。请核对发布来源及 `SHA256SUMS.txt`，�
 <details>
 <summary><strong>应用内更新</strong></summary>
 
-从 0.3.13 起，Mirage 默认检查 GitHub 正式版。网关连续空闲 3 分钟后，后台以最高 2 MiB/s 下载安装包，遇到新请求会暂停，空闲后续传。校验大小和 SHA-256 后会提示安装。只有点击确认才会安装并重启，网关会短暂离线。请求仍在进行时可预约在结束后安装，也可取消等待。「稍后提醒」会在本次运行中推迟 2 小时。
+Mirage 默认检查 GitHub 正式版。网关连续空闲 3 分钟后，后台以最高 2 MiB/s 下载安装包，遇到新请求会暂停，空闲后续传。校验大小和 SHA-256 后会提示安装。只有点击确认才会安装并重启，网关会短暂离线。请求仍在进行时可预约在结束后安装，也可取消等待。「稍后提醒」会在本次运行中推迟 2 小时。
 
 在「设置 → 关于与更新」可以立即检查或下载、忽略某个版本，或关闭自动检查、闲时下载和安装提醒。升级后首次打开主窗口会展示更新亮点，设置里也可离线查看更新记录。
 
@@ -179,5 +250,6 @@ npm run dev:sandbox
 
 </details>
 
-<p align="center">[贡献指南](./CONTRIBUTING.md) · [反馈问题](https://github.com/Audrey-cn/agy-mirage/issues) · [MIT 许可证](./LICENSE)</p>
-<p align="center"><a href="https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml">查看持续集成状态</a></p>
+<p align="center">
+  <a href="./CONTRIBUTING.md">贡献指南</a> · <a href="https://github.com/Audrey-cn/agy-mirage/issues">反馈问题</a> · <a href="./LICENSE">MIT 许可证</a> · <a href="https://github.com/Audrey-cn/agy-mirage/actions/workflows/ci.yml">CI</a> · <a href="https://github.com/Audrey-cn/agy-mirage/releases/latest">最新版本</a>
+</p>
