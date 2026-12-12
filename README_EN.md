@@ -157,6 +157,15 @@ Apple has not notarized the macOS builds. Check the download source and `SHA256S
 3. **Enable the bridge.** Save your work, then select **Enable bridge → Back up and apply**. Restart Antigravity and choose the new slot in a conversation.
 4. **Verify the route.** Send a short message. In Mirage, open Requests and match the time, slot, provider and response status.
 
+<details>
+<summary><strong>🥚 Easter egg · Want to try your first route with a free model?</strong></summary>
+
+When we checked the [Agnes AI international API pricing page](https://agnes-ai.com/en/docs/pricing) on December 12, 2026, the `default` trial listed **$0** for input, cached input and output on `agnes-3.0-flash`. Agent Plan billing is separate. Prices and rate limits can change, so check your key in the [Agnes AI console](https://platform.agnes-ai.com/) first.
+
+Following the [official quickstart](https://agnes-ai.com/en/docs/quickstart), choose OpenAI Chat Completions in Providers and enter `https://apihub.agnes-ai.com/v1`. Give the model its own slot, say “Free Ride”, with no fallback. Click **Test route**, then compare **Requests** with your provider bill. The test sends a real request. Other models in an orchestration have their own charges.
+
+</details>
+
 **To restore your previous configuration**, open **Model routing → Restore configuration**, select **Previous configuration** and restart Antigravity. If you previously used a different gateway, this restores it. Choose **Official direct** to remove the gateway and custom model list. Find older snapshots under **Settings → Configuration & backups**.
 
 > Keep Mirage running in the background while the bridge is active. Changing the primary provider generally takes effect on the next request. Follow the restart prompt after enabling or restoring the bridge or changing the client’s model list.
